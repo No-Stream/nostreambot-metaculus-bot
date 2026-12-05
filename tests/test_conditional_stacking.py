@@ -91,7 +91,7 @@ def mock_stacking_pipeline(
 
     with (
         patch.object(bot, "_get_notepad") as mock_notepad,
-        patch.object(bot, "run_research", return_value=research) as mock_research,
+        patch.object(bot, "run_research_with_loop", return_value=(research, None)) as mock_research,
         patch.object(
             bot,
             "_gather_predictions_with_wall_clock",
@@ -635,8 +635,8 @@ class TestConditionalStackingAggregation:
             assert result.predictions[0].prediction_value == 0.65
 
     @pytest.mark.asyncio
-    async def test_low_spread_uses_median_aggregation(self):
-        """Low spread should skip stacking and use MEDIAN aggregation in _aggregate_predictions."""
+    async def test_low_spread_uses_mean_aggregation(self):
+        """Low spread should skip stacking and use mean aggregation in _aggregate_predictions."""
         bot = _make_bot()
         question = _make_binary_question()
 
@@ -656,9 +656,9 @@ class TestConditionalStackingAggregation:
             assert bot._pipeline.counters.conditional_stacking_skipped_count == 1
             assert len(result.predictions) == 3
 
-            # Verify MEDIAN is used (not MEAN): MEDIAN([0.30, 0.50, 0.60]) = 0.50
+            # The asymmetric values distinguish the mean from the median.
             aggregated = await bot._aggregate_predictions(predictions=[0.30, 0.50, 0.60], question=question)
-            assert aggregated == pytest.approx(0.50)
+            assert aggregated == pytest.approx(0.467)
 
 
 class TestConditionalStackingBenchmarkingFlag:
@@ -1443,8 +1443,8 @@ class TestSingleForecasterShortCircuit:
 
         with (
             patch.object(bot, "_get_notepad") as mock_notepad,
-            patch.object(bot, "run_research", new=AsyncMock(return_value="research")),
-            patch.object(bot, "_forecaster_with_soft_deadline", new=AsyncMock(side_effect=fake_forecaster)),
+            patch.object(bot, "run_research_with_loop", new=AsyncMock(return_value=("research", None))),
+            patch.object(bot, "_make_prediction", new=AsyncMock(side_effect=fake_forecaster)),
             patch("metaculus_bot.stacking_route.extract_disagreement_crux", new=AsyncMock()) as mock_crux,
         ):
             mock_notepad.return_value = Mock(total_research_reports_attempted=0, total_predictions_attempted=0)

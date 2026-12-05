@@ -11,6 +11,7 @@ Verifies that the orchestrator:
 
 import asyncio
 import logging
+import re
 from datetime import datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -18,16 +19,20 @@ import litellm.exceptions as litellm_exc
 import pytest
 from forecasting_tools import GeneralLlm
 
-from metaculus_bot.constants import GAP_FILL_MIN_RESEARCH_CHARS
+from main import TemplateForecaster
+from metaculus_bot.aggregation_strategies import AggregationStrategy
+from metaculus_bot.llm_retry import TRANSIENT_RETRY_MAX_ELAPSED_S
 from metaculus_bot.prompts import SUMMARIZER_SOFT_FAIL_BANNER
+from metaculus_bot.research.agentic_gap_fill import GapFillResult
 from metaculus_bot.research.asknews_summarization import summarize_asknews
 from metaculus_bot.research.gap_fill_stages import run_gap_fill_passes
-from metaculus_bot.research.orchestrator import ResearchOrchestrator
+from metaculus_bot.research.orchestrator import ResearchOrchestrator, _demote_inner_headings
 from metaculus_bot.research.provider_diagnostics import (
     format_provider_diagnostics_block,
     pop_provider_detail,
     record_provider_detail,
 )
+from metaculus_bot.research.section_format import provider_header
 from scripts.telemetry.markers import MARKER_SPECS
 
 
@@ -114,27 +119,6 @@ class TestRunResearch:
 
         assert result  # non-empty
         assert cache[42]  # stored
-
-    @pytest.mark.asyncio
-    async def test_gap_fill_appended_when_enabled(self, orchestrator, question, monkeypatch):
-        monkeypatch.setenv("GAP_FILL_ENABLED", "true")
-        monkeypatch.setenv("GOOGLE_API_KEY", "fake-key")
-
-        provider = AsyncMock(return_value="A" * 200)  # exceeds GAP_FILL_MIN_RESEARCH_CHARS
-
-        with (
-            patch.object(orchestrator, "_select_research_providers", return_value=[(provider, "custom")]),
-            patch(
-                "metaculus_bot.research.targeted.run_gap_fill_pass",
-                new_callable=AsyncMock,
-                return_value="gap fill addendum",
-            ) as mock_gap_fill,
-        ):
-            result = await orchestrator.run_research(question)
-
-        assert "gap fill addendum" in result
-        assert "Targeted Gap-Fill" in result
-        mock_gap_fill.assert_awaited_once()
 
     @pytest.mark.asyncio
     async def test_provider_failure_count_incremented_on_non_timeout_failure(self, orchestrator, question):
@@ -303,7 +287,6 @@ class TestAskNewsSummarization:
         Locks the Round-2 broad-retry wiring: SUMMARIZER_LLM is allowed_tries=1, so
         this gated wrapper is its sole retry layer.
         """
-        import litellm.exceptions as litellm_exc
 
         invoke = AsyncMock(side_effect=[litellm_exc.Timeout("blip", model="m", llm_provider="openrouter"), "summary"])
         with (
@@ -323,9 +306,6 @@ class TestAskNewsSummarization:
         EXCEPTIONS catches, so after the gate blocks the retry the orchestrator returns
         the raw articles (one invoke, no deadline-risking re-fire).
         """
-        import litellm.exceptions as litellm_exc
-
-        from metaculus_bot.llm_retry import TRANSIENT_RETRY_MAX_ELAPSED_S
 
         invoke = AsyncMock(side_effect=litellm_exc.Timeout("stall", model="m", llm_provider="openrouter"))
         clock = iter([0.0] + [TRANSIENT_RETRY_MAX_ELAPSED_S + 5.0] * 20)
@@ -456,7 +436,6 @@ class TestAskNewsSummarization:
             "NATIVE_SEARCH_ENABLED",
             "GEMINI_SEARCH_ENABLED",
             "PREDICTION_MARKETS_ENABLED",
-            "GAP_FILL_ENABLED",
             "GAP_FILL_V2_ENABLED",
         ):
             monkeypatch.setenv(key, "true")
@@ -477,14 +456,9 @@ class TestAskNewsSummarization:
             patch("metaculus_bot.research.gemini_search.gemini_search_provider", return_value=gemini),
             patch("metaculus_bot.research.prediction_market.prediction_market_provider", return_value=markets),
             patch(
-                "metaculus_bot.research.targeted.run_gap_fill_pass",
-                new_callable=AsyncMock,
-                return_value="targeted findings",
-            ) as targeted,
-            patch(
                 "metaculus_bot.research.agentic_gap_fill.run_gap_fill_v2",
                 new_callable=AsyncMock,
-                return_value="## Agentic Research Findings\n\nagentic findings",
+                return_value=GapFillResult("## Agentic Research Findings\n\nagentic findings"),
             ) as agentic,
             patch.object(mock_llm, "invoke", new_callable=AsyncMock) as summarize,
         ):
@@ -502,7 +476,6 @@ class TestAskNewsSummarization:
             "native search prose",
             "gemini search prose",
             "market research prose",
-            "targeted findings",
             "agentic findings",
         ):
             assert expected in text
@@ -512,7 +485,6 @@ class TestAskNewsSummarization:
         assert captured["asknews_raw"] == ""
         assert not hasattr(orch, "_attempt_research_fallback")
         asknews.assert_awaited_once()
-        targeted.assert_awaited_once()
         agentic.assert_awaited_once()
         summarize.assert_not_awaited()
 
@@ -611,8 +583,6 @@ class TestProviderSelection:
         and any in-body h1/h2 subheadings are demoted so the whole snapshot is
         a well-formed section within the combined research doc.
         """
-        from metaculus_bot.research.orchestrator import _demote_inner_headings
-        from metaculus_bot.research.section_format import provider_header
 
         body = (
             "Caveat: only reproduces text as fetched; forecaster must judge relevance.\n\n"
@@ -689,8 +659,6 @@ class TestIntegrationWithTemplateForecaster:
 
     @pytest.mark.asyncio
     async def test_bot_run_research_delegates_to_orchestrator(self, question):
-        from main import TemplateForecaster
-        from metaculus_bot.aggregation_strategies import AggregationStrategy
 
         sentinel = GeneralLlm(model="test/sentinel", temperature=0.0)
         bot = TemplateForecaster(
@@ -708,8 +676,6 @@ class TestIntegrationWithTemplateForecaster:
     @pytest.mark.asyncio
     async def test_bot_run_research_patchable_at_bot_level(self, question):
         """Existing tests patch bot.run_research directly; this must still work."""
-        from main import TemplateForecaster
-        from metaculus_bot.aggregation_strategies import AggregationStrategy
 
         sentinel = GeneralLlm(model="test/sentinel", temperature=0.0)
         bot = TemplateForecaster(
@@ -722,8 +688,6 @@ class TestIntegrationWithTemplateForecaster:
 
     def test_provider_failure_count_exposed_via_bot(self, question):
         """Bot exposes the provider-failure count from the orchestrator for alerting."""
-        from main import TemplateForecaster
-        from metaculus_bot.aggregation_strategies import AggregationStrategy
 
         sentinel = GeneralLlm(model="test/sentinel", temperature=0.0)
         bot = TemplateForecaster(
@@ -737,8 +701,6 @@ class TestIntegrationWithTemplateForecaster:
     async def test_summarizer_soft_fail_reaches_bot_alertable_count(self, question):
         """End-to-end wiring for the summarizer counter: a real soft-fail inside the
         orchestrator has to reach the number cli.py exits on."""
-        from main import TemplateForecaster
-        from metaculus_bot.aggregation_strategies import AggregationStrategy
 
         sentinel = GeneralLlm(model="test/sentinel", temperature=0.0)
         bot = TemplateForecaster(
@@ -974,27 +936,6 @@ class TestProviderDiagnosticsCapture:
         assert orch.pop_provider_diagnostics(None) == ""
 
     @pytest.mark.asyncio
-    async def test_gap_fill_research_stays_clean_of_diagnostics(self, mock_llm, question, monkeypatch):
-        monkeypatch.setenv("GAP_FILL_ENABLED", "true")
-        orch = ResearchOrchestrator(default_llm=mock_llm, summarizer_llm=mock_llm)
-        provider = AsyncMock(return_value="A" * 200)
-
-        with (
-            patch.object(orch, "_select_research_providers", return_value=[(provider, "native_search")]),
-            patch(
-                "metaculus_bot.research.targeted.run_gap_fill_pass",
-                new_callable=AsyncMock,
-                return_value="gap fill addendum",
-            ),
-        ):
-            research = await orch.run_research(question)
-
-        # Gap-fill addendum lands in the forecaster-facing text; diagnostics do not.
-        assert "Targeted Gap-Fill" in research
-        assert "## Provider Diagnostics" not in research
-        assert "## Provider Diagnostics" in orch.pop_provider_diagnostics(question.id_of_question)
-
-    @pytest.mark.asyncio
     async def test_sink_receives_attempted_and_succeeded_excluding_failures(self, mock_llm, question, monkeypatch):
         """End-to-end guard for the schema-v2 derivation feeding the research sink.
 
@@ -1004,7 +945,6 @@ class TestProviderDiagnosticsCapture:
         ``providers_succeeded`` from the attempted list, or included ``inactive``, would fail here.
         The AskNews subscription error is classified as ``inactive``.
         """
-        monkeypatch.delenv("GAP_FILL_ENABLED", raising=False)
 
         captured: dict = {}
 
@@ -1059,7 +999,6 @@ class TestProviderDiagnosticsCapture:
         briefing, so the sink must also receive the raw pre-summarization AskNews
         article text — otherwise FETCH-vs-SUMMARIZE attribution and summarizer
         replays require fresh paid pulls."""
-        monkeypatch.delenv("GAP_FILL_ENABLED", raising=False)
 
         captured: dict = {}
 
@@ -1105,7 +1044,6 @@ class TestDemoteInnerHeadings:
     """
 
     def test_demotes_h1_and_h2_to_at_least_h3(self) -> None:
-        from metaculus_bot.research.orchestrator import _demote_inner_headings
 
         body = "# Historical Context\nbody\n## Recent Developments\nmore\n### Already deep\nkept"
         out = _demote_inner_headings(body)
@@ -1118,7 +1056,6 @@ class TestDemoteInnerHeadings:
         assert "\n## " not in out, "no h2 on any line"
 
     def test_inline_hash_not_treated_as_heading(self) -> None:
-        from metaculus_bot.research.orchestrator import _demote_inner_headings
 
         body = "Issue #42 and C# are not headings\n# Real Heading"
         out = _demote_inner_headings(body)
@@ -1131,9 +1068,6 @@ class TestDemoteInnerHeadings:
         The first section of the combined string must be the minimum heading
         level so the framework wouldn't raise on it.
         """
-        import re
-
-        from metaculus_bot.research.orchestrator import _demote_inner_headings
 
         # Simulate the assembly: h2 provider header + a body that had its own h1.
         provider_body = "# Historical Context\nstuff\n## Recent\nmore"
@@ -1173,12 +1107,7 @@ class TestStagesReportTheirAccountingInsteadOfCounting:
 
     @pytest.mark.asyncio
     async def test_run_gap_fill_passes_reports_a_budget_cut_without_a_counter(self, question, monkeypatch) -> None:
-        """The fast path skips both passes; the outcome says so rather than bumping.
-
-        ``budget_cut`` is one boolean for the whole question precisely so the
-        orchestrator's per-question dedup can't be defeated by two cut stages.
-        """
-        monkeypatch.setenv("GAP_FILL_ENABLED", "true")
+        """The fast path skips agentic research and reports the budget cut."""
         monkeypatch.setenv("GAP_FILL_V2_ENABLED", "true")
 
         outcome = await run_gap_fill_passes(
@@ -1191,7 +1120,6 @@ class TestStagesReportTheirAccountingInsteadOfCounting:
 
     @pytest.mark.asyncio
     async def test_run_gap_fill_passes_reports_a_v2_crash_without_a_counter(self, question, monkeypatch) -> None:
-        monkeypatch.delenv("GAP_FILL_ENABLED", raising=False)
         monkeypatch.setenv("GAP_FILL_V2_ENABLED", "true")
 
         with patch(
@@ -1206,96 +1134,3 @@ class TestStagesReportTheirAccountingInsteadOfCounting:
         assert outcome.v2_errors == 1
         assert outcome.budget_cut is False
         assert outcome.research == "research prose"
-
-    @pytest.mark.asyncio
-    async def test_run_gap_fill_passes_reports_a_v1_crash_without_a_counter(self, question, monkeypatch) -> None:
-        """A v1 failure callback becomes stage accounting, just as v2's does."""
-        monkeypatch.setenv("GAP_FILL_ENABLED", "true")
-        monkeypatch.delenv("GAP_FILL_V2_ENABLED", raising=False)
-
-        async def failing_v1(
-            _question,
-            _research,
-            *,
-            is_benchmarking: bool,
-            on_error,
-        ) -> str:
-            assert is_benchmarking is False
-            on_error(ValueError("invalid analyzer schema"))
-            return ""
-
-        with patch(
-            "metaculus_bot.research.targeted.run_gap_fill_pass",
-            new=failing_v1,
-        ):
-            outcome = await run_gap_fill_passes(
-                question,
-                "x" * GAP_FILL_MIN_RESEARCH_CHARS,
-                fast_path=False,
-                is_benchmarking=False,
-                time_budget=None,
-            )
-
-        assert outcome.v1_errors == 1
-        assert outcome.v2_errors == 0
-        assert outcome.budget_cut is False
-        assert outcome.research == "x" * GAP_FILL_MIN_RESEARCH_CHARS
-
-    @pytest.mark.asyncio
-    async def test_run_gap_fill_passes_counts_a_v1_escape_from_the_failure_seam(self, question, monkeypatch) -> None:
-        """An unexpected v1 escape is counted at the stage guard, like v2's escape path."""
-        monkeypatch.setenv("GAP_FILL_ENABLED", "true")
-        monkeypatch.delenv("GAP_FILL_V2_ENABLED", raising=False)
-
-        with patch(
-            "metaculus_bot.research.targeted.run_gap_fill_pass",
-            new_callable=AsyncMock,
-            side_effect=RuntimeError("v1 escaped its own soft-fail"),
-        ):
-            outcome = await run_gap_fill_passes(
-                question,
-                "x" * GAP_FILL_MIN_RESEARCH_CHARS,
-                fast_path=False,
-                is_benchmarking=False,
-                time_budget=None,
-            )
-
-        assert outcome.v1_errors == 1
-        assert outcome.v2_errors == 0
-        assert outcome.budget_cut is False
-        assert outcome.research == "x" * GAP_FILL_MIN_RESEARCH_CHARS
-
-    @pytest.mark.asyncio
-    async def test_run_gap_fill_passes_does_not_report_a_legitimate_empty_v1_result(
-        self, question, monkeypatch
-    ) -> None:
-        """An analyzer that answers with no gaps is an ordinary empty result."""
-        monkeypatch.setenv("GAP_FILL_ENABLED", "true")
-        monkeypatch.delenv("GAP_FILL_V2_ENABLED", raising=False)
-
-        async def empty_v1(
-            _question,
-            _research,
-            *,
-            is_benchmarking: bool,
-            on_error,
-        ) -> str:
-            assert is_benchmarking is False
-            assert on_error is not None
-            return ""
-
-        with patch(
-            "metaculus_bot.research.targeted.run_gap_fill_pass",
-            new=empty_v1,
-        ):
-            outcome = await run_gap_fill_passes(
-                question,
-                "x" * GAP_FILL_MIN_RESEARCH_CHARS,
-                fast_path=False,
-                is_benchmarking=False,
-                time_budget=None,
-            )
-
-        assert outcome.v1_errors == 0
-        assert outcome.budget_cut is False
-        assert outcome.research == "x" * GAP_FILL_MIN_RESEARCH_CHARS

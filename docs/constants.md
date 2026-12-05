@@ -153,11 +153,12 @@ are data-contract tokens, since the research archive keys off the exact spelling
 never re-spell one. `question_platform.question_platform` reads one off a question's `page_url`
 host, and the research persistence writer stamps one on every archived record.
 
-### CROSS_POLLINATION_BENCH_HAIKU_MODEL, CROSS_POLLINATION_BENCH_DEEPSEEK_MODEL, CROSS_POLLINATION_BENCH_GLM_MODEL
+### CROSS_POLLINATION_BENCH_HAIKU_MODEL, CROSS_POLLINATION_BENCH_SONNET_MODEL, CROSS_POLLINATION_BENCH_DEEPSEEK_MODEL, CROSS_POLLINATION_BENCH_GLM_MODEL
 
 The model slugs pinned for the offline cross-pollination experiment. They live here because
 `tests/test_model_name_locations.py` limits model ids to the constants and model configuration
-modules. The bench pins these slugs to the first-party providers listed in its model table.
+modules. The backtest model table (`metaculus_bot/backtest/models.py`) pins each slug to its first-party
+provider and gives them the labels `haiku`, `sonnet`, `deepseek` and `glm`.
 
 ### gemini_use_donated_openrouter_key
 
@@ -249,11 +250,6 @@ on the wall clock.
 Per-run concurrency ceiling for the parallel research providers. This is separate from AskNews's
 process-wide rate and concurrency limits, which are configured deliberately conservatively and
 adjusted after observing rate limits.
-
-### BENCHMARK_BATCH_SIZE
-
-Default batch size for benchmarking runs, kept modest to balance concurrency against provider rate
-limits.
 
 ### FORECASTS_SECTION_CHAR_LIMIT, RESEARCH_SECTION_CHAR_LIMIT, SUMMARY_SECTION_CHAR_LIMIT, COMMENT_CHAR_LIMIT
 
@@ -1191,88 +1187,10 @@ budget, as `_READ_DOCUMENT_HTTP_TIMEOUT_MS` in `research/agentic/tool_backends.p
 lives. That call runs under `asyncio.to_thread`, so its outer `wait_for` cannot cancel it and the retry has
 to fit inside today's budget rather than beside it.
 
-## Second-pass gap-fill
+## Agentic gap-fill
 
-After first-pass research completes, a cheap analyzer identifies up to `GAP_FILL_MAX_GAPS` factual gaps and
-each is resolved by a parallel OpenAI native web search, see `GAP_FILL_RESOLVER_MODEL` below. The whole pass
-fails soft: the forecast proceeds with first-pass research alone if any stage errors out.
-
-### GAP_FILL_ANALYZER_MODEL
-
-Non-grounded gap-listing. It reads the first-pass research and emits a JSON list of up to
-`GAP_FILL_MAX_GAPS` factual gaps under the tight `GAP_FILL_ANALYZER_WALL_TIMEOUT` cap, which soft-fails
-silently on breach, so low effort is the latency-safe choice: the task is decomposition rather than deep
-judgment. Grounded search resolution still uses google-genai directly via `gemini_search_provider`, because
-that path needs the search index. Changed 2026-09-22, terra to `gpt-6-sol`: GPT-6 shipped with no Terra
-successor, so every Terra role moved to Sol 6 at the same (low) effort.
-Updated 2026-09-29 to `gpt-6.1-sol`, retaining low effort and the existing budgets.
-Kept on `gpt-6.1-sol` on 2026-10-27 when the gap resolver and the v2 driver moved to `gpt-6.1-terra`. On a two-question trial Terra's output in this role was thinner than Sol's (3 gaps listed on both questions where Sol filled the cap of 4), and the role is cheap enough (about $0.03 per question on Sol) that the saving did not justify the loss.
-
-### GAP_FILL_MAX_GAPS
-
-Lowered from 5 to 4 on 2026-07-20. The transcript vibe-analysis (Fable) found no positional value cliff, so a
-fixed cutoff is safe now that the analyzer prompt ranks gaps by decision-relevance: see
-`gap_fill_analyzer_prompt`, where the fourth slot holds the least valuable of the kept gaps rather than a
-random one. Three was still judged unsafe, but the fifth gap is empirically a completeness stretch, since only
-about 27% of 221 archived bundles rendered a fifth gap and the observed fifth gaps were confirmatory, so 5 to
-4 is near-zero risk. Do not go below 4.
-
-Since 2026-09-09 the cap applies to the gaps that survive the grade triage (`research/targeted.py`
-`triage_gaps`, `docs/research.md` "v1 triage"), not to the analyzer's raw list, so a gap dropped as
-future-dated, already answered by the first pass, or a restatement never displaces a kept one. The analyzer
-is still asked for at most this many, so the cap binds only when it over-lists; a survivor past it is counted
-as `dropped_over_cap` on the `GAP_FILL_V1_TRIAGE` marker. The 2026-09-09 cost pass confirmed the "do not go
-below 4" rule from the other side: a positional cap of 2 would have dropped the useful gap on 4 of 6 traced
-questions, which is why the lean-out is by grade rather than by count.
-
-### GAP_FILL_ANALYZER_TIMEOUT
-
-The analyzer call is non-grounded, with no Google Search, and should return quickly. A tight timeout prevents
-a single hung analyzer request from holding a research concurrency slot for the full grounded-search budget.
-
-### GAP_FILL_ANALYZER_WALL_TIMEOUT
-
-A wall-clock backstop for the analyzer call, with slight headroom over `GAP_FILL_ANALYZER_TIMEOUT` so the
-cleaner per-request error from litellm fires first when possible (auth failure, model-not-found and the like).
-Same pattern as `NATIVE_SEARCH_WALL_TIMEOUT` against `NATIVE_SEARCH_TIMEOUT`. Without the headroom,
-`asyncio.wait_for` and the litellm request timeout fire at the exact same second and we lose the descriptive
-error message.
-
-### GAP_FILL_MIN_RESEARCH_CHARS
-
-Skip gap-fill when the first-pass research blob has fewer than this many non-whitespace characters, which
-likely means all providers soft-failed and gap-fill would just hallucinate gaps or burn quota.
-
-### GAP_FILL_RESOLVER_MODEL, GAP_FILL_RESOLVER_REASONING_EFFORT
-
-On 2026-06-25 the per-gap resolver migrated off direct-Google grounded Gemini (google-genai on the personal
-`GOOGLE_API_KEY`) to OpenAI native web search via OpenRouter, which bills the Metaculus-donated key. The
-resolver fanned out up to `GAP_FILL_MAX_GAPS` parallel grounded calls per question, a per-gap cost multiplier
-on the personal Google bill and the dominant unwanted spend. The single first-pass grounded Gemini call stays
-on google-genai: the operator is fine paying for one call per question, and it uses `url_context`, which
-OpenRouter cannot replicate. There is no `openrouter/` prefix on the model id here because
-`build_native_search_llm` adds it.
-
-This is agentic single-gap web research whose source-trust judgment lands directly in every forecaster prompt.
-The workers run in parallel under `NATIVE_SEARCH_WALL_TIMEOUT`, so latency is the slowest call rather than the
-sum, and effort stays low.
-
-Changed from sol to terra on 2026-07-20. Terra was preferred or within noise against sol across all three
-2026-07 blind role audits at roughly 40 to 50% lower cost, and these searches are about 44% of research spend
-(17 calls in the 2026-07-19 run), the single biggest research line item, so the cost cut is the dominant
-consideration. The 2026-07-09 bench had sol-low matching terra-low coverage 24 of 25; the blind audits plus the
-cost weight flip it. Changed again 2026-09-22, terra to `gpt-6-sol`: GPT-6 shipped with no Terra successor, so
-every Terra role moved to Sol 6 at the same (low) effort.
-Updated 2026-09-29 to `gpt-6.1-sol`, retaining low effort and the existing budgets.
-Changed 2026-10-27 to `gpt-6.1-terra` once GPT-6.1 shipped a Terra tier, at half Sol's price ($1/$5 against $2/$10 per million tokens), retaining low effort and the existing budgets. A Sol-against-Terra probe on question 46032 found the same facts on all four gaps at 48% of the cost and half the wall time.
-
-## Agentic gap-fill v2 (bounded research loop)
-
-Second-generation gap-fill: a bounded agentic loop in `metaculus_bot/research/agentic/` that dry-runs the
-panel's own forecasting template to identify fill, verify and resolution targets, then pursues them with
-search, fetch and read tools. It runs concurrently with v1 during the overlap window, when both flags are on,
-and soft-fails to `""` like v1. See `scratch_docs_and_planning/agentic_gap_fill_v2_plan.md` and
-`docs/agentic_gap_fill.md`.
+The bounded loop in `metaculus_bot/research/agentic/` researches the briefing and its
+driver continues to forecast. See `docs/agentic_gap_fill.md` for tools and fallbacks.
 
 ### GAP_FILL_IMAGE_MAX_SOURCE_PIXELS, GAP_FILL_IMAGE_MAX_EDGE, GAP_FILL_IMAGE_MAX_PIXELS, GAP_FILL_IMAGE_MAX_BYTES
 
@@ -1302,15 +1220,8 @@ space before truncating the tool body and clips the line to the space actually a
 
 ### GAP_FILL_V2_DRIVER_MODEL, GAP_FILL_V2_DRIVER_EFFORT
 
-Driver model and effort picked by the blind five-arm replay eval on 2026-07-17,
-`scratch/driver_replay_2026-07-17/blind_judge_report.md`: terra-low ranked first (fetch-verified grounding,
-best source mix, 30 s wall, $0.36 per question), terra-medium second; sol-low burned budget on near-duplicate
-searches and came fifth; sonnet-5 cited unfetched URLs, which is disqualifying for a researcher. All candidates
-were openai or anthropic, so the loop's litellm binding routes via the donated OpenRouter key. Changed
-2026-09-22, terra to `gpt-6-sol`: GPT-6 shipped with no Terra successor, so every Terra role moved to Sol 6 at
-the same (low) effort default.
-Updated 2026-09-29 to `gpt-6.1-sol`, retaining low effort and the existing budgets.
-Changed 2026-10-27 to `gpt-6.1-terra` once GPT-6.1 shipped a Terra tier, at half Sol's price ($1/$5 against $2/$10 per million tokens), retaining low effort and the existing budgets. A two-question research-only run found its findings as complete as Sol's or more so, every claim with a quoted excerpt.
+The default driver is Opus 5.5 at medium effort. `GAP_FILL_V2_REVERT_TO_TERRA` selects
+the Terra low-effort fallback configuration. See `docs/roster_history.md` for the rationale.
 
 ### GAP_FILL_V2_READER_MODEL
 
@@ -1333,6 +1244,8 @@ can be the host's policy rather than a bad id.
 
 ### GAP_FILL_V2_MAX_TOOL_CALLS
 
+The default cap is 50 calls; the loop permits 55 steps.
+
 Parallel tool calls each count against the cap. Steps are where latency lives, so batching is encouraged rather
 than rationed. Raised with the W2 ambition floor on 2026-07-21: v2 runs 41 to 60 s of the
 `GAP_FILL_V2_WALL_DEADLINE` budget, so the headroom is free. The satisficing problem was ambition rather than
@@ -1341,14 +1254,11 @@ decision-relevant gaps instead of stopping early.
 
 ### GAP_FILL_V2_WALL_DEADLINE
 
-A hard wall for the whole loop, inside v1's worst-case envelope (`GAP_FILL_ANALYZER_WALL_TIMEOUT` then the
-resolver wave under `NATIVE_SEARCH_WALL_TIMEOUT`), so running v2 concurrently with v1 adds no research-phase
-wall-clock. The loop is anytime: hitting the deadline emits banked findings, never `""`.
+The loop wall is bounded further by the remaining per-question research budget.
 
 ### GAP_FILL_V2_CONCLUDE_THRESHOLD
 
-With fewer than this many seconds remaining, the harness rejects every tool except conclude, forcing the loop to
-wrap up inside the wall deadline.
+The remaining-time threshold forces conclusion; the tool list stays stable for caching.
 
 ### GAP_FILL_V2_MIN_CONTENT_CHARS
 
@@ -1357,10 +1267,8 @@ JS-wall heuristic, consumed by `tools.py`.
 
 ### GAP_FILL_V2_MAX_GAPS
 
-The maximum ranked gaps the driver's `set_research_plan` tool may register (W1). An independent knob from v1's
-`GAP_FILL_MAX_GAPS`: v2 gaps are cheap, since there is no dedicated per-gap search call and the driver works one
-shared tool budget, but a focused work-list still beats a sprawling one. The gap list is ranked by
-decision-relevance, so the cap drops the least forecast-moving gaps.
+The maximum ranked gaps registered by `set_research_plan`. The cap drops the least
+forecast-relevant gaps.
 
 ## Financial Data Provider
 
@@ -1607,21 +1515,6 @@ summarizer's litellm per-request timeout (`UTILITY_MODEL_CONFIG` in `llm_configs
 aligns with the underlying request budget. On breach the summarizer soft-fails to the raw AskNews articles rather
 than hanging the question.
 
-## Benchmark driver tuning
-
-### TYPE_MIX
-
-The distribution mix over question types, ordered as (binary, numeric, multiple_choice).
-
-## BACKTEST SETTINGS
-
-### LEAKAGE_DETECTOR_MODEL
-
-A mechanical leakage screen over research text, backtest-only. The task is saturated, so luna is the cheapest
-capable tier: mini to luna on 2026-08-03; luna -> GPT-6 luna on 2026-09-22. Same day, the detector's `max_tokens=500`
-cap was removed and its effort raised to `high` (briefly `max` the same day): this backtest-only screen is not time-sensitive, and a max_tokens
-cap crashes calls for no good reason since reasoning tokens count against it (see `metaculus_bot/backtest/leakage.py`).
-
 ## Per-type stacking gates
 
 ### BINARY_STACKING_ENABLED_ENV, MC_STACKING_ENABLED_ENV, NUMERIC_STACKING_ENABLED_ENV
@@ -1630,10 +1523,10 @@ Each question type has an independent enable and disable flag. All three default
 `main.py`, which reads them via `env_flag_enabled(..., default=False)`. A deploy opts a type back into stacking by
 setting `<TYPE>_STACKING_ENABLED=true` in its env.
 
-Background: ablation showed the stacker hurts numeric CRPS (median beats stack, p=0.042), so the numeric disable
+Background: an n=88 stacking evaluation found the stacker hurts numeric CRPS (median beats stack, p=0.042), so the numeric disable
 is evidence-backed. Binary was a tie (p=0.496), so binary and MC are off as a low-risk default, being a
-tie-at-best plus compute, and unmeasured on the current stack. Revisit after a prod-ish ablation or marker-era
-resolutions; see `scratch_docs_and_planning/prod_ish_ablation_plan.md`.
+tie-at-best plus compute, and unmeasured on the current stack. Revisit after a production-like evaluation or
+marker-era resolutions.
 
 ## Prediction-market provider (Workstream G)
 
@@ -1645,9 +1538,10 @@ post-resolution pricing into the rationale. That is why the provider is hard-dis
 `is_benchmarking=True`.
 
 It is on in all prod workflows as of commit 3c12dbe, and prod runs with `is_benchmarking=False`, so the guard does
-not suppress it there. The benchmarking guard means the standard `make backtest_*` gate cannot measure its
-forecasting value: it was validated via the manual `test_bot.yaml` prod-mode run plus opt-in live integration
-tests instead. See `atlas_inspired_improvements.md` section G.
+not suppress it there. The benchmarking guard meant the live-research backtest of the time could not measure its
+forecasting value, so it was validated via the manual `test_bot.yaml` prod-mode run plus opt-in live integration
+tests instead. The archive-replay backtest (`make backtest`) replays the market section as production archived it.
+See `atlas_inspired_improvements.md` section G.
 
 ### PREDICTION_MARKET_TIMEOUT
 
@@ -1812,3 +1706,24 @@ A per-record serialized-payload cap. A raw AskNews dual-phase pull or a grounded
 beyond this many chars the payload is replaced with a bounded truncation marker, carrying a preview and the
 original length, so one giant pull cannot blow up the log file. GitHub Actions zips the artifact on upload, so
 on-disk size is the only concern, and 200 KB per record is generous headroom for real payloads.
+
+## MODEL-ABILITY FIT: when each ensemble member was released, and whether it is a small or fast tier
+
+### MODEL_RELEASES, ModelRelease, FLAGSHIP_TIER, SMALL_TIER, OPENROUTER_LISTING
+
+The hierarchical model-ability fit (`performance_analysis/model_ability.py`, `docs/performance_analysis.md` "Model
+ability on one scale") gives every model a shared trend in release date and a fixed effect for small or fast models,
+so it needs each fitted model's release date and tier. The table holds every model that has served as an ensemble
+member on Metaculus; the fit raises on a model without a row, so a new member needs one before the next fit.
+
+Dates are the `created` timestamp in OpenRouter's public model catalog (`https://openrouter.ai/api/v1/models`, read
+keylessly on 2026-12-04), which is the date OpenRouter listed the model and usually its release day. Six models had
+left the catalog and use secondary sources, named in each row: claude-sonnet-4 (Claude 4 launch, 22 May 2025),
+qwen3-235b-a22b-thinking-2507 (25 July 2025, one source says 26), kimi-k2-0905 (5 September 2025; Wikipedia says 9
+September), grok-4-fast (Engadget's 20 September 2025 report of xAI's announcement; other sources give 19 to 22
+September), gemini-3-pro-preview (18 November 2025, Wikipedia) and grok-4.1-fast (19 November 2025). None of these
+is a primary vendor page. A few days of error moves a point on the release-date spline by a negligible amount.
+
+The small or fast tier is Sonnet, Flash and the fast Grok variants; every other model, open-weight ones included, is
+a flagship. Gemini 4 Argon and the Sol models are their vendors' frontier tier at the time (Argon is priced as Carbon,
+Sol at twice Terra; `docs/roster_history.md`).

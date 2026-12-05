@@ -127,6 +127,7 @@ STATUS_DROP_CAUSES: frozenset[str] = frozenset(
         "timeout_soft_deadline",
         "zero_output",
         "parse_extraction",
+        "continuation_fallback",
         "error_other",
     }
 )
@@ -378,11 +379,6 @@ class RunStatus:
             snapshot.stacker_primary_failed + snapshot.stacker_fallback_used + snapshot.stacker_fallback_failed,
             component="aggregation",
             error_type="aggregation_failure",
-        )
-        self._record_snapshot_cause(
-            snapshot.gap_fill_v1_errors,
-            component="gap_fill_v1",
-            error_type="provider_failure",
         )
         self._record_snapshot_cause(
             snapshot.gap_fill_v2_errors,

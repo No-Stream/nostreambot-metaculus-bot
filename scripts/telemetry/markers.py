@@ -111,6 +111,18 @@ def _parse_line_ts(line: str) -> str | None:
 # Why: question= leads on gap-fill v2/ghost, trails elsewhere. Receipt: docs/telemetry_markers.md "Parsing notes".
 MARKER_SPECS: list[MarkerSpec] = [
     MarkerSpec(
+        "research_loop_fallback",
+        re.compile(
+            r"RESEARCH_LOOP_FALLBACK:\s*question=(?P<question>\S+)\s+reason=(?P<reason>\S+)\s+outcome=(?P<outcome>\S+)"
+        ),
+        qid_kind=QID_KIND_QUESTION_ID,
+    ),
+    MarkerSpec(
+        "mantic_solo_fallback",
+        re.compile(r"MANTIC_SOLO_FALLBACK:\s*question=(?P<question>\S+)"),
+        qid_kind=QID_KIND_QUESTION_ID,
+    ),
+    MarkerSpec(
         "anthropic_forecast_route",
         re.compile(r"ANTHROPIC_FORECAST_ROUTE:\s*model=(?P<model>\S+)\s+route=(?P<route>\S+)\s+reason=(?P<reason>\S+)"),
     ),
@@ -146,6 +158,10 @@ MARKER_SPECS: list[MarkerSpec] = [
             r"\s+quote_mismatch_warnings=(?P<quote_mismatch_warnings>\S+)"
             r"\s+plan_gaps=(?P<plan_gaps>\S+)\s+plan_skipped=(?P<plan_skipped>\S+)"
             r"\s+conclude_gate_rejections=(?P<conclude_gate_rejections>\S+)"
+            r"(?:\s+python_calls=(?P<python_calls>\S+)\s+cache_read_tokens=(?P<cache_read_tokens>\S+)"
+            r"\s+cache_write_tokens=(?P<cache_write_tokens>\S+)\s+fallback_config=(?P<fallback_config>\S+))?"
+            r"(?:\s+conclusion_cache_read_tokens=(?P<conclusion_cache_read_tokens>\S+)"
+            r"\s+conclusion_cache_write_tokens=(?P<conclusion_cache_write_tokens>\S+))?"
             r"(?:\s+error=(?P<error>.*))?)?"
         ),
         qid_kind=QID_KIND_POST_ID,  # agentic_gap_fill.py emits question.page_url (post id)
@@ -467,6 +483,9 @@ MARKER_SPECS: list[MarkerSpec] = [
             r"\s+qtype=(?P<qtype>\S+)\s+raw=(?P<raw>\S+)\s+published=(?P<published>\S+)"
             r"(?:\s+oor_low=(?P<oor_low>\S+)\s+oor_high=(?P<oor_high>\S+))?"
             r"(?:\s+elicitation=(?P<elicitation>\S+))?"
+            r"(?:\s+forecast_method=(?P<forecast_method>\S+))?"
+            r"(?:\s+cache_read_tokens=(?P<cache_read_tokens>\S+)"
+            r"\s+cache_write_tokens=(?P<cache_write_tokens>\S+))?"
         ),
         qid_kind=QID_KIND_QUESTION_ID,  # every emitter passes question.id_of_question
         raw_fields=frozenset({"raw", "published"}),
@@ -822,7 +841,7 @@ MARKER_SPECS: list[MarkerSpec] = [
         "stacker_outcome",
         re.compile(
             r"<!--\s*STACKER_OUTCOME="
-            r"(?P<outcome>primary|fallback_llm|fallback_median|fallback_mean|skipped_config_off|skipped)"
+            r"(?P<outcome>primary|fallback_llm|fallback_median|fallback_base_mean|fallback_mean|skipped_config_off|skipped)"
             r"\s*-->",
             re.IGNORECASE,
         ),

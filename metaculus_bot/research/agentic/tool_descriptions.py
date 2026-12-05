@@ -140,3 +140,10 @@ _VIEW_IMAGE_PARAMETERS = {
     "required": ["url"],
     "additionalProperties": False,
 }
+
+RUN_PYTHON_DESCRIPTION = (
+    "Run Python on files delivered by fetch. Supply code and input_files; print the result and supporting rows, then "
+    "cite the delivered evidence reference. The available packages are numpy, pandas, scipy, statsmodels, "
+    "scikit-learn (sklearn), pdfplumber, beautifulsoup4 (bs4), html5lib, pyarrow, polars, matplotlib, tabulate, "
+    "duckdb, and the standard library."
+)

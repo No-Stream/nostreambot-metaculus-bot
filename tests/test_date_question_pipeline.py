@@ -44,7 +44,7 @@ from metaculus_bot.numeric.pipeline import build_numeric_distribution, sanitize_
 from metaculus_bot.numeric.pmf_grid import pmf_grid
 from metaculus_bot.prompts import MARKET_SNAPSHOT_SECTION_HEADER
 from metaculus_bot.research.agentic.driver_prompt import _question_header, _template_skeleton
-from metaculus_bot.research.agentic.loop import _summarize_ghost
+from metaculus_bot.research.agentic.loop import _parse_dry_run_forecast
 from metaculus_bot.spread_metrics import compute_spread
 from metaculus_bot.stacking_route import _conditional_stacking_verdict, _type_gate_enabled
 from tests.mantic_fakes import load_legacy_date_question, load_preseason_date_question
@@ -159,7 +159,7 @@ class TestTheRunner:
 
         (line,) = [r.getMessage() for r in caplog.records if r.getMessage().startswith("MEMBER_FORECAST:")]
         assert " qtype=date " in line
-        assert line.endswith(" oor_low=0.000000 oor_high=0.000000")
+        assert line.endswith(" oor_low=0.000000 oor_high=0.000000 forecast_method=single_call")
         assert f"question={q651.id_of_question} " in line
 
     def test_parse_notes_read_as_dates_and_forbid_ambiguous_forms(self, q651: DateQuestion, q500: DateQuestion) -> None:
@@ -211,7 +211,7 @@ class TestTheRunner:
         assert 0.3 < 1.0 - heights[-1] <= 0.999
         (line,) = [r.getMessage() for r in caplog.records if r.getMessage().startswith("MEMBER_FORECAST:")]
         assert " qtype=date " in line
-        oor_high = float(line.rsplit("oor_high=", 1)[1])
+        oor_high = float(line.rsplit("oor_high=", 1)[1].split()[0])
         assert oor_high == pytest.approx(1.0 - heights[-1], abs=1e-6)
 
     def test_every_percentile_on_one_day_publishes_with_the_mass_in_that_day(
@@ -499,12 +499,10 @@ class TestGapFillV2:
     def test_the_ghost_summary_reads_a_date_block_in_epoch_seconds(self) -> None:
         day = datetime(2026, 9, 16, tzinfo=UTC)
         declared = _spread_over(day + timedelta(hours=2), day + timedelta(hours=22))
-        qtype, summary, forecast = _summarize_ghost(_date_block(declared))
-        assert qtype == "date"
+        forecast = _parse_dry_run_forecast(_date_block(declared))
         assert forecast is not None
         assert forecast["qtype"] == "date"
         assert forecast["median"] == to_epoch(parse_forecast_date(declared["0.5"]))
-        assert summary == f"median={declared['0.5']}"
         assert set(forecast["declared_percentiles"]) == set(STANDARD_PERCENTILES)
 
 
@@ -575,7 +573,7 @@ class TestThePerBinRunner:
         (member_line,) = [r.getMessage() for r in caplog.records if r.getMessage().startswith("MEMBER_FORECAST:")]
         assert f"question={q651_on_mantic.id_of_question} " in member_line
         assert " qtype=date " in member_line
-        assert member_line.endswith(" oor_low=0.000000 oor_high=0.000000 elicitation=pmf")
+        assert member_line.endswith(" oor_low=0.000000 oor_high=0.000000 elicitation=pmf forecast_method=single_call")
         raw = json.loads(member_line.split(" raw=", 1)[1].split(" ", 1)[0])
         published = json.loads(member_line.split(" published=", 1)[1].split(" ", 1)[0])
         assert len(raw) == len(published) == 14
