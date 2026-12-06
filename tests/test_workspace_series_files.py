@@ -67,7 +67,7 @@ class TestWorkspaceSeriesFiles:
             filename = next(iter(workspace.sources))
             assert filename in messages[1]["content"]
             result = await python_tool.run_python(
-                "import pandas as pd; print(pd.read_csv('" + filename + "').x.sum())",
+                "import csv; print(sum(int(row['x']) for row in csv.DictReader(open('" + filename + "'))))",
                 workspace.path,
                 workspace.sources,
                 input_files=[filename],

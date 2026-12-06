@@ -2315,7 +2315,7 @@ class TestOfflineAssemblySmoke:
         delivered_research: list[str] = []
         prediction_index = 0
 
-        async def return_prediction(question, research_text, llm, *, qid, chart_b64=None):
+        async def return_prediction(question, research_text, llm, *, qid, chart_b64=None, peer_images=()):
             nonlocal prediction_index
             delivered_research.append(research_text)
             prediction = reasoned_predictions[prediction_index]

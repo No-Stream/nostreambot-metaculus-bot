@@ -246,6 +246,7 @@ class ResearchLoopResult:
     findings: str
     peer_transcript: str
     continuation_context: ContinuationContext | None
+    peer_images: list[ImageView] = field(default_factory=list)
 
 
 @dataclass(slots=True)
@@ -254,6 +255,7 @@ class LoopResult:
     telemetry: LoopTelemetry
     transcript: list[dict[str, Any]]
     continuation_context: ContinuationContext | None = None
+    peer_images: list[ImageView] = field(default_factory=list)
     # Unique pixel payloads plus all source/final URL aliases needed by the asset manifest.
     image_views: list[ImageView] = field(default_factory=list)
     image_sources: dict[str, list[str]] = field(default_factory=dict)

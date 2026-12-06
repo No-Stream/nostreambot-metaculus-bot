@@ -54,7 +54,7 @@ class TestContinuationCacheTelemetry:
             total_s=5, started_at=asyncio.get_running_loop().time(), close_time=None, close_limited=True
         )
 
-        async def predict(_question, _research, llm, _chart):
+        async def predict(_question, _research, llm, _chart, *, peer_images=()):
             if isinstance(llm, ContinuationForecaster):
                 return await llm.invoke("question")
             return "fallback"

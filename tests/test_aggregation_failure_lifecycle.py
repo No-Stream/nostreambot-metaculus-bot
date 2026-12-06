@@ -79,6 +79,8 @@ async def test_parent_comment_failure_preserves_comment_owned_state_after_final_
         _research: str,
         llm: GeneralLlm,
         _chart_b64: str | None = None,
+        *,
+        peer_images=(),
     ) -> ReasonedPrediction[float]:
         values = {"test/forecaster-one": 0.20, "test/forecaster-two": 0.80}
         return _prediction(values[llm.model], llm.model)

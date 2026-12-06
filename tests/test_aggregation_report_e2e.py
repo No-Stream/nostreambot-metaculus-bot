@@ -183,6 +183,8 @@ async def test_numeric_two_report_fanout_produces_exact_pointwise_mean_report(
         research: str,
         llm: GeneralLlm,
         _chart_b64: str | None = None,
+        *,
+        peer_images=(),
     ) -> ReasonedPrediction[NumericDistribution]:
         assert called_question is question
         model_calls.append((research, llm.model))
@@ -262,6 +264,8 @@ async def test_mc_two_report_fanout_preserves_option_order_and_normalizes_final_
         research: str,
         llm: GeneralLlm,
         _chart_b64: str | None = None,
+        *,
+        peer_images=(),
     ) -> ReasonedPrediction[PredictedOptionList]:
         assert called_question is question
         model_calls.append((research, llm.model))

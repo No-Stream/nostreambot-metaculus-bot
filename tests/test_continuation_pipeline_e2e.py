@@ -1,7 +1,8 @@
 import json
 import logging
+from types import SimpleNamespace
 from typing import Any
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 from forecasting_tools import GeneralLlm, NumericQuestion
@@ -9,6 +10,8 @@ from forecasting_tools.data_models.questions import DateQuestion
 
 from metaculus_bot.aggregation_strategies import AggregationStrategy
 from metaculus_bot.constants import GAP_FILL_V2_FALLBACK_CONFIG
+from metaculus_bot.fallback_openrouter import FallbackOpenRouterLlm, MultimodalLlm
+from metaculus_bot.forecaster_runners import _forecaster_input
 from metaculus_bot.llm_configs import OPUS_FORECASTER
 from metaculus_bot.numeric.config import STANDARD_PERCENTILES, elicit_per_bin
 from metaculus_bot.numeric.date_axis import as_epoch_question
@@ -30,6 +33,7 @@ from tests.pipeline_test_helpers import (
     on_mantic,
 )
 from tests.test_agentic_gap_fill import _fake_tools, _happy_path_llm, _patch_loop_internals
+from tests.test_agentic_images import _image
 
 
 def _reply(question):
@@ -54,6 +58,71 @@ def _reply(question):
 
 
 class TestForecastPipeline:
+    def test_anchor_chart_and_peer_images_are_sent_together(self):
+        image = _image("https://charts.example/a.png")
+        prompt = _forecaster_input("prompt", "Y2hhcnQ=", (image,))
+        messages = MultimodalLlm(model="openrouter/openai/gpt-4o").model_input_to_message(prompt)
+        parts = messages[0]["content"]
+        assert [part["type"] for part in parts] == ["text", "image_url", "image_url"]
+        assert parts[-1]["image_url"]["url"].endswith("Y2hhcnQ=")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("continuation_fails", [False, True])
+    async def test_peers_receive_images_through_donated_key_fallback_without_duplicating_continuation(
+        self, monkeypatch, continuation_fails
+    ):
+        images = [_image(f"https://charts.example/{i}.png", image_id=f"i{i}") for i in range(2)]
+        transport = FakeLlm([response(content=CANNED_BINARY_REASONING)])
+
+        async def continuation(messages, tools):
+            reply = await transport(messages, tools)
+            if continuation_fails:
+                raise TypeError("continuation failed")
+            return reply
+
+        context = ContinuationContext(
+            [{"role": "user", "content": "existing research"}], [], continuation, OPUS_FORECASTER.model
+        )
+        result = ResearchLoopResult(OPUS_FORECASTER.model, "concluded", "findings", "transcript", context, images)
+        bot = make_e2e_bot(AggregationStrategy.MEAN, is_benchmarking=False, min_forecasters_to_publish=1)
+        bot._forecaster_llms = [
+            MultimodalLlm(model=OPUS_FORECASTER.model, allowed_tries=1),
+            FallbackOpenRouterLlm(
+                model="openrouter/openai/gpt-4o",
+                primary_api_key="donated",
+                secondary_api_key="personal",
+                allowed_tries=1,
+            ),
+            MultimodalLlm(model="openrouter/openai/gpt-4o", allowed_tries=1),
+        ]
+        calls = []
+
+        async def direct(self, prompt):
+            messages = self.model_input_to_message(prompt)
+            calls.append((self.litellm_kwargs.get("api_key"), messages))
+            if self.litellm_kwargs.get("api_key") == "donated":
+                raise ValueError("401 unauthorized")
+            return SimpleNamespace(data=CANNED_BINARY_REASONING)
+
+        async def research(_question, time_budget=None):
+            return "bundle", result
+
+        monkeypatch.setattr(GeneralLlm, "_mockable_direct_call_to_model", direct)
+        monkeypatch.setattr("metaculus_bot.fallback_openrouter.record_donated_key_fallback", AsyncMock())
+        with patch.object(bot, "run_research_with_loop", research), patch.object(bot, "_get_notepad") as notepad:
+            notepad.return_value = Mock(total_research_reports_attempted=0, total_predictions_attempted=0)
+            output = await bot._research_and_make_predictions(make_real_binary_question())
+        assert len(output.predictions) == 3
+        assert len(calls) == (4 if continuation_fails else 3)
+        for _, messages in calls:
+            assert len(messages) == 1
+            content = messages[0]["content"]
+            assert [part["type"] for part in content] == ["text", "image_url", "image_url"]
+            assert all(
+                image.image_id in content[0]["text"] and image.source_url in content[0]["text"] for image in images
+            )
+        assert all(not isinstance(message.get("content"), list) for message in transport.calls[-1]["messages"])
+
     @pytest.mark.asyncio
     @pytest.mark.parametrize("with_file", [True, False])
     async def test_python_continuation_reads_research_workspace_and_cleans_up(self, with_file, monkeypatch):

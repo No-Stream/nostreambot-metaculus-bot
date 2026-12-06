@@ -1,6 +1,6 @@
 import json
 
-from metaculus_bot.research.agentic.dispatch import _DUPLICATE_CALL_WARNING
+from metaculus_bot.research.agentic.dispatch import DUPLICATE_CALL_WARNING
 from metaculus_bot.research.agentic.peer_transcript import render_peer_transcript
 
 
@@ -30,7 +30,7 @@ class TestPeerTranscript:
                 "role": "tool",
                 "tool_call_id": "duplicate",
                 "name": "search_web",
-                "content": f"tool: search_web\nstatus: ok\nmethod: search\n\nduplicate_payload{_DUPLICATE_CALL_WARNING}",
+                "content": f"tool: search_web\nstatus: ok\nmethod: search\n\nduplicate_payload{DUPLICATE_CALL_WARNING}",
             },
             {
                 "role": "tool",
@@ -66,7 +66,7 @@ class TestPeerTranscript:
         assert "### Tool result: fetch_url" not in rendered
         assert "duplicate_payload" not in rendered
         assert '{"query": "same"}' not in rendered
-        assert _DUPLICATE_CALL_WARNING not in rendered
+        assert DUPLICATE_CALL_WARNING not in rendered
         assert "### Tool call: record_findings" not in rendered
         assert "### Tool call: conclude" not in rendered
         assert "### Tool call: fetch_url" not in rendered

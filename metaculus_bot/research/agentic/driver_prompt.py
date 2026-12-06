@@ -199,6 +199,7 @@ lists your plan's gap ids.
 STEP 3 — CONCLUDE. Call conclude when (a) every fill/verify/resolution target
 is resolved or confidently unreachable, or (b) the budget line tells you to.
 Most questions need little; a few need a lot. Spend accordingly.
+Optionally select cited image IDs with forward_image_ids for other forecasters; omission forwards cited images by default.
 
   conclude REQUIRES a `gap_accounting` list — one entry per gap in your
   research plan, each with:

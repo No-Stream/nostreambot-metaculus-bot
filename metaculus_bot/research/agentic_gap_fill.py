@@ -271,6 +271,7 @@ async def run_gap_fill_v2(
             findings=result.findings_markdown,
             peer_transcript=render_peer_transcript(result.transcript),
             continuation_context=result.continuation_context,
+            peer_images=result.peer_images,
         )
         output = GapFillResult(result.findings_markdown, archive_payload, research_result)
         transferred = True

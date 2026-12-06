@@ -71,7 +71,7 @@ def tool_content_body_budget(tool_name: str, outcome: ToolOutcome, max_chars: in
     return max(0, max_chars - len(metadata) - 2 - GAP_FILL_V2_TOOL_BUDGET_LINE_RESERVE_CHARS)
 
 
-def _format_tool_content(tool_name: str, outcome: ToolOutcome, max_chars: int) -> str:
+def format_tool_content(tool_name: str, outcome: ToolOutcome, max_chars: int) -> str:
     body_budget = tool_content_body_budget(tool_name, outcome, max_chars)
     body, truncated = _truncate_content(outcome.content_markdown, body_budget)
     effective = outcome.model_copy(update={"content_markdown": body, "truncated": outcome.truncated or truncated})
@@ -99,7 +99,7 @@ def _with_budget_line(content: str, budget_line: str, max_chars: int) -> str:
     return f"{header}{bounded_budget_line}\n\n{body}" if separator else f"{content}{bounded_budget_line}"
 
 
-def _parse_arguments(arguments: str) -> dict[str, Any]:
+def parse_arguments(arguments: str) -> dict[str, Any]:
     if not arguments.strip():
         return {}
     parsed = json.loads(arguments)
@@ -114,7 +114,7 @@ def _tool_error_result(tool_call: _ToolCall, message: str, max_result_chars: int
     return _ToolExecutionResult(
         tool_call_id=tool_call.id,
         tool_name=tool_call.name,
-        content=_format_tool_content(tool_call.name, outcome, max_result_chars),
+        content=format_tool_content(tool_call.name, outcome, max_result_chars),
     )
 
 
@@ -131,7 +131,7 @@ def _normalized_call_key(tool_call: _ToolCall) -> tuple[str, str]:
     return (tool_call.name, normalized)
 
 
-_DUPLICATE_CALL_WARNING = (
+DUPLICATE_CALL_WARNING = (
     "\n[note: this exact tool call was already made earlier in this run — "
     "its result will not have changed. Vary the query/URL or move on.]"
 )
@@ -151,7 +151,7 @@ def _budget_rejected_content(tool_name: str, config: LoopConfig) -> str:
         method="internal",
         status="error",
     )
-    return _format_tool_content(tool_name, outcome, config.max_result_chars)
+    return format_tool_content(tool_name, outcome, config.max_result_chars)
 
 
 def _plan_rejected_content(tool_name: str, config: LoopConfig) -> str:
@@ -160,7 +160,7 @@ def _plan_rejected_content(tool_name: str, config: LoopConfig) -> str:
         method="internal",
         status="error",
     )
-    return _format_tool_content(tool_name, outcome, config.max_result_chars)
+    return format_tool_content(tool_name, outcome, config.max_result_chars)
 
 
 @dataclass
@@ -297,7 +297,7 @@ def _append_tool_messages(
             # Forget a throttled call so its retry isn't called a duplicate. The
             # throttle outcome is deliberately not cached and its message tells the
             # driver to fetch the same URL again later in the run
-            # (tools._throttled_fetch_outcome), so _DUPLICATE_CALL_WARNING's "its
+            # (tools._throttled_fetch_outcome), so DUPLICATE_CALL_WARNING's "its
             # result will not have changed. Vary the query/URL or move on." is false
             # exactly here and steers the driver off the URL. Advisory bookkeeping
             # only: max_tool_calls still caps a throttle spin, a re-throttled retry
@@ -339,8 +339,8 @@ def _delivered_content_for_call(
         and (result.outcome.evidence_passages or result.outcome.evidence_pagination is not None)
     ):
         result.content = _materialize_delivered_evidence(result, state, config)
-    if duplicate and len(result.content) + len(_DUPLICATE_CALL_WARNING) <= config.max_result_chars:
-        return result.content + _DUPLICATE_CALL_WARNING
+    if duplicate and len(result.content) + len(DUPLICATE_CALL_WARNING) <= config.max_result_chars:
+        return result.content + DUPLICATE_CALL_WARNING
     return result.content
 
 
@@ -375,7 +375,7 @@ def _materialize_delivered_evidence(result: _ToolExecutionResult, state: _LoopSt
         delivered.append(DeliveredEvidence(**passage.model_dump(), ref=ref, tool_call_id=result.tool_call_id))
     if not delivered:
         note = "[No citable passage was delivered: passages exceeded the evidence or tool-result size limit.]"
-        return _format_tool_content(
+        return format_tool_content(
             result.tool_name,
             outcome.model_copy(update={"content_markdown": f"{note}\n{outcome.content_markdown}"}),
             config.max_result_chars,
@@ -387,7 +387,7 @@ def _materialize_delivered_evidence(result: _ToolExecutionResult, state: _LoopSt
     ordinary, _ = _truncate_content(outcome.content_markdown, remaining)
     ordinary = omitted_notice + ordinary
     body = "\n\n".join([*blocks, ordinary] if ordinary else blocks)
-    formatted = _format_tool_content(
+    formatted = format_tool_content(
         result.tool_name,
         outcome.model_copy(update={"content_markdown": body}),
         config.max_result_chars,
@@ -443,7 +443,7 @@ def _materialize_paginated_source_evidence(result: _ToolExecutionResult, state: 
             "evidence_pagination": None,
         }
     )
-    formatted = _format_tool_content(result.tool_name, updated_outcome, config.max_result_chars)
+    formatted = format_tool_content(result.tool_name, updated_outcome, config.max_result_chars)
     if len(formatted) > config.max_result_chars:
         raise RuntimeError("paginated source evidence exceeded the tool-result budget")
     if any(f"evidence_ref: {item.ref};" not in formatted for item in delivered):

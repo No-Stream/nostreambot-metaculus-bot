@@ -18,6 +18,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from metaculus_bot.constants import PEER_FORWARD_IMAGE_MAX
 from metaculus_bot.research.agentic.types import ToolSpec
 
 RUN_PYTHON_PARAMETERS = {
@@ -100,6 +101,12 @@ def _internal_tool_schemas() -> list[dict[str, Any]]:
         "type": "object",
         "properties": {
             "pending_leads": {"type": "array", "items": {"type": "string"}},
+            "forward_image_ids": {
+                "type": "array",
+                "items": {"type": "string"},
+                "maxItems": PEER_FORWARD_IMAGE_MAX,
+                "description": "Select cited image IDs to forward as pixels to the other forecasters.",
+            },
             "final_findings": {
                 "type": "array",
                 "items": finding_schema["properties"]["findings"]["items"],
@@ -188,7 +195,8 @@ def _internal_tool_schemas() -> list[dict[str, Any]]:
         ),
         _tool_schema(
             "conclude",
-            "Finish the loop, optionally banking final findings and leaving pending leads for follow-up telemetry.",
+            "Finish the loop, optionally banking final findings and leaving pending leads for follow-up telemetry. "
+            "Select cited images for the other forecasters with forward_image_ids, or omit it to forward cited images by default.",
             conclude_schema,
         ),
     ]

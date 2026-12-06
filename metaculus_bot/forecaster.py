@@ -93,10 +93,11 @@ from metaculus_bot.publish_gate import (
 from metaculus_bot.publish_hardening import publish_attempt_failures, reset_publish_attempt_failures
 from metaculus_bot.question_platform import question_platform
 from metaculus_bot.research.agentic import python_tool
-from metaculus_bot.research.agentic.dispatch import _format_tool_content, _parse_arguments
+from metaculus_bot.research.agentic.dispatch import format_tool_content, parse_arguments
 from metaculus_bot.research.agentic.llm import call_role
-from metaculus_bot.research.agentic.loop_state import _replay_response_message, cache_token_usage, parse_replay_message
+from metaculus_bot.research.agentic.loop_state import cache_token_usage, parse_replay_message, replay_response_message
 from metaculus_bot.research.agentic.types import ContinuationContext, ResearchLoopResult, ToolOutcome
+from metaculus_bot.research.image_assets import ImageView
 from metaculus_bot.research.orchestrator import ResearchOrchestrator
 from metaculus_bot.research.providers import (
     ResearchCallable,
@@ -164,7 +165,7 @@ class ContinuationForecaster:
                 read, write = cache_token_usage(response)
                 cache_usage["cache_read_tokens"] += read
                 cache_usage["cache_write_tokens"] += write
-            replay = _replay_response_message(response)
+            replay = replay_response_message(response)
             message = parse_replay_message(replay)
             calls = message.get("tool_calls", [])
             if not calls:
@@ -181,7 +182,7 @@ class ContinuationForecaster:
         workspace = self.context.workspace
         max_chars = workspace.max_result_chars if workspace is not None else PYTHON_OUTPUT_LIMIT
         if name == "run_python" and workspace is not None and self.python_calls < CONTINUATION_MAX_PYTHON_CALLS:
-            arguments = _parse_arguments(call["function"]["arguments"])
+            arguments = parse_arguments(call["function"]["arguments"])
             self.python_calls += 1
             timeout = min(PYTHON_TIMEOUT_S, self.deadline - time.monotonic())
             if timeout <= 0:
@@ -199,7 +200,7 @@ class ContinuationForecaster:
                 status="error",
                 method="internal",
             )
-        return {"role": "tool", "tool_call_id": call["id"], "content": _format_tool_content(name, outcome, max_chars)}
+        return {"role": "tool", "tool_call_id": call["id"], "content": format_tool_content(name, outcome, max_chars)}
 
 
 class ContinuationFallbackError(Exception):
@@ -988,13 +989,25 @@ class TemplateForecaster(CompactLoggingForecastBot):
             transcript = loop_result.peer_transcript if loop_result else ""
             member_research = f"{research}\n\n---\n\n{transcript}" if transcript else research
             chart_b64 = self._pull_research_chart(question.id_of_question)
+            peer_images = tuple(loop_result.peer_images) if loop_result else ()
             tasks = [
                 self._continuation_with_fallback(
-                    question, member_research, llm, context=context, time_budget=time_budget, chart_b64=chart_b64
+                    question,
+                    member_research,
+                    llm,
+                    context=context,
+                    time_budget=time_budget,
+                    chart_b64=chart_b64,
+                    peer_images=peer_images,
                 )
                 if _can_continue(llm, context)
                 else self._forecaster_with_soft_deadline(
-                    question, member_research, llm, qid=question.id_of_question, chart_b64=chart_b64
+                    question,
+                    member_research,
+                    llm,
+                    qid=question.id_of_question,
+                    chart_b64=chart_b64,
+                    peer_images=peer_images,
                 )
                 for llm in self._forecaster_llms
             ]
@@ -1005,7 +1018,12 @@ class TemplateForecaster(CompactLoggingForecastBot):
             ):
                 tasks = [
                     self._mantic_substitute(
-                        tasks[0], question, member_research, chart_b64=chart_b64, time_budget=time_budget
+                        tasks[0],
+                        question,
+                        member_research,
+                        chart_b64=chart_b64,
+                        time_budget=time_budget,
+                        peer_images=peer_images,
                     )
                 ]
             handed_off = True
@@ -1023,6 +1041,7 @@ class TemplateForecaster(CompactLoggingForecastBot):
         *,
         chart_b64: str | None,
         time_budget: QuestionTimeBudget,
+        peer_images: tuple[ImageView, ...] = (),
     ) -> ReasonedPrediction[PredictionTypes]:
         task = asyncio.create_task(primary)
         try:
@@ -1052,7 +1071,12 @@ class TemplateForecaster(CompactLoggingForecastBot):
             token = forecast_method.set("fallback")
             try:
                 return await self._forecaster_with_soft_deadline(
-                    question, research, MANTIC_FALLBACK_FORECASTER, qid=question.id_of_question, chart_b64=chart_b64
+                    question,
+                    research,
+                    MANTIC_FALLBACK_FORECASTER,
+                    qid=question.id_of_question,
+                    chart_b64=chart_b64,
+                    peer_images=peer_images,
                 )
             finally:
                 forecast_method.reset(token)
@@ -1070,6 +1094,7 @@ class TemplateForecaster(CompactLoggingForecastBot):
         context: ContinuationContext | None,
         time_budget: QuestionTimeBudget,
         chart_b64: str | None,
+        peer_images: tuple[ImageView, ...] = (),
     ) -> ReasonedPrediction[PredictionTypes]:
         assert context is not None
         started = time.monotonic()
@@ -1080,7 +1105,9 @@ class TemplateForecaster(CompactLoggingForecastBot):
             async def predict() -> ReasonedPrediction[PredictionTypes]:
                 token = forecast_method.set(method)
                 try:
-                    return await self._make_prediction(question, text, member, chart_b64)
+                    return await self._make_prediction(
+                        question, text, member, chart_b64, peer_images=peer_images if method == "fallback" else ()
+                    )
                 finally:
                     forecast_method.reset(token)
 
@@ -1130,6 +1157,7 @@ class TemplateForecaster(CompactLoggingForecastBot):
         *,
         qid: int | None,
         chart_b64: str | None = None,
+        peer_images: tuple[ImageView, ...] = (),
     ) -> ReasonedPrediction[PredictionTypes]:
         """Run a single forecaster with FORECASTER_SOFT_DEADLINE.
 
@@ -1149,7 +1177,7 @@ class TemplateForecaster(CompactLoggingForecastBot):
         start = time.monotonic()
         try:
             return await asyncio.wait_for(
-                self._make_prediction(question, research, llm, chart_b64),
+                self._make_prediction(question, research, llm, chart_b64, peer_images=peer_images),
                 timeout=FORECASTER_SOFT_DEADLINE,
             )
         except TimeoutError:
@@ -1173,6 +1201,8 @@ class TemplateForecaster(CompactLoggingForecastBot):
         research: str,
         llm_to_use: GeneralLlm | None = None,
         chart_b64: str | None = None,
+        *,
+        peer_images: tuple[ImageView, ...] = (),
     ) -> ReasonedPrediction[PredictionTypes]:
         notepad = await self._get_notepad(question)
         notepad.total_predictions_attempted += 1
@@ -1181,13 +1211,21 @@ class TemplateForecaster(CompactLoggingForecastBot):
 
         forecast_function: Callable[..., Coroutine[Any, Any, ReasonedPrediction[Any]]]
         if isinstance(question, BinaryQuestion):
-            forecast_function = lambda q, r, llm: self._run_forecast_on_binary(q, r, llm, chart_b64)  # noqa: E731
+            forecast_function = lambda q, r, llm: self._run_forecast_on_binary(  # noqa: E731
+                q, r, llm, chart_b64, peer_images=peer_images
+            )
         elif isinstance(question, MultipleChoiceQuestion):
-            forecast_function = lambda q, r, llm: self._run_forecast_on_multiple_choice(q, r, llm, chart_b64)  # noqa: E731
+            forecast_function = lambda q, r, llm: self._run_forecast_on_multiple_choice(  # noqa: E731
+                q, r, llm, chart_b64, peer_images=peer_images
+            )
         elif isinstance(question, NumericQuestion):
-            forecast_function = lambda q, r, llm: self._run_forecast_on_numeric(q, r, llm, chart_b64)  # noqa: E731
+            forecast_function = lambda q, r, llm: self._run_forecast_on_numeric(  # noqa: E731
+                q, r, llm, chart_b64, peer_images=peer_images
+            )
         elif isinstance(question, DateQuestion):
-            forecast_function = lambda q, r, llm: self._run_forecast_on_date(q, r, llm, chart_b64)  # noqa: E731
+            forecast_function = lambda q, r, llm: self._run_forecast_on_date(  # noqa: E731
+                q, r, llm, chart_b64, peer_images=peer_images
+            )
         elif isinstance(question, ConditionalQuestion):
             # forecast_questions filters these out; this backstops a caller that reaches _make_prediction directly.
             raise NotImplementedError(f"{type(question).__name__} is not supported by this bot")
@@ -1268,22 +1306,42 @@ class TemplateForecaster(CompactLoggingForecastBot):
         return _session_charts.pop(qid, None)
 
     async def _run_forecast_on_binary(  # pyright: ignore[reportIncompatibleMethodOverride]  # extra params: ensemble fan-out passes a specific LLM + optional chart per call
-        self, question: BinaryQuestion, research: str, llm_to_use: GeneralLlm, chart_b64: str | None = None
+        self,
+        question: BinaryQuestion,
+        research: str,
+        llm_to_use: GeneralLlm,
+        chart_b64: str | None = None,
+        *,
+        peer_images: tuple[ImageView, ...] = (),
     ) -> ReasonedPrediction[float]:
         return await run_binary_forecast(
-            question, research, llm_to_use, self.get_llm("parser", "llm"), chart_b64=chart_b64
+            question, research, llm_to_use, self.get_llm("parser", "llm"), chart_b64=chart_b64, peer_images=peer_images
         )
 
     async def _run_forecast_on_multiple_choice(  # pyright: ignore[reportIncompatibleMethodOverride]  # extra params: ensemble fan-out passes a specific LLM + optional chart per call
-        self, question: MultipleChoiceQuestion, research: str, llm_to_use: GeneralLlm, chart_b64: str | None = None
+        self,
+        question: MultipleChoiceQuestion,
+        research: str,
+        llm_to_use: GeneralLlm,
+        chart_b64: str | None = None,
+        *,
+        peer_images: tuple[ImageView, ...] = (),
     ) -> ReasonedPrediction[PredictedOptionList]:
-        return await run_mc_forecast(question, research, llm_to_use, self.get_llm("parser", "llm"), chart_b64=chart_b64)
+        return await run_mc_forecast(
+            question, research, llm_to_use, self.get_llm("parser", "llm"), chart_b64=chart_b64, peer_images=peer_images
+        )
 
     async def _run_forecast_on_numeric(  # pyright: ignore[reportIncompatibleMethodOverride]  # extra params: ensemble fan-out passes a specific LLM + optional chart per call
-        self, question: NumericQuestion, research: str, llm_to_use: GeneralLlm, chart_b64: str | None = None
+        self,
+        question: NumericQuestion,
+        research: str,
+        llm_to_use: GeneralLlm,
+        chart_b64: str | None = None,
+        *,
+        peer_images: tuple[ImageView, ...] = (),
     ) -> ReasonedPrediction[NumericDistribution]:
         prediction, discrete_vote = await run_numeric_forecast(
-            question, research, llm_to_use, self.get_llm("parser", "llm"), chart_b64=chart_b64
+            question, research, llm_to_use, self.get_llm("parser", "llm"), chart_b64=chart_b64, peer_images=peer_images
         )
         qid = question.id_of_question
         if qid is not None and discrete_vote is not None:
@@ -1291,9 +1349,15 @@ class TemplateForecaster(CompactLoggingForecastBot):
         return prediction
 
     async def _run_forecast_on_date(  # pyright: ignore[reportIncompatibleMethodOverride]  # extra params: ensemble fan-out passes a specific LLM + optional chart per call
-        self, question: DateQuestion, research: str, llm_to_use: GeneralLlm, chart_b64: str | None = None
+        self,
+        question: DateQuestion,
+        research: str,
+        llm_to_use: GeneralLlm,
+        chart_b64: str | None = None,
+        *,
+        peer_images: tuple[ImageView, ...] = (),
     ) -> ReasonedPrediction[NumericDistribution]:
         """The date runner on the epoch-seconds axis; no discrete-integer vote, since snapping there is meaningless."""
         return await run_date_forecast(
-            question, research, llm_to_use, self.get_llm("parser", "llm"), chart_b64=chart_b64
+            question, research, llm_to_use, self.get_llm("parser", "llm"), chart_b64=chart_b64, peer_images=peer_images
         )

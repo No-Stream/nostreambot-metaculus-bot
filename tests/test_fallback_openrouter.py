@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from forecasting_tools import GeneralLlm
+from forecasting_tools.ai_models.general_llm import VisionMessageData
 from litellm.exceptions import APIError, RateLimitError, ServiceUnavailableError
 
 from metaculus_bot import fallback_openrouter
@@ -22,6 +23,8 @@ from metaculus_bot.credit_telemetry import (
 from metaculus_bot.fallback_openrouter import (
     DONATED_KEY_PROVIDERS,
     FallbackOpenRouterLlm,
+    MultimodalLlm,
+    MultimodalPrompt,
     build_llm_with_openrouter_fallback,
     get_credit_key_fallback_count,
     get_donated_404_fallback_count,
@@ -41,6 +44,40 @@ from metaculus_bot.fallback_openrouter import (
 # every suite replaying it asserts against the same bytes — the constant's own comment
 # explains why that matters.
 from tests.conftest import PRODUCTION_KEY_LIMIT_403
+
+
+class TestMultimodalPrompt:
+    @pytest.mark.asyncio
+    async def test_system_prompt_survives_transport(self, monkeypatch):
+        llm = MultimodalLlm(model="openrouter/openai/gpt-4o")
+        seen = []
+
+        async def direct(prompt):
+            seen.extend(llm.model_input_to_message(prompt))
+            return MagicMock(data="answer")
+
+        monkeypatch.setattr(llm, "_mockable_direct_call_to_model", direct)
+        assert await llm.invoke(MultimodalPrompt("prompt", (("YWJj", "auto"),)), "system") == "answer"
+        assert [message["role"] for message in seen] == ["system", "user"]
+        assert seen[0]["content"] == "system"
+
+    def test_existing_inputs_match_general_llm(self):
+        model = "openrouter/openai/gpt-4o"
+        original = GeneralLlm(model=model)
+        replacement = MultimodalLlm(model=model)
+        for prompt in ("plain text", VisionMessageData(prompt="chart", b64_image="YWJj", image_resolution="low")):
+            assert replacement.model_input_to_message(prompt) == original.model_input_to_message(prompt)
+            assert replacement.model_input_to_message(prompt, "system") == original.model_input_to_message(
+                prompt, "system"
+            )
+
+    def test_multiple_images_form_one_user_message(self):
+        model = MultimodalLlm(model="openrouter/openai/gpt-4o")
+        messages = model.model_input_to_message(
+            MultimodalPrompt("prompt", (("YWJj", "auto"), ("ZGVm", "low"))), "system"
+        )
+        assert [message["role"] for message in messages] == ["system", "user"]
+        assert [part["type"] for part in messages[-1]["content"]] == ["text", "image_url", "image_url"]
 
 
 def _api_error(status: int, message: str) -> APIError:

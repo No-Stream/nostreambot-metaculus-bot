@@ -176,7 +176,7 @@ class TestManticSubstitute:
         )
         fallback_started = asyncio.Event()
 
-        async def predict(_question, _research, llm, _chart):
+        async def predict(_question, _research, llm, _chart, *, peer_images=()):
             if llm is OPUS_FORECASTER:
                 raise ValueError("primary failed")
             fallback_started.set()
@@ -205,7 +205,7 @@ class TestManticSubstitute:
         question = make_real_binary_question()
         budget = QuestionTimeBudget(total_s=0.1, started_at=0, close_time=None, close_limited=True)
 
-        async def predict(_question, _research, llm, _chart):
+        async def predict(_question, _research, llm, _chart, *, peer_images=()):
             if llm is OPUS_FORECASTER:
                 try:
                     await asyncio.Event().wait()
@@ -256,7 +256,7 @@ class TestManticSubstitute:
         budget = QuestionTimeBudget(total_s=2200, started_at=0, close_time=None, close_limited=True)
         calls = []
 
-        async def predict(_question, research, llm, _chart):
+        async def predict(_question, research, llm, _chart, *, peer_images=()):
             calls.append((research, llm))
             if llm is OPUS_FORECASTER and fails:
                 raise ValueError("failed")
@@ -401,7 +401,7 @@ class TestFallbackFeedsMembers:
             )
             return outcome.research, outcome.v2_result
 
-        async def predict(_question, text, llm, _chart):
+        async def predict(_question, text, llm, _chart, *, peer_images=()):
             seen.append((text, llm.model))
             return "forecast"
 
@@ -468,11 +468,11 @@ class TestManticPublication:
             bot._forecaster_llms = [OPUS_FORECASTER]
             return bot
 
-        async def predict(self, question, research, llm_to_use=None, chart_b64=None):
+        async def predict(self, question, research, llm_to_use=None, chart_b64=None, *, peer_images=()):
             attempts.append(llm_to_use)
             if llm_to_use is not MANTIC_FALLBACK_FORECASTER:
                 raise ValueError("primary failed")
-            return await original_predict(self, question, research, llm_to_use, chart_b64)
+            return await original_predict(self, question, research, llm_to_use, chart_b64, peer_images=peer_images)
 
         monkeypatch.delenv("GAP_FILL_V2_REVERT_TO_TERRA", raising=False)
         monkeypatch.setattr(mantic_e2e_harness, "_stub_research", research)
@@ -543,7 +543,7 @@ class TestCloseLimitedSurvivors:
         budget = QuestionTimeBudget(total_s=2200, started_at=0, close_time=None, close_limited=True)
         question = make_real_binary_question()
 
-        async def predict(_question, _research, llm, _chart):
+        async def predict(_question, _research, llm, _chart, *, peer_images=()):
             if llm is FORECASTER_LLMS[2]:
                 raise ValueError("unavailable on both keys")
             return ReasonedPrediction(prediction_value=0.3, reasoning=f"Model: {llm.model}")
@@ -576,7 +576,7 @@ class TestCloseLimitedSurvivors:
                 OPUS_FORECASTER.model, cause, "findings", "transcript", context
             )
 
-        async def predict(_question, _research, llm, _chart):
+        async def predict(_question, _research, llm, _chart, *, peer_images=()):
             seen.append(llm)
             return "forecast"
 

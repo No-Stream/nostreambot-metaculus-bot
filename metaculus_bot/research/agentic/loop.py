@@ -34,7 +34,7 @@ from typing import Any, Literal, get_args
 
 from pydantic import ValidationError
 
-from metaculus_bot.constants import GAP_FILL_V2_EVIDENCE_FINDING_MAX_CHARS
+from metaculus_bot.constants import GAP_FILL_V2_EVIDENCE_FINDING_MAX_CHARS, PEER_FORWARD_IMAGE_MAX
 from metaculus_bot.numeric.date_axis import to_epoch
 from metaculus_bot.question_types import QuestionType
 from metaculus_bot.research.agentic import python_tool
@@ -43,9 +43,9 @@ from metaculus_bot.research.agentic.dispatch import (
     _absorb_tool_results,
     _admit_tool_calls,
     _append_tool_messages,
-    _format_tool_content,
-    _parse_arguments,
     _tool_error_result,
+    format_tool_content,
+    parse_arguments,
 )
 from metaculus_bot.research.agentic.driver_prompt import workspace_file_brief
 from metaculus_bot.research.agentic.gates import (
@@ -72,11 +72,11 @@ from metaculus_bot.research.agentic.loop_state import (
     _get_field,
     _LoopState,
     _must_conclude,
-    _replay_response_message,
     _ToolCall,
     _ToolExecutionResult,
     cache_token_usage,
     parse_replay_message,
+    replay_response_message,
 )
 from metaculus_bot.research.agentic.provenance import (
     _SPAN_JOINER_MAX_CHARS,  # noqa: F401  # re-export: tests/test_agentic_gates.py imports it from this module
@@ -329,6 +329,8 @@ async def _conclude_tool(
     state.pending_leads = pending_leads
     _apply_findings_telemetry(state, validation)
     state.explicit_conclude = True
+    if "forward_image_ids" in arguments:
+        state.forward_image_ids = arguments["forward_image_ids"]
     state.stop_loop = True
 
     lines = [f"Concluded with {banked} final finding(s) and {len(pending_leads)} pending lead(s)."]
@@ -394,7 +396,7 @@ async def _execute_one_tool_call(
     now: Callable[[], float],
 ) -> _ToolExecutionResult:
     try:
-        arguments = _parse_arguments(tool_call.arguments)
+        arguments = parse_arguments(tool_call.arguments)
     except (json.JSONDecodeError, ValueError) as exc:
         return _tool_error_result(tool_call, f"Invalid tool arguments: {exc}", config.max_result_chars)
 
@@ -421,7 +423,7 @@ async def _execute_one_tool_call(
     return _ToolExecutionResult(
         tool_call_id=tool_call.id,
         tool_name=tool_call.name,
-        content=_format_tool_content(tool_call.name, outcome, config.max_result_chars),
+        content=format_tool_content(tool_call.name, outcome, config.max_result_chars),
         method=outcome.method,
         provenance_urls=provenance_urls,
         provenance_text=provenance_text,
@@ -463,10 +465,16 @@ def _freeze_result(
     state.telemetry.pending_leads_count = len(state.pending_leads)
     state.telemetry.concluded_early = state.explicit_conclude and not state.telemetry.deadline_hit
     state.telemetry.wall_s = max(0.0, state.telemetry.wall_s)
+    cited = [finding.image_id for finding in state.findings if finding.evidence_kind == "image"]
+    requested = state.forward_image_ids if state.forward_image_ids is not None else cited
+    selected = list(
+        dict.fromkeys(image_id for image_id in requested if image_id in state.delivered_image_ids and image_id in cited)
+    )[:PEER_FORWARD_IMAGE_MAX]
     return LoopResult(
         findings_markdown=findings_markdown,
         telemetry=state.telemetry,
         transcript=copy.deepcopy(state.messages),
+        peer_images=[state.image_views_by_id[image_id] for image_id in selected],
         image_views=list(state.image_views_by_id.values()),
         image_sources={image_id: sorted(sources) for image_id, sources in state.image_sources_by_id.items()},
         image_observations=copy.deepcopy(state.image_observations_by_id),
@@ -594,7 +602,7 @@ async def _run_loop_body(
     while not state.stop_loop and state.telemetry.steps < config.max_steps:
         response = await llm_call(state.messages, offered_tools)
         must_conclude = _must_conclude(state, config, now)
-        replay = _replay_response_message(response)
+        replay = replay_response_message(response)
         assistant_message = parse_replay_message(replay)
         state.messages.append(replay)
         _accumulate_cache_usage(state.telemetry, response, len(_extract_tool_calls(assistant_message)))

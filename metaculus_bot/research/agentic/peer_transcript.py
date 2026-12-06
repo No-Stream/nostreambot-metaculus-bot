@@ -4,7 +4,7 @@ import json
 import re
 from typing import Any
 
-from metaculus_bot.research.agentic.dispatch import _DUPLICATE_CALL_WARNING
+from metaculus_bot.research.agentic.dispatch import DUPLICATE_CALL_WARNING
 
 _OMITTED_PEER_TOOLS = frozenset({"record_findings", "conclude"})
 _FORECAST_BLOCK = re.compile(
@@ -58,7 +58,7 @@ def _tool_call_ids_to_omit(messages: list[dict[str, Any]]) -> set[str]:
             continue
         content = message["content"]
         metadata = dict(line.split(": ", maxsplit=1) for line in content.splitlines()[:3] if ": " in line)
-        if _DUPLICATE_CALL_WARNING in content or (
+        if DUPLICATE_CALL_WARNING in content or (
             metadata.get("status") == "error" and metadata.get("method") == "internal"
         ):
             omitted_ids.add(message["tool_call_id"])
