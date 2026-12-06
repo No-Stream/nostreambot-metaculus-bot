@@ -1,10 +1,10 @@
 ---
 id: TASK-70
 title: Fix agent-forecaster dry-run template drift and stale comments
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-06 02:59'
-updated_date: '2026-12-06 03:17'
+updated_date: '2026-12-06 04:12'
 labels:
   - mantic
   - prompts

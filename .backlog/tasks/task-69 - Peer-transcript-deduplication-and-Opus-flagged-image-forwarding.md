@@ -1,10 +1,10 @@
 ---
 id: TASK-69
 title: Peer transcript deduplication and Opus-flagged image forwarding
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-06 02:59'
-updated_date: '2026-12-06 04:06'
+updated_date: '2026-12-06 04:12'
 labels:
   - research
   - cost
@@ -39,7 +39,5 @@ Implementation plan: `scratch_docs_and_planning/agent_forecaster_fast_follow_pla
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-Transcript deduplication is implemented in commit 3791b4e3. Forwarded images are restricted to delivered images cited in banked visual findings; explicit selections preserve order and omitted selections use cited images.
-
-The single full offline test run failed; its 12 failing cases passed in targeted reruns after the test doubles and workspace-file test were corrected. A green full-suite run has not been verified.
+Transcript deduplication: commit 3791b4e3. Image forwarding and multi-image transport: a1ae5e31 and fa696a62; explicit forward_image_ids are checked against delivered images (any viewed image), and an omitted selection defaults to images cited in image findings, capped at PEER_FORWARD_IMAGE_MAX (follow-up commit on 2026-12-06). Full offline gate green on 2026-12-06.
 <!-- SECTION:NOTES:END -->
