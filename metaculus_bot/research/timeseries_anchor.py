@@ -83,6 +83,11 @@ _DATED_OPTION = re.compile(
     r"(?:\(|\bbetween\s+)([A-Za-z]+)\s+(\d{1,2})(?:,?\s+(\d{4}))?\s*(?:-|\band\b)\s*([A-Za-z]+)\s+(\d{1,2})(?:,?\s+(\d{4}))?",
     re.IGNORECASE,
 )
+_SCOPE_PREFIX = r"\b(?:in|during|for|of|throughout)\s+(?:calendar\s+year\s+|the\s+year\s+)?"
+_MONTH_SCOPE = re.compile(_SCOPE_PREFIX + r"([A-Za-z]+)\s+(\d{4})\b", re.IGNORECASE)
+_QUARTER_SCOPE = re.compile(r"\bQ([1-4])\s+(\d{4})\b", re.IGNORECASE)
+_YEAR_SCOPE = re.compile(_SCOPE_PREFIX + r"(\d{4})\b", re.IGNORECASE)
+_THIS_YEAR = re.compile(r"\bthis\s+year\b", re.IGNORECASE)
 
 
 # ---------------------------------------------------------------------------
@@ -248,7 +253,13 @@ def _build_spread_anchor_section(question: NumericQuestion, route: _Route, ceili
     if window is None:
         return ""
     spread_text, spread_band = _render_spread(
-        series_a, series_b, route=route, calendar_days=calendar_days, window_start=window[0], window_end=window[1]
+        series_a,
+        series_b,
+        route=route,
+        calendar_days=calendar_days,
+        ceiling=ceiling,
+        window_start=window[0],
+        window_end=window[1],
     )
     if _band_misses_bounds(question, spread_band):
         logger.warning(
@@ -280,6 +291,13 @@ def _build_single_anchor_section(
     all_time = bool(route.is_max and re.search(r"\ball[- ]time\b", question.question_text, re.IGNORECASE))
     if all_time:
         window_start = pd.DatetimeIndex(series.index)[0].date()
+    elif route.is_max and window is None:
+        logger.info(
+            "ts_anchor: no measurement window for maximum question qid=%s; skipping section rather than "
+            "omitting a realized floor the window may already carry",
+            question.id_of_question,
+        )
+        return ""
     text, band = _render_single(
         series,
         route=route,
@@ -334,28 +352,63 @@ def _build_single_anchor_section(
 
 
 def _measurement_window(question: NumericQuestion) -> tuple[date, date] | None:
-    """Extract a title or criteria window consistent with the scheduled resolution."""
+    """Extract a title or criteria window consistent with the scheduled resolution.
+
+    Explicit dated ranges win over named calendar periods; either must end within the grace
+    period before the scheduled resolution."""
     scheduled = question.scheduled_resolution_time
     if scheduled is None:
         return None
-    for text in (question.question_text, question.resolution_criteria or ""):
-        for match in _DATED_OPTION.finditer(text):
-            try:
+    resolution = scheduled.date()
+    texts = (question.question_text, question.resolution_criteria or "")
+    candidates = [window for text in texts for window in _dated_windows(text, resolution)]
+    candidates += [window for text in texts for window in _calendar_scopes(text, resolution)]
+    return next(
+        (
+            (start, end)
+            for start, end in candidates
+            if start <= end and 0 <= (resolution - end).days <= TS_ANCHOR_WINDOW_RESOLUTION_GRACE_DAYS
+        ),
+        None,
+    )
 
-                def parse(month: str, day: str, year: int) -> date:
-                    return pd.Timestamp(f"{month} {day}, {year}").date()
 
-                end = parse(match[4], match[5], int(match[6] or scheduled.year))
-                if not match[6] and end > scheduled.date():
-                    end = end.replace(year=end.year - 1)
-                start = parse(match[1], match[2], int(match[3] or end.year))
-                if start > end and not match[3]:
-                    start = start.replace(year=start.year - 1)
-            except ValueError:
-                continue
-            if start <= end and 0 <= (scheduled.date() - end).days <= TS_ANCHOR_WINDOW_RESOLUTION_GRACE_DAYS:
-                return start, end
-    return None
+def _dated_windows(text: str, resolution: date) -> list[tuple[date, date]]:
+    """Explicit day ranges, with a missing year inferred from the scheduled resolution."""
+    windows: list[tuple[date, date]] = []
+    for match in _DATED_OPTION.finditer(text):
+        try:
+            end = pd.Timestamp(f"{match[4]} {match[5]}, {match[6] or resolution.year}").date()
+            if not match[6] and end > resolution:
+                end = end.replace(year=end.year - 1)
+            start = pd.Timestamp(f"{match[1]} {match[2]}, {match[3] or end.year}").date()
+            if start > end and not match[3]:
+                start = start.replace(year=start.year - 1)
+        except ValueError:
+            continue
+        windows.append((start, end))
+    return windows
+
+
+def _calendar_scopes(text: str, resolution: date) -> list[tuple[date, date]]:
+    """Month, quarter and year periods named in the text, most specific first.
+
+    "This year" may mean the resolution year or the one just ending, so both are offered."""
+    scopes: list[tuple[date, date]] = []
+    for match in _MONTH_SCOPE.finditer(text):
+        try:
+            start = pd.Timestamp(f"{match[1]} 1, {match[2]}").date()
+        except ValueError:
+            continue
+        scopes.append((start, (pd.Timestamp(start) + pd.offsets.MonthEnd(0)).date()))
+    for match in _QUARTER_SCOPE.finditer(text):
+        period = pd.Period(f"{match[2]}Q{match[1]}", freq="Q")
+        scopes.append((period.start_time.date(), period.end_time.date()))
+    years = [int(match[1]) for match in _YEAR_SCOPE.finditer(text)]
+    if _THIS_YEAR.search(text):
+        years += [resolution.year, resolution.year - 1]
+    scopes += [(date(year, 1, 1), date(year, 12, 31)) for year in years]
+    return scopes
 
 
 # ---------------------------------------------------------------------------

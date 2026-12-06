@@ -1800,12 +1800,17 @@ the series' own past. The Phase-A offline replay found CV-gated model picks beat
 out-of-sample only 43% of the time, while the naive empirical band was sharper and
 better tail-calibrated, so this ships the naive band on purpose.
 
-Maximum questions use a dated title or resolution-criteria window when its end falls
-within a week before scheduled resolution. Before the window, the forward maximum excludes
-the latest observation; after it starts, the observed maximum is a lower bound and the band
-covers the remaining days. An all-time maximum uses the maximum of fetched history as a
-lower bound. An unknown window supplies no floor. Trading-day horizons count weekdays and
-do not account for exchange holidays.
+Maximum questions use a window from the title or resolution criteria that ends within a
+week before scheduled resolution: a dated range such as `(Dec 7 - Dec 18)` first, then a
+named month, quarter or year ("in December 2026", "Q4 2026", "in 2026", "this year").
+Before the window opens, each historical window skips the latest observation and the
+trading days still to come before the window, then takes the maximum over the window's
+length. After it opens, the observed maximum is a lower bound and the band covers the
+remaining days. An all-time maximum uses the maximum of fetched history as a lower bound. A
+maximum question whose window cannot be established gets no section, because a band
+without the realized floor can sit below a maximum already observed. A window that ends on
+the fetch date is still open, since that day's bar may still be trading. Trading-day
+horizons count weekdays and do not account for exchange holidays.
 
 Relative-return spreads require a known window. They use adjusted closes and simple returns
 from the last trading day before the window, in percentage points. Once the window starts,

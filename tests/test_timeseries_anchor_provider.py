@@ -258,7 +258,7 @@ class TestRenderSpread:
             label_b="^GSPC",
         )
 
-        out, band = _render_spread(series_a, series_b, route=route, calendar_days=14)
+        out, band = _render_spread(series_a, series_b, route=route, calendar_days=14, ceiling=date(2026, 6, 30))
 
         assert band is not None  # the spread always emits a band; returned for the bounds backstop
         assert len(band) == 3  # P10/P50/P90
@@ -349,6 +349,7 @@ class TestRoutedValueFieldRendering:
             _daily_positive_series("^GSPC", seed=2),
             route=route,
             calendar_days=14,
+            ceiling=date(2026, 6, 30),
         )
 
         cl_latest_line = next(line for line in out.splitlines() if line.startswith("- CL=F latest: "))
@@ -417,10 +418,12 @@ class TestDerivedTargets:
 
 class TestRealizedMaxFloor:
     @pytest.mark.parametrize(
-        ("ceiling", "expected_floor", "expected_horizon"),
-        [(date(2026, 12, 3), False, 10), (date(2026, 12, 4), False, 10), (date(2026, 12, 10), True, 6)],
+        ("ceiling", "expected_floor", "expected_horizon", "expected_lead"),
+        [(date(2026, 12, 3), False, 10, 1), (date(2026, 12, 4), False, 10, 0), (date(2026, 12, 10), True, 6, None)],
     )
-    def test_biweekly_window_controls_floor_and_horizon(self, monkeypatch, ceiling, expected_floor, expected_horizon):
+    def test_biweekly_window_controls_floor_and_horizon(
+        self, monkeypatch, ceiling, expected_floor, expected_horizon, expected_lead
+    ):
         q = _make_numeric_q(
             question_text="What will be the maximum intraday value of the VIX over these biweekly periods in Q4 2026? (Dec 7 - Dec 18)",
             open_time=datetime(2026, 12, 1, tzinfo=UTC),
@@ -436,7 +439,7 @@ class TestRealizedMaxFloor:
             observed.update(
                 horizon=kwargs["h"],
                 floor=tsrender._realized_max_floor(args[0], kwargs["window_start"], ceiling),
-                lines=lines,
+                lead=kwargs["lead"],
             )
             return lines, band
 
@@ -444,7 +447,7 @@ class TestRealizedMaxFloor:
         assert build_anchor_section(q, datetime.combine(ceiling, datetime.min.time(), tzinfo=UTC))
         assert observed["horizon"] == expected_horizon
         assert (observed["floor"] is not None) is expected_floor
-        assert len(observed["lines"]) == 1 + int(expected_floor)
+        assert observed["lead"] == expected_lead
 
     def test_floor_is_elapsed_window_max(self):
         idx = pd.date_range("2026-01-01", periods=10, freq="D")
@@ -464,16 +467,7 @@ class TestRealizedMaxFloor:
         q = _make_numeric_q(question_text="What is the highest VIX value?", open_time=datetime(2026, 6, 1, tzinfo=UTC))
         series = _daily_positive_series("^VIX")
         monkeypatch.setattr(ts, "fetch_series", lambda *args, **kwargs: series)
-        captured = {}
-        original = ts._render_single
-
-        def capture(*args, **kwargs):
-            captured.update(kwargs)
-            return original(*args, **kwargs)
-
-        monkeypatch.setattr(ts, "_render_single", capture)
-        build_anchor_section(q, datetime(2026, 6, 30, tzinfo=UTC))
-        assert captured["window_start"] is None
+        assert build_anchor_section(q, datetime(2026, 6, 30, tzinfo=UTC)) == ""
 
     @pytest.mark.parametrize(
         "title",
@@ -583,15 +577,15 @@ class TestRenderDerived:
             ceiling=date(2026, 6, 30),
             calendar_days=14,
             window_start=date(2026, 7, 1),
+            window_end=date(2026, 7, 14),
         )
         assert band is not None
-        clock = series_clock(pd.DatetimeIndex(series.index))
         expected = _empirical_max_band(
             series.to_numpy(),
-            horizon_steps(clock, 14, start=date(2026, 6, 30)),
+            int(np.busday_count(date(2026, 7, 1), date(2026, 7, 15))),
             use_log=True,
             last=float(series.iloc[-1]),
-            include_anchor=False,
+            lead=0,
         )
         assert band == pytest.approx(expected)
         assert "forward-max" in out
@@ -952,11 +946,13 @@ class TestSeriesClockAndCalendarBases:
             label_b="ETH-USD",
         )
 
-        out, _band = _render_spread(leg_a, leg_b, route=route, calendar_days=90)
+        out, _band = _render_spread(leg_a, leg_b, route=route, calendar_days=90, ceiling=date(2026, 6, 30))
 
         assert "Forward 90-calendar-day relative-return band" in out
 
-        mixed_out, _ = _render_spread(leg_a, _daily_positive_series("^GSPC", seed=3), route=route, calendar_days=90)
+        mixed_out, _ = _render_spread(
+            leg_a, _daily_positive_series("^GSPC", seed=3), route=route, calendar_days=90, ceiling=date(2026, 6, 30)
+        )
         assert "Forward 64-trading-day relative-return band" in mixed_out
 
 

@@ -394,15 +394,17 @@ def _empirical_change_band(y: np.ndarray, h: int, *, use_log: bool, anchor: floa
 
 
 def _empirical_max_band(
-    y: np.ndarray, h: int, *, use_log: bool, last: float, include_anchor: bool = True
+    y: np.ndarray, h: int, *, use_log: bool, last: float, lead: int | None = None
 ) -> tuple[float, float, float]:
     """P10/P50/P90 of the MAX over the forward h-window: empirical quantiles of the
     window-max / window-anchor ratio (or difference) applied to the last value.
 
-    Each window uses its first observation as the anchor and the following h observations
-    as possible maxima. Include the anchor when it belongs to the measurement window."""
-    windows = np.lib.stride_tricks.sliding_window_view(y, h + 1)  # (n-h, h+1)
-    window_max = windows[:, 0 if include_anchor else 1 :].max(axis=1)
+    With ``lead=None`` the window is open: each historical window is its anchor plus the next h
+    observations. With ``lead=k`` the window opens after k more observations, so each historical
+    window skips the anchor and those k before taking the max of the h that follow."""
+    span = max_band_span(h, lead)
+    windows = np.lib.stride_tricks.sliding_window_view(y, span + 1)
+    window_max = windows[:, 0 if lead is None else lead + 1 :].max(axis=1)
     win_anchor = y[: window_max.size]
     if use_log:
         ratios = np.log(window_max) - np.log(win_anchor)
@@ -411,6 +413,11 @@ def _empirical_max_band(
     diffs = window_max - win_anchor
     d10, d50, d90 = (float(v) for v in np.quantile(diffs, QUANTILE_LEVELS, method="linear"))
     return last + d10, last + d50, last + d90
+
+
+def max_band_span(h: int, lead: int | None) -> int:
+    """Observations after the anchor that one forward-max window covers."""
+    return h if lead is None else lead + h
 
 
 def _n_eff(n_obs: int, h: int) -> int:

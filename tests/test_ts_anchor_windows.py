@@ -30,7 +30,7 @@ class TestMeasurementWindows:
 
     def test_future_max_excludes_starting_observation(self):
         y = np.arange(100.0, 1.0, -1.0)
-        assert _empirical_max_band(y, 10, use_log=False, last=20, include_anchor=False)[0] < 20
+        assert _empirical_max_band(y, 10, use_log=False, last=20, lead=0)[0] < 20
 
     def test_started_max_floor(self):
         idx = pd.bdate_range("2026-01-01", "2026-12-04")
@@ -81,7 +81,13 @@ class TestMeasurementWindows:
             label_b="B",
         )
         text, band = _render_spread(
-            a, b, route=route, calendar_days=8, window_start=date(2026, 12, 7), window_end=date(2026, 12, 18)
+            a,
+            b,
+            route=route,
+            calendar_days=8,
+            ceiling=date(2026, 12, 10),
+            window_start=date(2026, 12, 7),
+            window_end=date(2026, 12, 18),
         )
         base = pd.Timestamp("2026-12-04")
         h = 6
@@ -111,7 +117,13 @@ class TestMeasurementWindows:
             label_b="B",
         )
         _, band = _render_spread(
-            a, b, route=route, calendar_days=1, window_start=date(2026, 12, 7), window_end=date(2026, 12, 18)
+            a,
+            b,
+            route=route,
+            calendar_days=1,
+            ceiling=date(2026, 12, 21),
+            window_start=date(2026, 12, 7),
+            window_end=date(2026, 12, 18),
         )
         base, end = pd.Timestamp("2026-12-04"), pd.Timestamp("2026-12-18")
         realized = 100 * (a.loc[end] / a.loc[base] - b.loc[end] / b.loc[base])
@@ -158,4 +170,141 @@ class TestMeasurementWindows:
             label_b="B",
         )
         with pytest.raises(ValueError, match="overlapping"):
-            _render_spread(a, b, route=route, calendar_days=2)
+            _render_spread(a, b, route=route, calendar_days=2, ceiling=date(2026, 2, 2))
+
+
+def _random_walk(start: str, end: str, seed: int = 7) -> pd.Series:
+    idx = pd.bdate_range(start, end)
+    steps = np.random.default_rng(seed).normal(0.0, 0.02, len(idx))
+    return pd.Series(20.0 * np.exp(np.cumsum(steps)), index=idx)
+
+
+_VIX_MAX_ROUTE = _Route(
+    kind="single", spec=SeriesSpec(source="yfinance", series_id="^VIX", column="High"), label="VIX", is_max=True
+)
+_SPREAD_ROUTE = _Route(
+    kind="spread",
+    spec=SeriesSpec(source="yfinance", series_id="A"),
+    label="A",
+    spec_b=SeriesSpec(source="yfinance", series_id="B"),
+    label_b="B",
+)
+
+
+class TestWindowTiming:
+    def test_distant_max_window_carries_the_lead_in(self):
+        series = _random_walk("2012-01-02", "2026-12-04")
+        near = _render_single(
+            series,
+            route=_VIX_MAX_ROUTE,
+            ceiling=date(2026, 12, 4),
+            calendar_days=14,
+            window_start=date(2026, 12, 7),
+            window_end=date(2026, 12, 18),
+        )[1]
+        distant = _render_single(
+            series,
+            route=_VIX_MAX_ROUTE,
+            ceiling=date(2026, 12, 4),
+            calendar_days=120,
+            window_start=date(2027, 3, 15),
+            window_end=date(2027, 3, 26),
+        )[1]
+        assert near is not None
+        assert distant is not None
+        assert distant[0] < near[0]
+        assert distant[2] > near[2]
+
+    def test_window_ending_on_the_fetch_day_keeps_uncertainty(self):
+        series = _random_walk("2012-01-02", "2026-12-18")
+        _, band = _render_single(
+            series,
+            route=_VIX_MAX_ROUTE,
+            ceiling=date(2026, 12, 18),
+            calendar_days=1,
+            window_start=date(2026, 12, 7),
+            window_end=date(2026, 12, 18),
+        )
+        assert band is not None
+        assert band[0] < band[2]
+
+    def test_spread_ending_on_the_fetch_day_keeps_uncertainty(self):
+        a = _random_walk("2021-01-04", "2026-12-18", seed=1)
+        b = _random_walk("2021-01-04", "2026-12-18", seed=2)
+        _, band = _render_spread(
+            a,
+            b,
+            route=_SPREAD_ROUTE,
+            calendar_days=1,
+            ceiling=date(2026, 12, 18),
+            window_start=date(2026, 12, 7),
+            window_end=date(2026, 12, 18),
+        )
+        assert band[0] < band[2]
+
+
+class TestCalendarScopes:
+    @pytest.mark.parametrize(
+        ("title", "resolves", "window"),
+        [
+            (
+                "What will be the highest VIX in 2026?",
+                datetime(2027, 1, 1, tzinfo=UTC),
+                (date(2026, 1, 1), date(2026, 12, 31)),
+            ),
+            ("Peak VIX during Q4 2026?", datetime(2027, 1, 2, tzinfo=UTC), (date(2026, 10, 1), date(2026, 12, 31))),
+            (
+                "Maximum VIX in December 2026?",
+                datetime(2027, 1, 1, tzinfo=UTC),
+                (date(2026, 12, 1), date(2026, 12, 31)),
+            ),
+            (
+                "Highest VIX value this year?",
+                datetime(2027, 1, 1, tzinfo=UTC),
+                (date(2026, 1, 1), date(2026, 12, 31)),
+            ),
+            (
+                "Highest VIX value this year?",
+                datetime(2026, 12, 31, tzinfo=UTC),
+                (date(2026, 1, 1), date(2026, 12, 31)),
+            ),
+        ],
+    )
+    def test_named_period_is_the_window(self, title, resolves, window):
+        q = _make_numeric_q(question_text=title, resolution_criteria="", scheduled_resolution_time=resolves)
+        assert anchor._measurement_window(q) == window
+
+    def test_dated_range_wins_over_named_quarter(self):
+        q = _make_numeric_q(
+            question_text="Maximum VIX over these biweekly periods in Q4 2026? (Dec 7 - Dec 18)",
+            resolution_criteria="",
+            scheduled_resolution_time=datetime(2026, 12, 18, 21, tzinfo=UTC),
+        )
+        assert anchor._measurement_window(q) == (date(2026, 12, 7), date(2026, 12, 18))
+
+    def test_year_maximum_keeps_the_realized_floor(self, monkeypatch):
+        series = pd.Series(20.0, index=pd.bdate_range("2012-01-02", "2026-12-04"))
+        series.loc["2026-11-20"] = 80.0
+        monkeypatch.setattr(anchor, "fetch_series", lambda *_a, **_k: series)
+        q = _make_numeric_q(
+            question_text="What will be the highest intraday value of the VIX in 2026?",
+            resolution_criteria="https://finance.yahoo.com/quote/%5EVIX/history/",
+            scheduled_resolution_time=datetime(2027, 1, 1, tzinfo=UTC),
+            lower_bound=10.0,
+            upper_bound=100.0,
+        )
+        section = anchor.build_anchor_section(q, datetime(2026, 12, 4, 15, tzinfo=UTC))
+        assert "80" in section
+        assert "HARD LOWER BOUND" in section
+
+    def test_maximum_without_a_known_window_has_no_section(self, monkeypatch):
+        series = pd.Series(20.0, index=pd.bdate_range("2012-01-02", "2026-12-04"))
+        monkeypatch.setattr(anchor, "fetch_series", lambda *_a, **_k: series)
+        q = _make_numeric_q(
+            question_text="What will be the highest intraday value of the VIX before March 2027?",
+            resolution_criteria="https://finance.yahoo.com/quote/%5EVIX/history/",
+            scheduled_resolution_time=datetime(2027, 3, 1, tzinfo=UTC),
+            lower_bound=10.0,
+            upper_bound=100.0,
+        )
+        assert anchor.build_anchor_section(q, datetime(2026, 12, 4, 15, tzinfo=UTC)) == ""

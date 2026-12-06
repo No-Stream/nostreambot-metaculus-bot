@@ -46,6 +46,7 @@ from metaculus_bot.research.ts_estimators import (
     annualized_realized_vol_pct,
     clock_matches_cadence,
     horizon_steps,
+    max_band_span,
     series_clock,
     stale_latest_age_days,
 )
@@ -369,7 +370,7 @@ def _band_section_lines(
     use_log: bool,
     ceiling: date,
     window_start: date | None,
-    include_anchor: bool = True,
+    lead: int | None = None,
     all_time: bool = False,
 ) -> tuple[list[str], tuple[float, float, float] | None]:
     """The empirical-band lines plus the band actually rendered (floor-lifted on a max window).
@@ -398,10 +399,11 @@ def _band_section_lines(
             clock.nominal_step_days,
             route.label,
         )
-    if route.model_target and y.size > h and cadence_ok:
-        n_eff = _n_eff(int(y.size), h)
+    span = max_band_span(h, lead) if is_max else h
+    if route.model_target and y.size > span and cadence_ok:
+        n_eff = _n_eff(int(y.size), span)
         if is_max:
-            band = _empirical_max_band(y, h, use_log=use_log, last=last, include_anchor=include_anchor)
+            band = _empirical_max_band(y, h, use_log=use_log, last=last, lead=lead)
             floor = _realized_max_floor(derived, window_start, ceiling)
             if floor is not None:
                 band = (max(band[0], floor), max(band[1], floor), max(band[2], floor))
@@ -423,12 +425,17 @@ def _band_section_lines(
                 lookback_years=TS_ANCHOR_LOOKBACK_YEARS,
                 band=band,
                 last=last,
-                n_windows=int(y.size) - h,
+                n_windows=int(y.size) - span,
                 n_eff=n_eff,
             )
         )
+        if lead:
+            parts.append(
+                f"- The measurement window opens {lead} {clock.step_unit} step(s) after the latest observation; "
+                "each historical window skips that lead-in before taking its maximum."
+            )
     elif route.model_target:
-        parts.append(f"- (Horizon {h} exceeds available history; empirical band withheld.)")
+        parts.append(f"- (Horizon {span} exceeds available history; empirical band withheld.)")
     return parts, band
 
 
@@ -461,11 +468,14 @@ def _render_single(
     clock = MONTHLY_CLOCK if is_derived else series_clock(pd.DatetimeIndex(derived.index))
     latest_date = pd.DatetimeIndex(derived.index)[-1].date()
     h = horizon_steps(clock, calendar_days, start=ceiling)
+    lead: int | None = None
     if window_start is not None and window_end is not None and latest_date < window_start:
         if clock.freq == "daily" and clock.step_unit == "trading-day":
             h = max(1, int(np.busday_count(window_start, window_end + pd.Timedelta(days=1))))
+            lead = int(np.busday_count(latest_date + pd.Timedelta(days=1), window_start))
         else:
             h = horizon_steps(clock, (window_end - window_start).days + 1, start=window_start)
+            lead = horizon_steps(clock, (window_start - latest_date).days, start=latest_date) - 1
     elif window_end is not None:
         remaining_days = max(0, (window_end - latest_date).days)
         h = horizon_steps(clock, remaining_days, start=latest_date)
@@ -478,7 +488,12 @@ def _render_single(
         parts.extend(_multi_res_history(derived, clock.freq))
         parts.append(_fifty_two_week_line(derived, ceiling, float(derived.iloc[-1])))
 
-    if route.model_target and window_start is not None and window_end is not None and latest_date >= window_end:
+    if (
+        route.model_target
+        and window_start is not None
+        and window_end is not None
+        and _window_complete(latest_date, window_end, ceiling)
+    ):
         floor = _realized_max_floor(derived, window_start, window_end)
         band = (floor, floor, floor) if floor is not None else None
         band_lines = (
@@ -498,7 +513,7 @@ def _render_single(
             use_log=use_log,
             ceiling=min(ceiling, window_end) if window_end else ceiling,
             window_start=window_start,
-            include_anchor=window_start is None or window_start <= latest_date,
+            lead=lead,
             all_time=all_time,
         )
 
@@ -511,15 +526,28 @@ def _render_single(
     return "\n".join(parts), band
 
 
+def _window_complete(latest_date: date, window_end: date, ceiling: date) -> bool:
+    """A window ending on the fetch date may still be trading, so only an earlier end is final."""
+    return latest_date >= window_end and window_end < ceiling
+
+
 def _spread_band(
-    series_a: pd.Series, series_b: pd.Series, *, calendar_days: int, window_start: date | None, window_end: date | None
+    series_a: pd.Series,
+    series_b: pd.Series,
+    *,
+    calendar_days: int,
+    ceiling: date,
+    window_start: date | None,
+    window_end: date | None,
 ) -> tuple[SeriesClock, int, int, date, float, float, tuple[float, float, float]]:
     """Calculate simple-return spread quantiles on aligned histories."""
     joined = pd.concat([series_a.rename("a"), series_b.rename("b")], axis=1, join="inner").dropna()
     if joined.empty or (joined <= 0).any().any():
         raise ValueError("spread needs overlapping positive prices")
     clock = series_clock(pd.DatetimeIndex(joined.index))
-    completed = window_end is not None and pd.DatetimeIndex(joined.index)[-1].date() >= window_end
+    completed = window_end is not None and _window_complete(
+        pd.DatetimeIndex(joined.index)[-1].date(), window_end, ceiling
+    )
     if window_end is not None and completed:
         joined = joined.loc[joined.index <= pd.Timestamp(window_end)]
     latest = pd.DatetimeIndex(joined.index)[-1].date()
@@ -558,6 +586,7 @@ def _render_spread(
     *,
     route: _Route,
     calendar_days: int,
+    ceiling: date,
     window_start: date | None = None,
     window_end: date | None = None,
 ) -> tuple[str, tuple[float, float, float]]:
@@ -567,7 +596,12 @@ def _render_spread(
     spread always emits a band (a too-short history raises ValueError first), so the band
     is never None here."""
     clock, h, n_obs, latest, realized_a, realized_b, band = _spread_band(
-        series_a, series_b, calendar_days=calendar_days, window_start=window_start, window_end=window_end
+        series_a,
+        series_b,
+        calendar_days=calendar_days,
+        ceiling=ceiling,
+        window_start=window_start,
+        window_end=window_end,
     )
 
     last_a = float(series_a.iloc[-1])
