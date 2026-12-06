@@ -1800,12 +1800,16 @@ the series' own past. The Phase-A offline replay found CV-gated model picks beat
 out-of-sample only 43% of the time, while the naive empirical band was sharper and
 better tail-calibrated, so this ships the naive band on purpose.
 
-For maximum questions, a dated subquestion option such as `(Dec 7 - Dec 18)` supplies
-the measurement window when its end matches the scheduled resolution date. Before that
-window begins, the band uses its duration; for a trading-day series it counts weekdays,
-without an exchange holiday calendar. Once observations fall inside the window, their
-maximum supplies a floor. Other title formats, including year-long and all-time maxima,
-have no inferred floor; question opening time does not establish the measurement start.
+Maximum questions use a dated title or resolution-criteria window when its end falls
+within a week before scheduled resolution. Before the window, the forward maximum excludes
+the latest observation; after it starts, the observed maximum is a lower bound and the band
+covers the remaining days. An all-time maximum uses the maximum of fetched history as a
+lower bound. An unknown window supplies no floor. Trading-day horizons count weekdays and
+do not account for exchange holidays.
+
+Relative-return spreads require a known window. They use adjusted closes and simple returns
+from the last trading day before the window, in percentage points. Once the window starts,
+the band compounds historical remaining-period returns onto each leg's realized return.
 
 It is the *first* backtest-safe research provider: instead of hard-disabling under
 benchmarking, it pins `as_of` to the question's `open_time` and fetches

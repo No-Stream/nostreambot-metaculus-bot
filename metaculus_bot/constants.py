@@ -823,3 +823,5 @@ MODEL_RELEASES: dict[str, ModelRelease] = {
     "gemini-4-argon": ModelRelease(date(2026, 10, 13), FLAGSHIP_TIER, OPENROUTER_LISTING),
     "claude-fable-5.2": ModelRelease(date(2026, 11, 9), FLAGSHIP_TIER, OPENROUTER_LISTING),
 }
+
+TS_ANCHOR_WINDOW_RESOLUTION_GRACE_DAYS: int = 7

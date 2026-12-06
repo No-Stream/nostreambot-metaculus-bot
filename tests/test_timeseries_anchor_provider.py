@@ -274,7 +274,7 @@ class TestRenderSpread:
         assert "overlapping windows" in out
         assert "independent" in out
         # §g: spread sections carry an explicit mean-zero-prior disclaimer.
-        assert "mean-zero by construction" in out
+        assert "historical reference" in out
         assert "not a directional signal" in out
 
 
@@ -591,7 +591,11 @@ class TestRenderDerived:
         assert band is not None
         clock = series_clock(pd.DatetimeIndex(series.index))
         expected = _empirical_max_band(
-            series.to_numpy(), horizon_steps(clock, 14), use_log=True, last=float(series.iloc[-1])
+            series.to_numpy(),
+            horizon_steps(clock, 14, start=date(2026, 6, 30)),
+            use_log=True,
+            last=float(series.iloc[-1]),
+            include_anchor=False,
         )
         assert band == pytest.approx(expected)
         assert "forward-max" in out
@@ -900,9 +904,9 @@ class TestSeriesClockAndCalendarBases:
         out, band = _render_single(business, route=route, ceiling=date(2026, 6, 30), calendar_days=90)
 
         assert band is not None
-        assert "all 62-trading-day change windows" in out  # round(90 * 252/365)
+        assert "all 64-trading-day change windows" in out
         y = business.to_numpy(dtype="float64")
-        expected = _empirical_change_band(y, 62, use_log=True, anchor=float(business.iloc[-1]))
+        expected = _empirical_change_band(y, 64, use_log=True, anchor=float(business.iloc[-1]))
         assert band == pytest.approx(expected)
 
     def test_chart_ribbon_and_band_agree_on_the_calendar_horizon(self, monkeypatch):
@@ -959,7 +963,7 @@ class TestSeriesClockAndCalendarBases:
         assert "Forward 90-calendar-day relative-return band" in out
 
         mixed_out, _ = _render_spread(leg_a, _daily_positive_series("^GSPC", seed=3), route=route, calendar_days=90)
-        assert "Forward 62-trading-day relative-return band" in mixed_out
+        assert "Forward 64-trading-day relative-return band" in mixed_out
 
 
 # Row-wise month-over-month derivations are only "month-over-month" when one row is one month.
@@ -1716,14 +1720,14 @@ class TestBoundsBackstop:
     @staticmethod
     def _spread_fetch(spec, _ceiling, **_kwargs):
         if spec.series_id == "CL=F":
-            return _daily_positive_series("CL=F", seed=1)
-        return _daily_positive_series("^GSPC", seed=2) * 40.0
+            return _daily_positive_series("CL=F", seed=1, end="2026-03-13")
+        return _daily_positive_series("^GSPC", seed=2, end="2026-03-13") * 40.0
 
     @staticmethod
     def _relret_two_ticker_q(*, lower_bound: float, upper_bound: float, qid: int = 8201) -> MagicMock:
         # Passes the relative-return wording gate (routes to spread), 14-day horizon -> a
         # ±few-pp mean-zero band.
-        qt = "How much will CL=F's returns exceed ^GSPC's over the window?"
+        qt = "How much will CL=F's returns exceed ^GSPC's over the window? (Mar 16 - Mar 27)"
         rc = "return(https://finance.yahoo.com/quote/CL=F) minus return(https://finance.yahoo.com/quote/%5EGSPC)."
         return _make_numeric_q(
             qid=qid,

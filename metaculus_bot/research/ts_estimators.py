@@ -343,7 +343,7 @@ def clock_matches_cadence(clock: SeriesClock, index: pd.DatetimeIndex) -> bool:
     return step / 1.5 <= median_gap <= step * 1.5
 
 
-def horizon_steps(clock: SeriesClock, calendar_days: int) -> int:
+def horizon_steps(clock: SeriesClock, calendar_days: int, *, start: date | None = None) -> int:
     """Native-step horizon for a calendar-day window, on the series' own clock (>=1).
 
     Takes the whole ``SeriesClock`` rather than a ``Freq`` plus an optional density, and has no
@@ -352,7 +352,10 @@ def horizon_steps(clock: SeriesClock, calendar_days: int) -> int:
     the 365 basis one step IS one calendar day, so h == calendar_days.
     """
     if clock.freq == "daily":
-        h = round(calendar_days * clock.periods_per_year / CALENDAR_DAYS_PER_YEAR)
+        if clock.step_unit == "trading-day" and start is not None:
+            h = int(np.busday_count(start + pd.Timedelta(days=1), start + pd.Timedelta(days=calendar_days + 1)))
+        else:
+            h = round(calendar_days * clock.periods_per_year / CALENDAR_DAYS_PER_YEAR)
     elif clock.freq == "weekly":
         h = round(calendar_days / 7.0)
     elif clock.freq == "monthly":
@@ -397,7 +400,9 @@ def _empirical_change_band(y: np.ndarray, h: int, *, use_log: bool, anchor: floa
     return anchor + q10, anchor + q50, anchor + q90
 
 
-def _empirical_max_band(y: np.ndarray, h: int, *, use_log: bool, last: float) -> tuple[float, float, float]:
+def _empirical_max_band(
+    y: np.ndarray, h: int, *, use_log: bool, last: float, include_anchor: bool = True
+) -> tuple[float, float, float]:
     """P10/P50/P90 of the MAX over the forward h-window: empirical quantiles of the
     window-max / window-anchor ratio (or difference) applied to the last value.
 
@@ -406,7 +411,7 @@ def _empirical_max_band(y: np.ndarray, h: int, *, use_log: bool, last: float) ->
     understate the h-step-ahead max (and collapse to ``last`` at h=1). The caller only
     invokes this when y.size > h, so the length-(h+1) view is always non-empty."""
     windows = np.lib.stride_tricks.sliding_window_view(y, h + 1)  # (n-h, h+1)
-    window_max = windows.max(axis=1)
+    window_max = windows[:, 0 if include_anchor else 1 :].max(axis=1)
     win_anchor = y[: window_max.size]
     if use_log:
         ratios = np.log(window_max) - np.log(win_anchor)  # >= 0 by construction

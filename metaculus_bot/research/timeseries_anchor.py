@@ -52,6 +52,7 @@ from metaculus_bot.constants import (
     TS_ANCHOR_OPEN_BOUND_SPAN_TOLERANCE,
     TS_ANCHOR_SPREAD_LOOKBACK_YEARS,
     TS_ANCHOR_TIMEOUT,
+    TS_ANCHOR_WINDOW_RESOLUTION_GRACE_DAYS,
     env_flag_enabled,
 )
 from metaculus_bot.research.providers import ResearchCallable
@@ -78,7 +79,10 @@ from metaculus_bot.research.ts_render import (
 from metaculus_bot.research.ts_routing import _Route, route_question
 
 logger = logging.getLogger(__name__)
-_DATED_OPTION = re.compile(r"\(([A-Za-z]{3}) (\d{1,2}) - ([A-Za-z]{3}) (\d{1,2})\)$")
+_DATED_OPTION = re.compile(
+    r"(?:\(|\bbetween\s+)([A-Za-z]+)\s+(\d{1,2})(?:,?\s+(\d{4}))?\s*(?:-|\band\b)\s*([A-Za-z]+)\s+(\d{1,2})(?:,?\s+(\d{4}))?",
+    re.IGNORECASE,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -145,7 +149,7 @@ def _maybe_stash_single_chart(
     # series is the fetched one and its own clock — resolution AND observed density — is what
     # both the horizon and the ribbon's calendar end must be computed on.
     clock = series_clock(pd.DatetimeIndex(charted.index))
-    h = horizon_steps(clock, calendar_days)
+    h = horizon_steps(clock, calendar_days, start=as_of.date())
     y = charted.to_numpy(dtype="float64")
     if y.size <= h:
         return  # band withheld in the text too; nothing to chart
@@ -240,7 +244,12 @@ def _build_spread_anchor_section(question: NumericQuestion, route: _Route, ceili
     assert route.spec_b is not None  # kind=="spread" always sets spec_b
     series_a = fetch_series(route.spec, ceiling, lookback_years=TS_ANCHOR_SPREAD_LOOKBACK_YEARS)
     series_b = fetch_series(route.spec_b, ceiling, lookback_years=TS_ANCHOR_SPREAD_LOOKBACK_YEARS)
-    spread_text, spread_band = _render_spread(series_a, series_b, route=route, calendar_days=calendar_days)
+    window = _measurement_window(question)
+    if window is None:
+        return ""
+    spread_text, spread_band = _render_spread(
+        series_a, series_b, route=route, calendar_days=calendar_days, window_start=window[0], window_end=window[1]
+    )
     if _band_misses_bounds(question, spread_band):
         logger.warning(
             "ts_anchor: relative-return spread band P10/P90 %s/%s has zero overlap with question "
@@ -268,6 +277,9 @@ def _build_single_anchor_section(
     series = fetch_series(route.spec, ceiling, lookback_years=TS_ANCHOR_LOOKBACK_YEARS)
     window = _measurement_window(question) if route.is_max or route.value_field == "High" else None
     window_start, window_end = window if window else (None, None)
+    all_time = bool(route.is_max and re.search(r"\ball[- ]time\b", question.question_text, re.IGNORECASE))
+    if all_time:
+        window_start = pd.DatetimeIndex(series.index)[0].date()
     text, band = _render_single(
         series,
         route=route,
@@ -275,6 +287,7 @@ def _build_single_anchor_section(
         calendar_days=calendar_days,
         window_start=window_start,
         window_end=window_end,
+        all_time=all_time,
     )
     if band is None and route.model_target:
         # No band, no section. The band IS the anchor's quantitative payload, and the numeric
@@ -321,23 +334,28 @@ def _build_single_anchor_section(
 
 
 def _measurement_window(question: NumericQuestion) -> tuple[date, date] | None:
-    """Read a dated subquestion option whose end agrees with its scheduled resolution."""
-    match = _DATED_OPTION.search(question.question_text)
-    if match is None:
-        return None
+    """Extract a title or criteria window consistent with the scheduled resolution."""
     scheduled = question.scheduled_resolution_time
     if scheduled is None:
         return None
-    try:
-        end = datetime.strptime(f"{match[3]} {match[4]} {scheduled.year} +0000", "%b %d %Y %z").date()
-        start = datetime.strptime(f"{match[1]} {match[2]} {scheduled.year} +0000", "%b %d %Y %z").date()
-        if start > end:
-            start = start.replace(year=start.year - 1)
-    except ValueError:
-        return None
-    if end != scheduled.date():
-        return None
-    return start, end
+    for text in (question.question_text, question.resolution_criteria or ""):
+        for match in _DATED_OPTION.finditer(text):
+            try:
+
+                def parse(month: str, day: str, year: int) -> date:
+                    return pd.Timestamp(f"{month} {day}, {year}").date()
+
+                end = parse(match[4], match[5], int(match[6] or scheduled.year))
+                if not match[6] and end > scheduled.date():
+                    end = end.replace(year=end.year - 1)
+                start = parse(match[1], match[2], int(match[3] or end.year))
+                if start > end and not match[3]:
+                    start = start.replace(year=start.year - 1)
+            except ValueError:
+                continue
+            if start <= end and 0 <= (scheduled.date() - end).days <= TS_ANCHOR_WINDOW_RESOLUTION_GRACE_DAYS:
+                return start, end
+    return None
 
 
 # ---------------------------------------------------------------------------

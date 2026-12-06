@@ -326,6 +326,7 @@ _TEMPLATE_REGISTRY: tuple[_TemplateEntry, ...] = (
         "BTC-USD",
         "yfinance",
         "Bitcoin price ($)",
+        require_any_keywords=("price", "value"),
     ),
     _TemplateEntry(
         ("gold price", "price of gold", "spot gold", "gold futures"),
@@ -500,7 +501,11 @@ def _single_spec(series_id: str, source: Literal["fred", "yfinance"], text: str)
         # point-in-time, which is leakage-safe (see FRED_NON_REVISING_SERIES).
         revises = series_id.upper() not in FRED_NON_REVISING_SERIES
         return SeriesSpec(source="fred", series_id=series_id, revises=revises)
-    column: YfColumn = "High" if _wants_max(text) else "Close"
+    column: YfColumn = (
+        "High"
+        if _wants_max(text) and not re.search(r"\bclos(?:e|ing)\b", text.split("\n", 1)[0], re.IGNORECASE)
+        else "Close"
+    )
     return SeriesSpec(source="yfinance", series_id=series_id, column=column)
 
 
