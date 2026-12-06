@@ -110,7 +110,9 @@ then clips the line to the room available.
   otherwise reach, and on Mantic the page it would read carries the other bots'
   forecasts.
 - **`run_python`**: execute Python for up to 120 seconds using fetched files retained in the
-  per-loop workspace. Computed output can support `run_python` evidence findings.
+  per-loop workspace. Successful first-pass resolution-source files are mounted before the first
+  turn and listed in the brief; images use the image path. Computed output can support
+  `run_python` evidence findings.
 - **`view_image`**: fetch a selected image URL and normalize supported pixels to
   a bounded PNG. The loop sends those pixels to the same driver on its next
   ordinary request, which incurs image input tokens but makes no separate
@@ -157,7 +159,8 @@ ladder's rung 0, so the driver can still just `fetch` the URL and get the API an
   manifold, predictit) and `market` given as a venue id/ticker or free text.
 
 Each handler adapts its backend's result to a `ToolOutcome` with method `known_api`; the market
-handler binds the per-question session and per-question Kalshi detail-GET budget. Optional
+handler binds the per-question session and per-question Kalshi detail-GET budget. FRED and
+Yahoo series also provide a workspace CSV for the requested window, with source attribution. Optional
 catalogue and PredictIt-dump arguments remain available for callers that already have those
 resources; the gap-fill binding does not create a new catalogue fetch. The same session and
 detail budget are bound to the fetch-ladder rung-0 callback for that question. The bounds (window

@@ -47,6 +47,7 @@ from metaculus_bot.research.agentic.dispatch import (
     _parse_arguments,
     _tool_error_result,
 )
+from metaculus_bot.research.agentic.driver_prompt import workspace_file_brief
 from metaculus_bot.research.agentic.gates import (
     _PLAN_REQUIRED_NUDGE,
     _actions_cite_fetch,  # noqa: F401  # re-export: tests/test_agentic_loop.py imports it from this module
@@ -91,6 +92,7 @@ from metaculus_bot.research.agentic.tool_schemas import (
     _INTERNAL_TOOL_TIMEOUT_S,
     _tool_schemas,
 )
+from metaculus_bot.research.agentic.tools import materialize_cached_file
 from metaculus_bot.research.agentic.types import (
     CallUsage,
     ContinuationContext,
@@ -693,7 +695,13 @@ async def run_agentic_loop(
     fallback_config: bool = False,
     now: Callable[[], float] | None = None,
     initial_images: list[ImageView] | None = None,
+    resolution_source_urls: list[str] | None = None,
 ) -> LoopResult:
+    temporary_directory = tempfile.TemporaryDirectory(prefix="agentic-python-")
+    workspace = python_tool.PythonWorkspace(Path(temporary_directory.name), max_result_chars=config.max_result_chars)
+    for url in resolution_source_urls or []:
+        materialize_cached_file(url, workspace, include_images=False)
+    user_brief += workspace_file_brief(workspace.sources)
     now_fn = now or time.monotonic
     base_call = llm_call or build_default_llm_call(config)
     state = _LoopState(
@@ -725,9 +733,6 @@ async def run_agentic_loop(
     for sources in state.image_sources_by_id.values():
         state.briefing_urls.update(url for source in sources if (url := _normalize_url(source)) is not None)
 
-    temporary_directory = tempfile.TemporaryDirectory(prefix="agentic-python-")
-
-    workspace = python_tool.PythonWorkspace(Path(temporary_directory.name), max_result_chars=config.max_result_chars)
     workspace_token = python_tool.workspace.set(workspace)
     result: LoopResult | None = None
     try:

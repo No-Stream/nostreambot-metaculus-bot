@@ -38,6 +38,7 @@ from metaculus_bot.constants import (
     DOCUMENT_TEXT_MAX_SECONDS,
     FRED_API_KEY_ENV,
     GAP_FILL_V2_EVIDENCE_PASSAGE_MAX_CHARS,
+    KNOWN_API_CSV_MAX_ROWS,
     SEC_EDGAR_CONTACT_EMAIL_ENV,
 )
 from metaculus_bot.research import document_text, fred_rendering, sec_edgar, ts_fetch
@@ -108,12 +109,7 @@ def _lookback_years(start: date | None, end: date | None) -> int:
 
 
 def _window(series: pd.Series, *, start: date | None, end: date | None) -> pd.Series:
-    """Slice ``series`` to ``[start, end]`` then to the recent/cap bound, newest observations kept.
-
-    With no ``start`` the default is the last :data:`DEFAULT_OBSERVATIONS`; an explicit window is
-    honoured and then capped at :data:`MAX_OBSERVATIONS`, so a wide range can never render an
-    unbounded table.
-    """
+    """Clean and slice ``series`` to the inclusive requested window."""
     clean = series.dropna().sort_index()
     # An empty FRED series carries a RangeIndex, so a Timestamp comparison would raise; bail first.
     if clean.empty:
@@ -122,8 +118,19 @@ def _window(series: pd.Series, *, start: date | None, end: date | None) -> pd.Se
         clean = clean[clean.index >= pd.Timestamp(start)]
     if end is not None:
         clean = clean[clean.index <= pd.Timestamp(end)]
-    limit = MAX_OBSERVATIONS if start is not None else min(DEFAULT_OBSERVATIONS, MAX_OBSERVATIONS)
-    return clean.tail(limit)
+    return clean
+
+
+def _csv_payload(series: pd.Series, filename: str, first_releases: pd.Series | None = None) -> tuple[str, bytes]:
+    frame = series.tail(KNOWN_API_CSV_MAX_ROWS).rename("value").to_frame()
+    frame.index.name = "date"
+    if first_releases is not None:
+        frame["first_release"] = first_releases
+    return filename, frame.to_csv(date_format="%Y-%m-%d").encode()
+
+
+def _display_window(series: pd.Series, start: date | None) -> pd.Series:
+    return series.tail(MAX_OBSERVATIONS if start is not None else DEFAULT_OBSERVATIONS)
 
 
 def _summary_lines(series: pd.Series) -> list[str]:
@@ -270,7 +277,8 @@ def _render_fred(
     first_release: bool,
 ) -> KnownApiResult:
     total = int(data.dropna().shape[0])
-    windowed = _window(data, start=start, end=end)
+    full_window = _window(data, start=start, end=end)
+    windowed = _display_window(full_window, start)
     if windowed.empty:
         return KnownApiResult(
             status="empty",
@@ -279,7 +287,15 @@ def _render_fred(
         )
     title, units = _fred_series_metadata(fred, series_id)
     # The rendered observations are the current vintage; label the first-release table only if it renders.
-    note = _fred_first_release_note(fred, series_id, windowed) if (first_release and fred is not None) else ""
+    releases = (
+        fred_rendering._fetch_fred_first_releases(fred, series_id, full_window.index[0])
+        if first_release and fred is not None
+        else None
+    )
+    release_lines = (
+        fred_rendering._first_release_lines(windowed, releases) if releases is not None and not releases.empty else []
+    )
+    note = "\n" + "\n".join(release_lines) if release_lines else ""
     header = f"### {series_id} ({title})" + (" [with first-release comparison]" if note else "")
     series_label = f"{series_id} ({title})"
     block = (
@@ -299,6 +315,7 @@ def _render_fred(
         source_url=source_url,
         links=[source_url],
         evidence_passages=_series_evidence_passages(windowed, source_url, series_label=series_label, units=units),
+        local_payload=_csv_payload(full_window, f"fred_{series_id}.csv", releases),
     )
 
 
@@ -318,14 +335,6 @@ def _fred_series_metadata(fred: Any, series_id: str) -> tuple[str, str]:
         units = str(info["units"]) if "units" in info.index else "not returned by FRED metadata"
         return title, units
     return series_id, "not returned by FRED metadata"
-
-
-def _fred_first_release_note(fred: Any, series_id: str, windowed: pd.Series) -> str:
-    observation_start = windowed.index[0]
-    first_releases = fred_rendering._fetch_fred_first_releases(fred, series_id, observation_start)
-    if first_releases is None or first_releases.empty:
-        return ""
-    return "\n" + "\n".join(fred_rendering._first_release_lines(windowed, first_releases))
 
 
 async def fred_series(
@@ -399,7 +408,8 @@ def _yahoo_history_sync(ticker: str, *, start: date | None, end: date | None, co
     spec = ts_fetch.SeriesSpec(source="yfinance", series_id=ticker, column=column)  # type: ignore[arg-type]
     data = ts_fetch.fetch_series(spec, end or _today(), lookback_years=_lookback_years(start, end))
     total = int(data.dropna().shape[0])
-    windowed = _window(data, start=start, end=end)
+    full_window = _window(data, start=start, end=end)
+    windowed = _display_window(full_window, start)
     if windowed.empty:
         return KnownApiResult(
             status="empty",
@@ -423,6 +433,7 @@ def _yahoo_history_sync(ticker: str, *, start: date | None, end: date | None, co
         source_url=source_url,
         links=[source_url],
         evidence_passages=_series_evidence_passages(windowed, source_url, series_label=series_label, units=units),
+        local_payload=_csv_payload(full_window, f"yahoo_{ticker}.csv"),
     )
 
 

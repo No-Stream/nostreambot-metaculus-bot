@@ -131,6 +131,7 @@ async def _run_with_fallback(
     remaining_research_s: Callable[[], float] | None,
     on_error: Callable[[BaseException], None] | None,
     initial_images: list[ImageView],
+    resolution_source_urls: list[str],
 ) -> tuple[LoopResult, LoopConfig, GapFillDriverConfig]:
     async def run_driver(driver: GapFillDriverConfig) -> tuple[LoopResult, LoopConfig]:
         remaining = remaining_research_s() if remaining_research_s is not None else float("inf")
@@ -157,6 +158,7 @@ async def _run_with_fallback(
             log_prefix=f"question={question_ref} ",
             fallback_config=driver == GAP_FILL_V2_FALLBACK_CONFIG,
             initial_images=initial_images,
+            resolution_source_urls=resolution_source_urls,
         )
         return result, config
 
@@ -200,6 +202,7 @@ async def run_gap_fill_v2(
     image_output_dir: Path | str = "research_outputs",
     remaining_research_s: Callable[[], float] | None = None,
     resolution_image_urls: list[str] | None = None,
+    resolution_source_urls: list[str] | None = None,
 ) -> GapFillResult:
     """Run the agentic gap-fill v2 loop and return its findings and trace.
 
@@ -246,6 +249,7 @@ async def run_gap_fill_v2(
                 remaining_research_s=remaining_research_s,
                 on_error=on_error,
                 initial_images=initial_images,
+                resolution_source_urls=resolution_source_urls or [],
             )
         archive_payload: dict[str, Any] = {
             "transcript": result.transcript,

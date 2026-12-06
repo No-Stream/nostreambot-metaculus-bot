@@ -38,6 +38,8 @@ class KnownApiResult:
     links: list[str] = field(default_factory=list)
     evidence_passages: list[SourceExcerpt] = field(default_factory=list)
 
+    local_payload: tuple[str, bytes] | None = None
+
     @property
     def is_content(self) -> bool:
         """True when this result carries content to render (``ok``); the failure tokens do not."""

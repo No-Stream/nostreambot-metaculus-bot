@@ -1955,6 +1955,10 @@ not a broader catch here.
 
 ### Known-API registry (`research/known_api/`; wired into the ladder and gap-fill)
 
+FRED and Yahoo tool calls retain the cleaned requested series as a workspace CSV, separately from
+the bounded display. The CSV retains at most `KNOWN_API_CSV_MAX_ROWS` observations, newest first by retention. First-pass
+resolution-source files retained in the fetch cache are mounted for the research loop.
+
 A URL whose host the registry recognises is answered by that host's public API rather than
 fetched as a web page: no LLM, no paid key, the same client code the research providers already
 use. It was built to fill rung 0 of the shared fetch ladder (the `policy.known_api` seat) and to

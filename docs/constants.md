@@ -1749,3 +1749,5 @@ is a primary vendor page. A few days of error moves a point on the release-date 
 The small or fast tier is Sonnet, Flash and the fast Grok variants; every other model, open-weight ones included, is
 a flagship. Gemini 4 Argon and the Sol models are their vendors' frontier tier at the time (Argon is priced as Carbon,
 Sol at twice Terra; `docs/roster_history.md`).
+
+`KNOWN_API_CSV_MAX_ROWS` bounds the number of observations in a known-API workspace CSV.

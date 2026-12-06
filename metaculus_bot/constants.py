@@ -824,3 +824,6 @@ MODEL_RELEASES: dict[str, ModelRelease] = {
 
 PYTHON_TIMEOUT_S = 120.0
 PYTHON_OUTPUT_LIMIT = 8000
+
+# Maximum observations retained in a known-API workspace CSV.
+KNOWN_API_CSV_MAX_ROWS = 10_000

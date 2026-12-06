@@ -4,7 +4,7 @@ title: 'Agent forecaster fast-follow: forecast-time run_python and known_api fil
 status: To Do
 assignee: []
 created_date: '2026-12-06 02:59'
-updated_date: '2026-12-06 03:34'
+updated_date: '2026-12-06 03:50'
 labels:
   - research
   - prompts
@@ -33,6 +33,6 @@ Implementation plan: `scratch_docs_and_planning/agent_forecaster_fast_follow_pla
 <!-- AC:BEGIN -->
 - [x] #1 Opus continuation can call `run_python` up to a bounded cap while keeping `tools_json` unchanged for Anthropic prompt caching; non-Python tool calls return a plain tool error rather than failing the continuation
 - [x] #2 `PythonWorkspace` temp directory stays alive through Opus continuation and is always cleaned up in a `finally` block (including timeout, fallback, and error exits)
-- [ ] #3 `fred_series`, `yahoo_history`, and first-pass `resolution_source` cached files are written into `PythonWorkspace` with their `local_file` names surfaced to Opus
+- [x] #3 `fred_series`, `yahoo_history`, and first-pass `resolution_source` cached files are written into `PythonWorkspace` with their `local_file` names surfaced to Opus
 - [x] #4 `run_python` works without `input_files` during forecast-time modeling while preserving existing citation/provenance rules during research
 <!-- AC:END -->

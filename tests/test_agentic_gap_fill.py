@@ -155,7 +155,12 @@ class TestRunGapFillV2Seam:
         fake_llm = _happy_path_llm()
         llm_patch, tools_patch = _patch_loop_internals(fake_llm)
         with llm_patch, tools_patch:
-            result = await run_gap_fill_v2(make_real_binary_question(), BUNDLE, is_benchmarking=True)
+            result = await run_gap_fill_v2(
+                make_real_binary_question(),
+                BUNDLE,
+                is_benchmarking=True,
+                resolution_source_urls=["https://example.com/data.csv"],
+            )
         assert result.findings == ""
         assert result.archive_payload is None
         assert result.research_loop_result is None
@@ -392,6 +397,7 @@ class TestOrchestratorAgenticResearch:
             on_error=None,
             remaining_research_s=None,
             resolution_image_urls=None,
+            resolution_source_urls=None,
         ):
             return GapFillResult("## Agentic Research Findings\n\nClaim: something.", trace)
 
@@ -539,6 +545,7 @@ class TestGapFillV2CrashCounter:
             on_error=None,
             remaining_research_s=None,
             resolution_image_urls=None,
+            resolution_source_urls=None,
         ):
             """Mirrors the loop's soft-fail: swallows the crash, stamps telemetry.error, archives the payload, returns ""."""
             return GapFillResult(
@@ -598,6 +605,7 @@ class TestGapFillV2CrashCounter:
             on_error=None,
             remaining_research_s=None,
             resolution_image_urls=None,
+            resolution_source_urls=None,
         ):
             return GapFillResult(
                 archive_payload={"transcript": [], "telemetry": {"steps": 0, "error": None}, "ghost": None}

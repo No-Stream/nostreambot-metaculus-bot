@@ -1273,29 +1273,29 @@ def question_ladder_context(*, session: object | None = None) -> LadderContext:
     return LadderContext(shared=QuestionRungBudget(), host_sems=_FETCH_HOST_SEMAPHORES, session=session)
 
 
+def materialize_cached_file(
+    url: str, workspace: python_tool.PythonWorkspace, *, include_images: bool = True
+) -> str | None:
+    """Write a retained source into the workspace and preserve its citation URL."""
+    artifact = run_cache.source_read_for(url)
+    if artifact is None or (isinstance(artifact, run_cache.ImageRead) and not include_images):
+        return None
+    body = artifact.source.body if isinstance(artifact, run_cache.ImageRead) else artifact.body
+    content_type = artifact.source.content_type if isinstance(artifact, run_cache.ImageRead) else artifact.content_type
+    if not body:
+        return None
+    suffix = Path(urlparse(url).path).suffix or mimetypes.guess_extension((content_type or "").split(";")[0]) or ".bin"
+    filename = hashlib.sha256(url.encode()).hexdigest()[:16] + suffix
+    (workspace.path / filename).write_bytes(body)
+    workspace.sources[filename] = url
+    return filename
+
+
 def _attach_local_file(url: str, outcome: ToolOutcome) -> ToolOutcome:
-    current_workspace = python_tool.workspace.get(None)
-    if current_workspace is not None:
-        artifact = run_cache.source_read_for(url)
-        if artifact is not None:
-            body = artifact.source.body if isinstance(artifact, run_cache.ImageRead) else artifact.body
-            content_type = (
-                artifact.source.content_type if isinstance(artifact, run_cache.ImageRead) else artifact.content_type
-            )
-            if body:
-                suffix = (
-                    Path(urlparse(url).path).suffix
-                    or mimetypes.guess_extension((content_type or "").split(";")[0])
-                    or ".bin"
-                )
-                filename = hashlib.sha256(url.encode()).hexdigest()[:16] + suffix
-                (current_workspace.path / filename).write_bytes(body)
-                current_workspace.sources[filename] = url
-                outcome.local_file = filename
-            else:
-                outcome.local_file = "unavailable"
-        else:
-            outcome.local_file = "unavailable (source may have been read remotely)"
+    workspace = python_tool.workspace.get(None)
+    if workspace is not None:
+        filename = materialize_cached_file(url, workspace)
+        outcome.local_file = filename or "unavailable (source may have been read remotely)"
     return outcome
 
 
