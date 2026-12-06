@@ -106,9 +106,11 @@ from metaculus_bot.research.agentic.types import (
 from metaculus_bot.research.image_assets import ImageView
 from metaculus_bot.structured_output_schema import (
     BinaryStructured,
+    BlockType,
     DateStructured,
     MultipleChoiceStructured,
     NumericStructured,
+    PmfStructured,
     extract_json_block,
     parse_structured_block,
 )
@@ -515,9 +517,10 @@ def _log_completion(state: _LoopState, log_prefix: str) -> None:
 
 # Derive supported types from the shared question-type definition.
 _GHOST_QTYPES: tuple[QuestionType, ...] = get_args(QuestionType)
+_GHOST_DRY_RUN_TYPES: tuple[BlockType, ...] = (*_GHOST_QTYPES, "pmf")
 
 
-def _declared_qtype(raw_text: str) -> QuestionType | None:
+def _declared_qtype(raw_text: str) -> BlockType | None:
     """Read the structured block's declared type before calling the matching parser."""
     raw = extract_json_block(raw_text)
     if raw is None:
@@ -529,13 +532,13 @@ def _declared_qtype(raw_text: str) -> QuestionType | None:
     if not isinstance(payload, dict):
         return None
     declared = payload.get("question_type")
-    return declared if declared in _GHOST_QTYPES else None
+    return declared if declared in _GHOST_DRY_RUN_TYPES else None
 
 
 def _parse_dry_run_forecast(raw_text: str) -> dict[str, Any] | None:
     """Parse a structured dry-run forecast into its telemetry representation."""
     declared_type = _declared_qtype(raw_text)
-    candidate_qtypes = (declared_type,) if declared_type is not None else _GHOST_QTYPES
+    candidate_qtypes = (declared_type,) if declared_type is not None else _GHOST_DRY_RUN_TYPES
     for qtype in candidate_qtypes:
         block = parse_structured_block(raw_text, qtype)
         if isinstance(block, BinaryStructured):
@@ -551,6 +554,8 @@ def _parse_dry_run_forecast(raw_text: str) -> dict[str, Any] | None:
         if isinstance(block, DateStructured):
             declared = {float(pct): to_epoch(moment) for pct, moment in block.declared_percentiles.items()}
             return {"qtype": "date", "declared_percentiles": declared, "median": declared.get(0.5)}
+        if isinstance(block, PmfStructured):
+            return {"qtype": "pmf", "bin_probs": {name: float(prob) for name, prob in block.bin_probs.items()}}
     return None
 
 

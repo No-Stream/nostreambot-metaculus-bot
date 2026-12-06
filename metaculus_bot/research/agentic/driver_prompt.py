@@ -20,8 +20,9 @@ forecast is only meaningful against the real template).
 from forecasting_tools import BinaryQuestion, MultipleChoiceQuestion, NumericQuestion
 from forecasting_tools.data_models.questions import DateQuestion
 
+from metaculus_bot.numeric.config import elicit_per_bin
 from metaculus_bot.numeric.date_axis import as_epoch_question, format_epoch
-from metaculus_bot.numeric.utils import bound_messages, nominal_bounds
+from metaculus_bot.numeric.utils import bound_messages, nominal_bounds, pmf_bound_messages
 from metaculus_bot.prompts import (
     MARKET_SNAPSHOT_SECTION_HEADER,
     _forecasting_window_str,
@@ -29,6 +30,7 @@ from metaculus_bot.prompts import (
     date_prompt,
     multiple_choice_prompt,
     numeric_prompt,
+    pmf_prompt,
 )
 
 _DRIVER_ROLE = (
@@ -342,9 +344,15 @@ def _template_skeleton(question: SupportedQuestion) -> str:
         return multiple_choice_prompt(question, _TEMPLATE_RESEARCH_PLACEHOLDER)
     if isinstance(question, DateQuestion):
         view = as_epoch_question(question)
-        upper_bound_message, lower_bound_message = bound_messages(view)
+        if elicit_per_bin(view):
+            upper_bound_message, lower_bound_message = pmf_bound_messages(view)
+            return pmf_prompt(view, _TEMPLATE_RESEARCH_PLACEHOLDER, lower_bound_message, upper_bound_message)
+        upper_bound_message, lower_bound_message = bound_messages(view, stated_tail_fields=True)
         return date_prompt(view, _TEMPLATE_RESEARCH_PLACEHOLDER, lower_bound_message, upper_bound_message)
-    upper_bound_message, lower_bound_message = bound_messages(question)
+    if elicit_per_bin(question):
+        upper_bound_message, lower_bound_message = pmf_bound_messages(question)
+        return pmf_prompt(question, _TEMPLATE_RESEARCH_PLACEHOLDER, lower_bound_message, upper_bound_message)
+    upper_bound_message, lower_bound_message = bound_messages(question, stated_tail_fields=True)
     return numeric_prompt(question, _TEMPLATE_RESEARCH_PLACEHOLDER, lower_bound_message, upper_bound_message)
 
 

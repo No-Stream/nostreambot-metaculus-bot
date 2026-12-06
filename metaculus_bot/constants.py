@@ -555,7 +555,7 @@ GAP_FILL_V2_READER_HTTP_ATTEMPTS: int = 2
 
 # --- Agentic gap-fill v2 (bounded research loop) ---
 
-# A bounded loop, concurrent with v1 and soft-failing to "". Receipt: docs/agentic_gap_fill.md.
+# The bounded research loop is optional and soft-fails to "". Receipt: docs/agentic_gap_fill.md.
 GAP_FILL_V2_ENABLED_ENV: str = "GAP_FILL_V2_ENABLED"
 GAP_FILL_IMAGE_MAX_SOURCE_PIXELS: int = 25_000_000
 GAP_FILL_IMAGE_MAX_EDGE: int = 2048
@@ -624,7 +624,7 @@ WIKIMEDIA_USER_AGENT: str = (
     "nostreambot-metaculus-bot/1.0 (https://github.com/No-Stream/nostreambot-metaculus-bot) aiohttp"
 )
 
-# --- SEC EDGAR client (research/sec_edgar.py; standalone, not yet a ladder rung) ---
+# --- SEC EDGAR client (research/sec_edgar.py; known-API ladder rung) ---
 
 # Unset means the client refuses to dial: no anonymous User-Agent. Receipt: docs/constants.md "SEC_EDGAR_CONTACT_EMAIL_ENV".
 SEC_EDGAR_CONTACT_EMAIL_ENV: str = "SEC_EDGAR_CONTACT_EMAIL"
@@ -662,7 +662,7 @@ WALL_CLOCK_STACKING_MIN_BUDGET: int = 90
 # Held back so the PREDICTION POST can still land. Receipt: docs/constants.md "PUBLISH_RESERVE_SECONDS".
 PUBLISH_RESERVE_SECONDS: int = 60
 
-# Exactly the full pipeline's configured worst case. Receipt: docs/constants.md "TIME_BUDGET_FAST_PATH_THRESHOLD".
+# Close-aware degraded-path cutoff. Receipt: docs/constants.md "TIME_BUDGET_FAST_PATH_THRESHOLD".
 TIME_BUDGET_FAST_PATH_THRESHOLD: int = 1815
 
 # Below ~5 minutes nothing lands, so intake forfeits. Receipt: docs/constants.md "TIME_BUDGET_MIN_VIABLE_S".
@@ -756,7 +756,6 @@ RAW_RESEARCH_MAX_PAYLOAD_CHARS: int = 200_000
 # Live OpenRouter model/endpoint metadata checked 2026-11-08. Combined reasoning
 # and visible output. Explicit limits avoid lower, provider-dependent defaults.
 OPENROUTER_OUTPUT_TOKEN_LIMIT: int = 128_000  # Current OpenAI and Anthropic production slots.
-GEMINI_OUTPUT_TOKEN_LIMIT: int = 65_536  # Argon's lowest route; Carbon's Vertex US/EU routes (2026-11-13).
 
 BACKTEST_REPORT_BOOTSTRAP_RESAMPLES: int = 5_000
 BACKTEST_REPORT_MAX_INLINE_LIST: int = 12

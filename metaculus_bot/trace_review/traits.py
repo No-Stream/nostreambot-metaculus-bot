@@ -4,7 +4,7 @@ where a stricter pattern holds up.
 The forecasting prompts put "reference class", a status-quo checklist line and a resolution-criteria
 line into nearly every rationale, so a phrase-presence boolean for those is constant; they are
 counts here. Prevalence moves with the prompt, so a trait comparison only means something within
-one config era. Measurements and near misses: docs/trace_review.md "Text traits", pinned by
+one config era. Measurements and near misses: docs/trace_review.md "Rationale traits", pinned by
 tests/data/trace_review_rationale_snippets.jsonl.
 """
 

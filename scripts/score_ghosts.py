@@ -12,7 +12,7 @@ The full-fidelity JSON marker is preferred over the lossy summary when both are 
 All markers are harvested into ``backtests/telemetry_archive/`` by ``make sync_telemetry``;
 resolved-question records come from a perf dataset JSON (``--perf-json``) or a live read-only
 pull (``--tournament``, free). The n=0 path must run cleanly and report "waiting on resolutions".
-Discrete-grid handling and the numeric approximation: docs/agentic_gap_fill.md "Scoring the ghosts".
+Discrete-grid handling and the numeric approximation live in this scorer and `performance_analysis/ghosts.py`.
 """
 
 from __future__ import annotations
@@ -155,7 +155,7 @@ def _score_numeric(ghost: dict, record: dict) -> dict:
     returns a dict with ``scoreable``; when False, ``reason`` names the gap. A native-discrete
     grid is mirrored exactly; a continuous question prod integer-snapped is scored as the smooth
     distribution the ghost declared, a documented approximation mildly biased against the ghost
-    on that minority (docs/agentic_gap_fill.md "Scoring the ghosts").
+    on that minority.
     """
     qid = ghost["qid"]
     percentiles = ghost_numeric_percentiles(ghost)

@@ -1207,6 +1207,11 @@ The download still uses the shared 5 MiB response cap. An explicit crop can redu
 limits, provided its full source fits the download and decode limits. The normalizer never crops automatically
 or enlarges a small image.
 
+### GAP_FILL_IMAGE_MAX_PER_CALL, GAP_FILL_INITIAL_RESOLUTION_IMAGE_MAX
+
+Each image-reading tool call accepts at most four images. The initial resolution-source pass can attach up to
+three images to the driver's opening brief.
+
 ### GAP_FILL_IMAGE_MAX_VIEWS
 
 At most eight distinct normalized PNG hashes are delivered per question through the image tools, counting crops as
@@ -1353,7 +1358,7 @@ The project identity Wikimedia requires for automated fetching, followed by the 
 host-aware header helper sends it only to Wikimedia domains and their subdomains; other hosts retain the measured Safari
 header set.
 
-## SEC EDGAR client (`research/sec_edgar.py`; standalone, not yet a ladder rung)
+## SEC EDGAR client (`research/sec_edgar.py`; known-API ladder rung)
 
 ### SEC_EDGAR_CONTACT_EMAIL_ENV, SEC_EDGAR_USER_AGENT_TEMPLATE
 
@@ -1448,13 +1453,10 @@ prediction has to beat the close, and a comment posted a few seconds late is sti
 Below this effective budget, drop the optional research stages, meaning every provider but the primary plus the
 agentic research loop, and publish on the fast path.
 
-Sized at exactly the full pipeline's configured worst case: research 1155 s (the provider phase is 600, being
-AskNews 300 plus summarizer 300 sequentially inside one provider, then gap-fill 555, being analyzer 135 plus
-resolver wave 420), plus `FORECASTER_SOFT_DEADLINE` 600, plus the publish tail 60, which totals 1815 s. So the
-rule reads: stop running the optional stages once the full pipeline's worst case no longer fits the window. The
-value is that sum, so there is no band where the envelope does not fit but the fast path stays off.
-`SUMMARIZER_WALL_TIMEOUT` is defined further down the file, which is why the sum is stated rather than spelled as
-an expression.
+The cutoff remains 1,815 seconds. Its earlier component-by-component derivation included the retired gap-fill v1
+analyzer and resolver stages, so those values no longer describe the current pipeline. The active fast-path rule
+uses this configured cutoff to stop optional providers and the agentic research loop when the close-limited budget
+falls below it.
 
 The measured false-positive cost is zero: 0 of 99 published triple-era questions had less than 54 minutes of
 headroom at run start (`scratch/residual_2026-08-24/time_budget_design.md`), and the optional stages are worth

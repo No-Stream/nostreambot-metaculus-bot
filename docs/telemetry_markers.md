@@ -267,31 +267,16 @@ under the one-marker-per-line `break`. `qid_kind` is `post_id`.
 
 ### GHOST_FORECAST_V1
 
-Historical: the v1 ghost was removed and no longer emits this marker.
-
-`metaculus_bot/research/agentic/loop.py:run_ghost_v1`, issued by `research/gap_fill_stages.py` after
-both gap-fill passes have landed. Since 2026-09-09 the driver is asked a second private forecast whose
-brief is the plain ghost's plus gap-fill v1's section (`## Targeted Gap-Fill (second pass)`), sent on
-the loop's transcript up to, not including, the plain ghost's prompt, with the same tool list and
-`tool_choice="none"`, so it re-reads the cached prefix and never sees its own first ghost. The line
-has exactly the `GHOST_FORECAST` shape (`qtype=`, `summary=`) under the `GHOST_FORECAST_V1` token, so
-`scripts/score_ghosts.py` reads both with one parser. It is emitted only when v1's section exists on
-the question AND the plain ghost ran, so every record has a `GHOST_FORECAST` partner in the same run;
-with gap-fill v1 off there is no line. Paired with the plain ghost it measures v1's marginal value on
-the driver, the mirror of the `GHOST_PRE` to `GHOST_FORECAST` read that measures v2
-(docs/agentic_gap_fill.md "The ghost forecast"). `question=` comes from the same `log_prefix`
-mechanism, so `qid_kind` is `post_id`. The token cannot collide with `GHOST_FORECAST:` (that spec
-requires the colon right after `GHOST_FORECAST`) or with `GHOST_FORECAST_JSON:`.
+Historical: the retired gap-fill v1 second-pass ghost emitted this marker after both gap-fill passes.
+It used the same `qtype=` and `summary=` fields as `GHOST_FORECAST` and was paired with that marker
+to compare the v1 second pass with the driver's first private forecast. The archived parser still
+accepts old lines; `question=` carried a post id. The retired implementation no longer emits it.
 
 ### GHOST_FORECAST_V1_JSON
 
-Historical: the v1 ghost was removed and no longer emits this marker.
-
-The v1 ghost's full-fidelity companion, `GHOST_FORECAST_JSON`'s shape under the `_V1` token, same
-emitter; suppressed when no structured block parsed. Together with `GHOST_FORECAST_JSON` from the same
-run it is the input of the `v1_pairs` read in `scripts/score_ghosts.py`. Also written into the research
-archive as the `ghost_v1` key of the `gap_fill_v2` payload (None when the v1 ghost did not run), beside
-`ghost`. `qid_kind` is `post_id`.
+Historical: the retired gap-fill v1 second-pass ghost emitted this full-fidelity companion when its
+structured block parsed. Archived lines retain the `GHOST_FORECAST_JSON` payload shape under the `_V1`
+token, and `question=` carried a post id. The retired implementation no longer emits it.
 
 ### AGENTIC_FETCH_THROTTLED
 
@@ -1431,30 +1416,10 @@ call site's own failure marker records it. No question ref, so `qid_kind` is Non
 
 Historical: gap-fill v1 was removed and no longer emits this marker.
 
-Per-question gap-fill v1 triage (`research/targeted.py:run_gap_fill_pass`, added 2026-09-09), emitted
-once for every question whose analyzer answered, so `listed=0` is "the analyzer answered and produced
-no parsable gaps" (an unparseable reply lands there too, traced only by the `GapFill: could not parse
-analyzer JSON` warning in the run log) and a dead analyzer is `GAP_FILL_ANALYZER_FAILED` alone.
-`listed` is the analyzer's slot count (a malformed item keeps its slot), `kept` the number the
-resolver searched, and the five `dropped_*` counts partition the rest, one reason per gap in the
-order the triage applies them: `dropped_not_answerable` (the analyzer graded `answerable_now` false:
-the gap can only be answered by an observation not yet made or a result not yet published),
-`dropped_in_first_pass` (`already_in_first_pass` true: the first pass already states the value with
-its date), `dropped_same_need` (`same_need_as` named an earlier gap whose need a kept gap is
-searching or the first pass answers), `dropped_schema` (one of the two required booleans was omitted
-or mistyped, or a typed `same_need_as` named no earlier position, or the slot was malformed, and the
-gap is dropped rather than read as passing; a missing `same_need_as` key reads as null and does not
-drop the gap) and `dropped_over_cap` (a survivor past `GAP_FILL_MAX_GAPS`, which applies after the
-filter). `listed = kept + sum(dropped_*)` on every line. The line is INFO, except when every listed
-slot dropped as `dropped_schema`, which is WARNING: the analyzer has stopped emitting the grades and
-v1 has gone dark while it still bills, the same outcome `GAP_FILL_ANALYZER_FAILED` warns about; the
-level is not part of the marker contract, so the harvester reads both. Receipt: about a third of
-v1's resolver calls bought nothing on the archive
-(`scratch/cost_pass_2026-09-09/v1_gap_redundancy/REDUNDANCY.md`), and this marker is how that share
-is measured once the filter is live; the dropped gaps themselves, with position and reason, ride the
-raw research record (`provider="gap_fill"`, key `dropped`). The rules and the receipts:
-`docs/research.md` "v1 triage". `qid_kind` is `question_id` (`targeted.py` passes
-`question.id_of_question`).
+The retired `research/targeted.py:run_gap_fill_pass` emitted this per-question marker. Its fields recorded the
+analyzer's listed slots, the resolver's kept slots, and the reasons gaps were dropped before spend. Archived
+records remain parseable; the v1 implementation and its documentation section have been removed. `qid_kind` was
+`question_id` (`targeted.py` used `question.id_of_question`).
 
 ### CREDIT_BALANCE
 

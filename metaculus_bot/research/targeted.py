@@ -36,7 +36,7 @@ async def extract_disagreement_crux(
     """
     prompt = disagreement_crux_prompt(question_text, base_prediction_texts)
     logger.info(f"Extracting disagreement crux from {len(base_prediction_texts)} forecaster analyses")
-    # A 30s-gated retry on an allowed_tries=1 analyzer. See docs/research.md "v1 implementation notes".
+    # A 30s-gated retry on an allowed_tries=1 analyzer.
     crux = await invoke_with_broad_retry(
         lambda: analyzer_llm.invoke(prompt), wall_timeout=CRUX_SOFT_DEADLINE, label="disagreement_crux"
     )
@@ -64,7 +64,7 @@ async def run_targeted_search(crux: str, question_text: str, *, is_benchmarking:
         f"Running targeted search via {llm.model} for crux: "
         f"{crux[:100]}..."  # HARNESS-SCAN-EXEMPT-subsampling: a log-line preview, not a data reduction
     )
-    # The wall is the hard cap; litellm's per-request timeout is not. See docs/research.md "v1 implementation notes".
+    # The wall is the hard cap; litellm's per-request timeout is not.
     result = await invoke_with_transient_retry(
         lambda: llm.invoke(prompt), wall_timeout=NATIVE_SEARCH_WALL_TIMEOUT, label="targeted_search"
     )
