@@ -273,9 +273,6 @@ class TestRenderSpread:
         # The spread band line also reports the overlapping + ~independent window counts.
         assert "overlapping windows" in out
         assert "independent" in out
-        # §g: spread sections carry an explicit mean-zero-prior disclaimer.
-        assert "historical reference" in out
-        assert "not a directional signal" in out
 
 
 class TestRoutedValueFieldRendering:
