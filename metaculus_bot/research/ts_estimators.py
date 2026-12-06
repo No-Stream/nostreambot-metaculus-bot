@@ -7,7 +7,7 @@ only 43% of the time, while the naive empirical h-step-change band is sharper AN
 tail-calibrated than what we publish.
 
 Two families:
-  - level / spread → empirical h-step-change quantiles (log for strictly-positive series,
+  - level → empirical h-step-change quantiles (log for strictly-positive series,
     absolute otherwise) applied to the last value;
   - max-over-window → empirical h-window-max distribution.
 
@@ -343,16 +343,15 @@ def clock_matches_cadence(clock: SeriesClock, index: pd.DatetimeIndex) -> bool:
     return step / 1.5 <= median_gap <= step * 1.5
 
 
-def horizon_steps(clock: SeriesClock, calendar_days: int, *, start: date | None = None) -> int:
+def horizon_steps(clock: SeriesClock, calendar_days: int, *, start: date) -> int:
     """Native-step horizon for a calendar-day window, on the series' own clock (>=1).
 
     Takes the whole ``SeriesClock`` rather than a ``Freq`` plus an optional density, and has no
     default basis, so a new call site physically cannot convert a 24/7 series on the
-    trading-day factor. On the 252 basis this is byte-identical to the historical formula; on
-    the 365 basis one step IS one calendar day, so h == calendar_days.
+    trading-day factor. Trading-day horizons count weekdays from the given start date.
     """
     if clock.freq == "daily":
-        if clock.step_unit == "trading-day" and start is not None:
+        if clock.step_unit == "trading-day":
             h = int(np.busday_count(start + pd.Timedelta(days=1), start + pd.Timedelta(days=calendar_days + 1)))
         else:
             h = round(calendar_days * clock.periods_per_year / CALENDAR_DAYS_PER_YEAR)
@@ -368,17 +367,11 @@ def horizon_steps(clock: SeriesClock, calendar_days: int, *, start: date | None 
 
 
 def _horizon_end_date(as_of: pd.Timestamp, clock: SeriesClock, h: int) -> pd.Timestamp:
-    """Approximate calendar date of the horizon end, for placing the projected band ribbon on
-    the chart (mirrors the replay's make_charts._horizon_dates).
-
-    The exact inverse of ``horizon_steps`` on the same clock, and that pairing is load-bearing:
-    the two conversions used to be wrong in OPPOSITE directions by the same 365/252, so on a
-    24/7 series they cancelled and the chart's ribbon happened to end at the right date while
-    the band it drew was a 62-day band labelled 90 days. Fixing either alone would have broken
-    the x-extent that was accidentally right.
-    """
+    """Find the chart horizon on the series clock, ignoring exchange holidays."""
     if clock.freq == "daily":
-        return as_of + pd.Timedelta(days=round(h * CALENDAR_DAYS_PER_YEAR / clock.periods_per_year))
+        if clock.step_unit == "trading-day":
+            return as_of + pd.offsets.BDay(h)
+        return as_of + pd.Timedelta(days=h)
     if clock.freq == "weekly":
         return as_of + pd.Timedelta(weeks=h)
     if clock.freq == "quarterly":
@@ -406,37 +399,18 @@ def _empirical_max_band(
     """P10/P50/P90 of the MAX over the forward h-window: empirical quantiles of the
     window-max / window-anchor ratio (or difference) applied to the last value.
 
-    Each window spans y[i..i+h] (h+1 points = an h-step horizon), matching the change
-    band's y[i+h]-vs-y[i] span. Length-h windows would cover only y[i..i+h-1] and
-    understate the h-step-ahead max (and collapse to ``last`` at h=1). The caller only
-    invokes this when y.size > h, so the length-(h+1) view is always non-empty."""
+    Each window uses its first observation as the anchor and the following h observations
+    as possible maxima. Include the anchor when it belongs to the measurement window."""
     windows = np.lib.stride_tricks.sliding_window_view(y, h + 1)  # (n-h, h+1)
     window_max = windows[:, 0 if include_anchor else 1 :].max(axis=1)
     win_anchor = y[: window_max.size]
     if use_log:
-        ratios = np.log(window_max) - np.log(win_anchor)  # >= 0 by construction
+        ratios = np.log(window_max) - np.log(win_anchor)
         r10, r50, r90 = (float(v) for v in np.quantile(ratios, QUANTILE_LEVELS, method="linear"))
         return last * np.exp(r10), last * np.exp(r50), last * np.exp(r90)
-    diffs = window_max - win_anchor  # >= 0
+    diffs = window_max - win_anchor
     d10, d50, d90 = (float(v) for v in np.quantile(diffs, QUANTILE_LEVELS, method="linear"))
     return last + d10, last + d50, last + d90
-
-
-def _build_spread_series(series_a: pd.Series, series_b: pd.Series) -> pd.Series:
-    """Cumulative-from-start relative-return spread (pp): 100·[(logA-logA₀)-(logB-logB₀)].
-
-    Inner-joined on date. The h-step change of this cumulative series equals the
-    forward-window relative return, so the band machinery reads it directly. Both
-    legs must be strictly positive (log-returns); a non-positive value raises."""
-    joined = pd.concat([series_a.rename("a"), series_b.rename("b")], axis=1, join="inner").dropna()
-    if joined.empty:
-        raise ValueError("spread legs have no overlapping dates")
-    a = joined["a"].to_numpy(dtype="float64")
-    b = joined["b"].to_numpy(dtype="float64")
-    if np.any(a <= 0.0) or np.any(b <= 0.0):
-        raise ValueError("spread relative-return needs strictly-positive price series")
-    rel = 100.0 * ((np.log(a) - np.log(a[0])) - (np.log(b) - np.log(b[0])))
-    return pd.Series(rel, index=joined.index, name="spread_relret")
 
 
 def _n_eff(n_obs: int, h: int) -> int:

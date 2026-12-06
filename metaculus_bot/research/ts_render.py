@@ -465,7 +465,7 @@ def _render_single(
         if clock.freq == "daily" and clock.step_unit == "trading-day":
             h = max(1, int(np.busday_count(window_start, window_end + pd.Timedelta(days=1))))
         else:
-            h = horizon_steps(clock, (window_end - window_start).days + 1)
+            h = horizon_steps(clock, (window_end - window_start).days + 1, start=window_start)
     elif window_end is not None:
         remaining_days = max(0, (window_end - latest_date).days)
         h = horizon_steps(clock, remaining_days, start=latest_date)

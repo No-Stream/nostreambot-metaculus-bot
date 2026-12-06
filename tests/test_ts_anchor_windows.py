@@ -5,7 +5,7 @@ import pandas as pd
 import pytest
 
 from metaculus_bot.research import timeseries_anchor as anchor
-from metaculus_bot.research.ts_estimators import _empirical_max_band
+from metaculus_bot.research.ts_estimators import SeriesClock, _empirical_max_band, horizon_steps
 from metaculus_bot.research.ts_fetch import SeriesSpec
 from metaculus_bot.research.ts_render import _render_single, _render_spread
 from metaculus_bot.research.ts_routing import _Route, route_question
@@ -134,3 +134,28 @@ class TestMeasurementWindows:
             window_end=date(2026, 12, 18),
         )
         assert band == pytest.approx((40.03, 40.03, 40.03))
+
+    def test_trading_horizon_requires_dates_and_counts_weekdays(self):
+        clock = SeriesClock(freq="daily", periods_per_year=252)
+        assert horizon_steps(clock, 7, start=date(2026, 12, 4)) == 5
+        assert horizon_steps(clock, 3, start=date(2026, 12, 4)) == 1
+
+    def test_cited_bitcoin_price_does_not_match_hash_rate(self):
+        question = _make_numeric_q(
+            question_text="What will Bitcoin's hash rate be?",
+            resolution_criteria="See https://finance.yahoo.com/quote/BTC-USD/history/ for the price.",
+        )
+        assert route_question(question) is None
+
+    def test_disjoint_spread_prices_are_rejected(self):
+        a = pd.Series([1.0, 2.0], index=pd.to_datetime(["2026-01-01", "2026-01-02"]))
+        b = pd.Series([1.0, 2.0], index=pd.to_datetime(["2026-02-01", "2026-02-02"]))
+        route = _Route(
+            kind="spread",
+            spec=SeriesSpec(source="yfinance", series_id="A"),
+            label="A",
+            spec_b=SeriesSpec(source="yfinance", series_id="B"),
+            label_b="B",
+        )
+        with pytest.raises(ValueError, match="overlapping"):
+            _render_spread(a, b, route=route, calendar_days=2)
