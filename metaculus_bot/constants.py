@@ -643,9 +643,10 @@ FORECASTER_SOFT_DEADLINE: int = 600
 # Sol's single numeric forecast took 72.5 s in the probe in docs/roster_history.md.
 MANTIC_FALLBACK_RESERVE_S: float = 150.0
 PYTHON_TIMEOUT_S: float = 120.0
-CONTINUATION_MAX_PYTHON_CALLS = 5
-CONTINUATION_MAX_STEPS = 6
+CONTINUATION_MAX_PYTHON_CALLS: int = 5
+CONTINUATION_MAX_STEPS: int = 6
 PYTHON_OUTPUT_LIMIT: int = 8000
+KNOWN_API_CSV_MAX_ROWS: int = 10_000
 
 # 1 since 2026-07-20; drops stay CI-visible. Receipt: docs/constants.md "MIN_FORECASTERS_TO_PUBLISH".
 MIN_FORECASTERS_TO_PUBLISH: int = 1
@@ -821,9 +822,3 @@ MODEL_RELEASES: dict[str, ModelRelease] = {
     "gemini-4-argon": ModelRelease(date(2026, 10, 13), FLAGSHIP_TIER, OPENROUTER_LISTING),
     "claude-fable-5.2": ModelRelease(date(2026, 11, 9), FLAGSHIP_TIER, OPENROUTER_LISTING),
 }
-
-PYTHON_TIMEOUT_S = 120.0
-PYTHON_OUTPUT_LIMIT = 8000
-
-# Maximum observations retained in a known-API workspace CSV.
-KNOWN_API_CSV_MAX_ROWS = 10_000
