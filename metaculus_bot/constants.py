@@ -643,6 +643,8 @@ FORECASTER_SOFT_DEADLINE: int = 600
 # Sol's single numeric forecast took 72.5 s in the probe in docs/roster_history.md.
 MANTIC_FALLBACK_RESERVE_S: float = 150.0
 PYTHON_TIMEOUT_S: float = 120.0
+CONTINUATION_MAX_PYTHON_CALLS = 5
+CONTINUATION_MAX_STEPS = 6
 PYTHON_OUTPUT_LIMIT: int = 8000
 
 # 1 since 2026-07-20; drops stay CI-visible. Receipt: docs/constants.md "MIN_FORECASTERS_TO_PUBLISH".

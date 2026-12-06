@@ -35,13 +35,14 @@ class TestContinuationForecaster:
         assert transport.calls[0]["tools"] == tools
 
     @pytest.mark.asyncio
-    async def test_tool_call_is_a_failure(self) -> None:
-        transport = FakeLlm([response(tool_calls=[tool_call("id", "search")])])
+    async def test_research_tool_call_returns_error_and_forecast_continues(self) -> None:
+        transport = FakeLlm([response(tool_calls=[tool_call("id", "search")]), response(content="forecast")])
         context = ContinuationContext([], [], transport, "vendor/model")
         member = ContinuationForecaster("vendor/model", context)
 
-        with pytest.raises(ValueError, match="tool calls"):
-            await member.invoke("production prompt")
+        assert await member.invoke("production prompt") == "forecast"
+        assert transport.calls[1]["messages"][-1]["tool_call_id"] == "id"
+        assert transport.calls[1]["messages"][-1]["role"] == "tool"
 
 
 class TestResearchResult:

@@ -23,7 +23,7 @@ from metaculus_bot.research.agentic.types import ToolSpec
 RUN_PYTHON_PARAMETERS = {
     "type": "object",
     "properties": {"code": {"type": "string"}, "input_files": {"type": "array", "items": {"type": "string"}}},
-    "required": ["code", "input_files"],
+    "required": ["code"],
     "additionalProperties": False,
 }
 

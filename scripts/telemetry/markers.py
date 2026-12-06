@@ -380,6 +380,10 @@ MARKER_SPECS: list[MarkerSpec] = [
         # Why: splits an invented id from a dead FRED link. Receipt: docs/telemetry_markers.md "FRED_UNKNOWN_SERIES".
         re.compile(r"FRED_UNKNOWN_SERIES:\s*series_id=(?P<series_id>\S+)\s+proposed_by=(?P<proposed_by>\S+)"),
     ),
+    MarkerSpec(
+        "continuation_python",
+        re.compile(r"CONTINUATION_PYTHON:\s*continuation_python_calls=(?P<continuation_python_calls>\d+)"),
+    ),
     MarkerSpec("asknews_out_of_credits", re.compile(r"ASKNEWS_OUT_OF_CREDITS:\s*provider=(?P<provider>\S+)")),
     MarkerSpec(
         "asknews_no_articles",

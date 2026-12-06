@@ -19,6 +19,12 @@ from tests.agentic_fakes import FakeLlm, loop_config, plan_call, response, tool_
 
 class TestPythonTool:
     @pytest.mark.asyncio
+    async def test_modeling_without_input_files_does_not_create_citable_evidence(self, tmp_path: Path) -> None:
+        outcome = await run_python("print(2 + 3)", tmp_path, {})
+        assert outcome.status == "ok"
+        assert outcome.evidence_passages == []
+
+    @pytest.mark.asyncio
     async def test_environment_and_working_directory(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("SENTINEL_KEY", "secret-value")
         monkeypatch.setattr(python_tool, "namespaces_available", lambda: False)
@@ -114,5 +120,8 @@ class TestPythonTool:
         assert filename in result.findings_markdown
         match = re.search(r"cwd=(/[^\n]+)", result.findings_markdown)
         assert match is not None
+        assert Path(match.group(1)).exists()
+        assert result.continuation_context is not None
+        result.continuation_context.cleanup()
         assert not Path(match.group(1)).exists()
         run_cache.clear()

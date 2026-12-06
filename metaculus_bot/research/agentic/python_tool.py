@@ -59,6 +59,7 @@ async def run_python(
     input_files: list[str] | None = None,
     *,
     max_output_chars: int = PYTHON_OUTPUT_LIMIT,
+    timeout_s: float | None = None,
 ) -> ToolOutcome:
     inputs = input_files or []
     if any(name not in sources for name in inputs):
@@ -91,7 +92,7 @@ async def run_python(
         await process.wait()
 
     try:
-        await asyncio.wait_for(consume(), PYTHON_TIMEOUT_S)
+        await asyncio.wait_for(consume(), PYTHON_TIMEOUT_S if timeout_s is None else timeout_s)
     except TimeoutError:
         os.killpg(process.pid, signal.SIGKILL)
         await process.wait()

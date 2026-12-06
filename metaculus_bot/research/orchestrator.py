@@ -118,7 +118,9 @@ class ResearchOrchestrator:
         question: MetaculusQuestion,
         time_budget: QuestionTimeBudget | None = None,
     ) -> str:
-        research, _ = await self.run_research_with_loop(question, time_budget)
+        research, result = await self.run_research_with_loop(question, time_budget)
+        if result is not None and result.continuation_context is not None:
+            result.continuation_context.cleanup()
         return research
 
     async def run_research_with_loop(

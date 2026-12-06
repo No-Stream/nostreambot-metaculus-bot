@@ -172,6 +172,8 @@ async def _run_with_fallback(
             reason,
             "ran" if can_run else "skipped_budget",
         )
+        if result.continuation_context is not None:
+            result.continuation_context.cleanup()
         if on_error is not None:
             on_error(RuntimeError(f"research loop fallback: {reason}"))
         if can_run:
@@ -219,6 +221,8 @@ async def run_gap_fill_v2(
             type(question).__name__,
         )
         return GapFillResult()
+    result: LoopResult | None = None
+    transferred = False
     try:
         # UTC, so the driver's "today" matches the forecaster bundle's "Today:" line regardless of host timezone.
         today = datetime.now(UTC).strftime("%Y-%m-%d")
@@ -264,9 +268,14 @@ async def run_gap_fill_v2(
             peer_transcript=render_peer_transcript(result.transcript),
             continuation_context=result.continuation_context,
         )
-        return GapFillResult(result.findings_markdown, archive_payload, research_result)
+        output = GapFillResult(result.findings_markdown, archive_payload, research_result)
+        transferred = True
+        return output
     except _GAP_FILL_V2_SOFT_FAIL_EXCEPTIONS as exc:
         logger.exception("Gap-fill v2 seam failed; continuing without v2 findings")
         if on_error is not None:
             on_error(exc)
         return GapFillResult()
+    finally:
+        if not transferred and result is not None and result.continuation_context is not None:
+            result.continuation_context.cleanup()

@@ -38,12 +38,16 @@ from metaculus_bot.constants import (
     CONDITIONAL_STACKING_BINARY_PROB_RANGE_THRESHOLD,
     CONDITIONAL_STACKING_MC_MAX_OPTION_THRESHOLD,
     CONDITIONAL_STACKING_NUMERIC_NORMALIZED_THRESHOLD,
+    CONTINUATION_MAX_PYTHON_CALLS,
+    CONTINUATION_MAX_STEPS,
     DEFAULT_MAX_CONCURRENT_RESEARCH,
     FORECASTER_SOFT_DEADLINE,
     MANTIC_FALLBACK_RESERVE_S,
     MIN_FORECASTERS_TO_PUBLISH,
     PER_QUESTION_WALL_CLOCK_DEADLINE,
     PLATFORM_MANTIC,
+    PYTHON_OUTPUT_LIMIT,
+    PYTHON_TIMEOUT_S,
     TIME_BUDGET_MIN_VIABLE_S,
     TS_ANCHOR_CHART_ENABLED_ENV,
     env_flag_enabled,
@@ -88,9 +92,11 @@ from metaculus_bot.publish_gate import (
 )
 from metaculus_bot.publish_hardening import publish_attempt_failures, reset_publish_attempt_failures
 from metaculus_bot.question_platform import question_platform
+from metaculus_bot.research.agentic import python_tool
+from metaculus_bot.research.agentic.dispatch import _format_tool_content, _parse_arguments
 from metaculus_bot.research.agentic.llm import call_role
-from metaculus_bot.research.agentic.loop_state import cache_token_usage, parse_response_message
-from metaculus_bot.research.agentic.types import ContinuationContext, ResearchLoopResult
+from metaculus_bot.research.agentic.loop_state import _replay_response_message, cache_token_usage, parse_replay_message
+from metaculus_bot.research.agentic.types import ContinuationContext, ResearchLoopResult, ToolOutcome
 from metaculus_bot.research.orchestrator import ResearchOrchestrator
 from metaculus_bot.research.providers import (
     ResearchCallable,
@@ -115,12 +121,18 @@ _forecaster_task_models: ContextVar[dict[asyncio.Task[Any], str] | None] = Conte
 class ContinuationForecaster:
     """Run a forecast on the research driver's conversation and transport."""
 
-    def __init__(self, model: str, context: ContinuationContext) -> None:
+    def __init__(self, model: str, context: ContinuationContext, deadline: float = float("inf")) -> None:
         self.model = model
         self.context = context
+        self.deadline = deadline
+        self.python_calls = 0
 
     async def invoke(self, prompt: str | VisionMessageData) -> str:
-        instruction = "Research is over; now forecast the question.\n\n"
+        instruction = (
+            f"Research and web tools are closed. Use run_python up to {CONTINUATION_MAX_PYTHON_CALLS} times "
+            "for quantitative modeling, "
+            "simulation or distribution checks if useful, then end with the STRUCTURED FORECAST block.\n\n"
+        )
         if isinstance(prompt, VisionMessageData):
             content: str | list[dict[str, Any]] = [
                 {"type": "text", "text": instruction + prompt.prompt},
@@ -136,17 +148,58 @@ class ContinuationForecaster:
             content = instruction + prompt
         messages = [*self.context.messages, {"role": "user", "content": content}]
         role_token = call_role.set(forecaster_role(OPUS_FORECASTER.model))
+        self.python_calls = 0
         try:
-            response = await self.context.llm_call(messages, self.context.tools_json)
+            return await self._continue(messages)
         finally:
             call_role.reset(role_token)
-        message = parse_response_message(response)
-        if message.get("tool_calls"):
-            raise ValueError("Forecast continuation returned tool calls")
-        cache_usage = continuation_cache_usage.get()
-        if cache_usage is not None:
-            cache_usage["cache_read_tokens"], cache_usage["cache_write_tokens"] = cache_token_usage(response)
-        return cast(str, message["content"])
+            if self.python_calls:
+                logger.info("CONTINUATION_PYTHON: continuation_python_calls=%d", self.python_calls)
+
+    async def _continue(self, messages: list[dict[str, Any]]) -> str:
+        for _ in range(CONTINUATION_MAX_STEPS):
+            response = await self.context.llm_call(messages, self.context.tools_json)
+            cache_usage = continuation_cache_usage.get()
+            if cache_usage is not None:
+                read, write = cache_token_usage(response)
+                cache_usage["cache_read_tokens"] += read
+                cache_usage["cache_write_tokens"] += write
+            replay = _replay_response_message(response)
+            message = parse_replay_message(replay)
+            calls = message.get("tool_calls", [])
+            if not calls:
+                if not message["content"]:
+                    raise ValueError("Forecast continuation returned no content")
+                return cast(str, message["content"])
+            messages.append(replay)
+            for call in calls:
+                messages.append(await self._tool_reply(call))
+        raise ValueError("Forecast continuation exhausted tool steps without emitting a forecast")
+
+    async def _tool_reply(self, call: dict[str, Any]) -> dict[str, Any]:
+        name = call["function"]["name"]
+        workspace = self.context.workspace
+        max_chars = workspace.max_result_chars if workspace is not None else PYTHON_OUTPUT_LIMIT
+        if name == "run_python" and workspace is not None and self.python_calls < CONTINUATION_MAX_PYTHON_CALLS:
+            arguments = _parse_arguments(call["function"]["arguments"])
+            self.python_calls += 1
+            timeout = min(PYTHON_TIMEOUT_S, self.deadline - time.monotonic())
+            if timeout <= 0:
+                raise TimeoutError("Forecast continuation timed out")
+            outcome = await python_tool.run_python(
+                **arguments,
+                directory=workspace.path,
+                sources=workspace.sources,
+                max_output_chars=max_chars,
+                timeout_s=timeout,
+            )
+        else:
+            outcome = ToolOutcome(
+                content_markdown="Research is over; only run_python is available for modeling and calculations. Emit your STRUCTURED FORECAST now.",
+                status="error",
+                method="internal",
+            )
+        return {"role": "tool", "tool_call_id": call["id"], "content": _format_tool_content(name, outcome, max_chars)}
 
 
 class ContinuationFallbackError(Exception):
@@ -648,7 +701,13 @@ class TemplateForecaster(CompactLoggingForecastBot):
         RUN_STATUS.record_model_attempt(n_total)
         remaining = time_budget.remaining_s()
         wait_timeout = max(0.0, remaining)
-        done_set, pending_set = await asyncio.wait(tasks, timeout=wait_timeout, return_when=asyncio.ALL_COMPLETED)
+        try:
+            done_set, pending_set = await asyncio.wait(tasks, timeout=wait_timeout, return_when=asyncio.ALL_COMPLETED)
+        except asyncio.CancelledError:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            raise
         if pending_set:
             for pending in pending_set:
                 pending.cancel()
@@ -743,20 +802,24 @@ class TemplateForecaster(CompactLoggingForecastBot):
 
         notepad = await self._get_notepad(question)
         notepad.total_research_reports_attempted += 1
-        research, tasks = await self._prepare_forecast_tasks(question, time_budget)
+        research, tasks, context = await self._prepare_forecast_tasks(question, time_budget)
 
         # Withheld from every prompt; the router re-appends it to the comment-bound research only.
-        diagnostics_block = self._research.pop_provider_diagnostics(question.id_of_question)
+        try:
+            diagnostics_block = self._research.pop_provider_diagnostics(question.id_of_question)
 
-        # A stub: the framework renders both fields, so the full text here doubled the comment past its cap.
-        summary_report = "_Full research in the RESEARCH section below._"
+            # A stub: the framework renders both fields, so the full text here doubled the comment past its cap.
+            summary_report = "_Full research in the RESEARCH section below._"
 
-        qid_for_log = question.id_of_question
-        (
-            valid_predictions,
-            errors,
-            exception_group,
-        ) = await self._gather_predictions_with_wall_clock(tasks, qid_for_log, time_budget)
+            qid_for_log = question.id_of_question
+            (
+                valid_predictions,
+                errors,
+                exception_group,
+            ) = await self._gather_predictions_with_wall_clock(tasks, qid_for_log, time_budget)
+        finally:
+            if context is not None:
+                context.cleanup()
         if errors:
             logger.warning(f"Encountered errors while predicting: {errors}")
 
@@ -917,33 +980,40 @@ class TemplateForecaster(CompactLoggingForecastBot):
         self,
         question: MetaculusQuestion,
         time_budget: QuestionTimeBudget,
-    ) -> tuple[str, list[Coroutine[Any, Any, ReasonedPrediction[Any]]]]:
+    ) -> tuple[str, list[Coroutine[Any, Any, ReasonedPrediction[Any]]], ContinuationContext | None]:
         research, loop_result = await self.run_research_with_loop(question, time_budget=time_budget)
         context = loop_result.continuation_context if loop_result else None
-        transcript = loop_result.peer_transcript if loop_result else ""
-        member_research = f"{research}\n\n---\n\n{transcript}" if transcript else research
-        chart_b64 = self._pull_research_chart(question.id_of_question)
-        tasks = [
-            self._continuation_with_fallback(
-                question, member_research, llm, context=context, time_budget=time_budget, chart_b64=chart_b64
-            )
-            if _can_continue(llm, context)
-            else self._forecaster_with_soft_deadline(
-                question, member_research, llm, qid=question.id_of_question, chart_b64=chart_b64
-            )
-            for llm in self._forecaster_llms
-        ]
-        if (
-            question_platform(question) == PLATFORM_MANTIC
-            and len(tasks) == 1
-            and self._forecaster_llms[0].model == OPUS_FORECASTER.model
-        ):
+        handed_off = False
+        try:
+            transcript = loop_result.peer_transcript if loop_result else ""
+            member_research = f"{research}\n\n---\n\n{transcript}" if transcript else research
+            chart_b64 = self._pull_research_chart(question.id_of_question)
             tasks = [
-                self._mantic_substitute(
-                    tasks[0], question, member_research, chart_b64=chart_b64, time_budget=time_budget
+                self._continuation_with_fallback(
+                    question, member_research, llm, context=context, time_budget=time_budget, chart_b64=chart_b64
                 )
+                if _can_continue(llm, context)
+                else self._forecaster_with_soft_deadline(
+                    question, member_research, llm, qid=question.id_of_question, chart_b64=chart_b64
+                )
+                for llm in self._forecaster_llms
             ]
-        return research, cast(list[Coroutine[Any, Any, ReasonedPrediction[Any]]], tasks)
+            if (
+                question_platform(question) == PLATFORM_MANTIC
+                and len(tasks) == 1
+                and self._forecaster_llms[0].model == OPUS_FORECASTER.model
+            ):
+                tasks = [
+                    self._mantic_substitute(
+                        tasks[0], question, member_research, chart_b64=chart_b64, time_budget=time_budget
+                    )
+                ]
+            handed_off = True
+            return research, cast(list[Coroutine[Any, Any, ReasonedPrediction[Any]]], tasks), context
+
+        finally:
+            if not handed_off and context is not None:
+                context.cleanup()
 
     async def _mantic_substitute(
         self,
@@ -1026,13 +1096,17 @@ class TemplateForecaster(CompactLoggingForecastBot):
             finally:
                 if not task.done():
                     task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
 
-        continuation = cast(GeneralLlm, ContinuationForecaster(llm.model, context))
+        continuation_wall = min(FORECASTER_SOFT_DEADLINE / 2, time_budget.remaining_s())
+        continuation = cast(
+            GeneralLlm, ContinuationForecaster(llm.model, context, time.monotonic() + continuation_wall)
+        )
         pointer = "Research is in the preceding conversation."
         cache_usage_token = continuation_cache_usage.set({"cache_read_tokens": 0, "cache_write_tokens": 0})
         try:
             prediction, error = await attempt(
-                continuation, pointer, "continuation", min(FORECASTER_SOFT_DEADLINE / 2, time_budget.remaining_s())
+                continuation, pointer, "continuation", min(continuation_wall, time_budget.remaining_s())
             )
         finally:
             continuation_cache_usage.reset(cache_usage_token)

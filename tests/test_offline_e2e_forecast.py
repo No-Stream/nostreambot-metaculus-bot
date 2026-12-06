@@ -43,10 +43,12 @@ from metaculus_bot.aggregation_strategies import AggregationStrategy
 from metaculus_bot.llm_configs import (
     DISAGREEMENT_ANALYZER_LLM,
     FORECASTER_LLMS,
+    OPUS_FORECASTER,
     PARSER_LLM,
     RESEARCHER_LLM,
     STACKER_LLM,
     SUMMARIZER_LLM,
+    forecaster_role,
 )
 from metaculus_bot.research import gemini_search, prediction_market
 from metaculus_bot.research import providers as research_providers
@@ -227,7 +229,7 @@ def _install_llm_router(monkeypatch: pytest.MonkeyPatch) -> None:
     agentic_state = {"step": 0}
 
     async def agentic_router(**kwargs: Any) -> Any:
-        if "Research is over; now forecast the question." in _messages_text({"messages": kwargs["messages"][-1:]}):
+        if agentic_llm.call_role.get() == forecaster_role(OPUS_FORECASTER.model):
             return await real_acompletion(
                 **kwargs, mock_response=_route_general_llm({"messages": kwargs["messages"][-1:]})
             )

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, Field, model_validator
@@ -20,6 +21,7 @@ from metaculus_bot.research.image_assets import ImageView
 
 if TYPE_CHECKING:
     from metaculus_bot.research.agentic.llm import LlmCall
+    from metaculus_bot.research.agentic.python_tool import PythonWorkspace
 
 
 class EvidencePassage(BaseModel):
@@ -228,6 +230,13 @@ class ContinuationContext:
     tools_json: list[dict[str, Any]]
     llm_call: LlmCall
     driver_model: str
+    workspace: PythonWorkspace | None = None
+    _temp_dir: TemporaryDirectory[str] | None = None
+
+    def cleanup(self) -> None:
+        if self._temp_dir is not None:
+            self._temp_dir.cleanup()
+            self._temp_dir = None
 
 
 @dataclass(slots=True)

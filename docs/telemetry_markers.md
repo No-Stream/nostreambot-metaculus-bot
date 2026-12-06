@@ -836,6 +836,9 @@ OpenRouter slugs and nested counts survive; `systematic` is a comma-joined model
 "none" sentinel, coercing to None).
 `continuation_fallback` records a member whose continuation and subsequent single-call fallback both failed.
 
+`CONTINUATION_PYTHON` records `continuation_python_calls` when a continuation executes Python;
+the record has no question identifier and can be joined through its run log.
+
 ### SYSTEMATIC_FORECASTER_FAILURE
 
 Per-run, per-model WARN from `drop_telemetry.py:emit_drop_telemetry`, one line for each model the

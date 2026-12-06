@@ -1,15 +1,132 @@
 from __future__ import annotations
 
+import asyncio
+import json
+import tempfile
+from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from metaculus_bot.aggregation_strategies import AggregationStrategy
+from metaculus_bot.constants import CONTINUATION_MAX_PYTHON_CALLS, CONTINUATION_MAX_STEPS
 from metaculus_bot.forecaster import ContinuationForecaster
+from metaculus_bot.llm_configs import OPUS_FORECASTER
 from metaculus_bot.member_forecast import continuation_cache_usage
+from metaculus_bot.research.agentic import python_tool
+from metaculus_bot.research.agentic.python_tool import PythonWorkspace
 from metaculus_bot.research.agentic.types import ContinuationContext
+from metaculus_bot.time_budget import QuestionTimeBudget
+from tests.agentic_fakes import FakeLlm, response, tool_call
+from tests.pipeline_test_helpers import make_e2e_bot, make_real_binary_question
 
 
 class TestContinuationCacheTelemetry:
+    @pytest.mark.asyncio
+    async def test_non_python_call_is_rejected_and_next_turn_recovers(self):
+        transport = FakeLlm(
+            [
+                response(tool_calls=[tool_call("call", "fetch", {"url": "https://example.com"})]),
+                response(content="forecast"),
+            ]
+        )
+        context = ContinuationContext([], [], transport, "driver")
+        assert await ContinuationForecaster("driver", context).invoke("question") == "forecast"
+        assert transport.calls[1]["messages"][-1]["tool_call_id"] == "call"
+        assert "status: error" in transport.calls[1]["messages"][-1]["content"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("failure", ["python_cap", "step_cap", "timeout"])
+    async def test_limits_and_timeout_trigger_fallback(self, failure, monkeypatch):
+        temp_dir = tempfile.TemporaryDirectory()
+        directory = Path(temp_dir.name)
+        workspace = PythonWorkspace(directory)
+        name = "fetch" if failure == "step_cap" else "run_python"
+        code = "import time; time.sleep(1)" if failure == "timeout" else "print(1)"
+        transport = FakeLlm(
+            [response(tool_calls=[tool_call(str(i), name, {"code": code})]) for i in range(CONTINUATION_MAX_STEPS)]
+        )
+        context = ContinuationContext([], [], transport, OPUS_FORECASTER.model, workspace, temp_dir)
+        monkeypatch.setattr("metaculus_bot.forecaster.PYTHON_TIMEOUT_S", 0.05 if failure == "timeout" else 10)
+        bot = make_e2e_bot(AggregationStrategy.MEAN, min_forecasters_to_publish=1)
+        budget = QuestionTimeBudget(
+            total_s=5, started_at=asyncio.get_running_loop().time(), close_time=None, close_limited=True
+        )
+
+        async def predict(_question, _research, llm, _chart):
+            if isinstance(llm, ContinuationForecaster):
+                return await llm.invoke("question")
+            return "fallback"
+
+        try:
+            with (
+                patch.object(bot, "_make_prediction", side_effect=predict),
+                patch.object(python_tool, "run_python", new=AsyncMock(wraps=python_tool.run_python)) as run_python,
+            ):
+                result = await bot._continuation_with_fallback(
+                    make_real_binary_question(),
+                    "research",
+                    OPUS_FORECASTER,
+                    context=context,
+                    time_budget=budget,
+                    chart_b64=None,
+                )
+            assert result == "fallback"
+            if failure == "python_cap":
+                assert run_python.await_count == CONTINUATION_MAX_PYTHON_CALLS
+        finally:
+            context.cleanup()
+        assert not directory.exists()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("with_file", [True, False])
+    async def test_python_turn_replays_thinking_and_accumulates_usage(self, tmp_path, with_file):
+        (tmp_path / "data.csv").write_text("2\n3\n")
+        calls = []
+        tool_schema = [{"name": "run_python"}]
+        arguments: dict[str, Any] = {"code": "print(sum(map(int, open('data.csv'))))" if with_file else "print(2 + 3)"}
+        if with_file:
+            arguments["input_files"] = ["data.csv"]
+        thinking = [{"type": "thinking", "thinking": "reason", "signature": "signed"}]
+
+        async def llm_call(messages, tools_json):
+            calls.append((list(messages), tools_json))
+            if len(calls) == 1:
+                message = {
+                    "content": None,
+                    "thinking_blocks": thinking,
+                    "tool_calls": [
+                        {
+                            "id": "c1",
+                            "type": "function",
+                            "function": {"name": "run_python", "arguments": json.dumps(arguments)},
+                        }
+                    ],
+                }
+            else:
+                message = {"content": "forecast"}
+            return {"choices": [{"message": message}], "usage": {"cache_read_input_tokens": 3}}
+
+        context = ContinuationContext(
+            [],
+            tool_schema,
+            llm_call,
+            "driver",
+            workspace=PythonWorkspace(tmp_path, {"data.csv": "https://example.com/data"}),
+        )
+        usage = {"cache_read_tokens": 0, "cache_write_tokens": 0}
+        token = continuation_cache_usage.set(usage)
+        try:
+            assert await ContinuationForecaster("driver", context).invoke("question") == "forecast"
+        finally:
+            continuation_cache_usage.reset(token)
+        assert all(tools is tool_schema for _, tools in calls)
+        assert calls[1][0][-2]["thinking_blocks"] == thinking
+        assert calls[1][0][-1]["tool_call_id"] == "c1"
+        assert calls[1][0][-1]["content"].splitlines()[-1] == "5"
+        assert usage["cache_read_tokens"] == 6
+
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
         ("usage", "expected"),

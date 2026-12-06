@@ -235,7 +235,12 @@ async def run_question(bot: TemplateForecaster, question: MetaculusQuestion) -> 
         patch.object(ft_general_llm, "acompletion", capture.capture_member_completion),
         patch.object(bot, "run_research_with_loop", capture.capture_research),
     ):
-        reports = await _forecast_with_callback_drain(lambda: bot.forecast_questions([question]))
+        try:
+            reports = await _forecast_with_callback_drain(lambda: bot.forecast_questions([question]))
+        finally:
+            for captured_result in capture.loop_results:
+                if captured_result.continuation_context is not None:
+                    captured_result.continuation_context.cleanup()
     elapsed = time.monotonic() - started
     log_role_spend()
 

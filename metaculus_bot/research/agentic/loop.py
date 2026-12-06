@@ -670,6 +670,18 @@ def _finalize_loop_exit(
     return result
 
 
+def _finish_workspace(
+    result: LoopResult | None,
+    workspace: python_tool.PythonWorkspace,
+    temporary_directory: tempfile.TemporaryDirectory[str],
+) -> None:
+    if result is not None and result.continuation_context is not None:
+        result.continuation_context.workspace = workspace
+        result.continuation_context._temp_dir = temporary_directory
+    else:
+        temporary_directory.cleanup()
+
+
 async def run_agentic_loop(
     system_prompt: str,
     user_brief: str,
@@ -715,11 +727,11 @@ async def run_agentic_loop(
 
     temporary_directory = tempfile.TemporaryDirectory(prefix="agentic-python-")
 
-    workspace_token = python_tool.workspace.set(
-        python_tool.PythonWorkspace(Path(temporary_directory.name), max_result_chars=config.max_result_chars)
-    )
+    workspace = python_tool.PythonWorkspace(Path(temporary_directory.name), max_result_chars=config.max_result_chars)
+    workspace_token = python_tool.workspace.set(workspace)
+    result: LoopResult | None = None
     try:
-        return await asyncio.wait_for(
+        result = await asyncio.wait_for(
             _run_loop_body(
                 state=state,
                 tools=tools,
@@ -742,7 +754,7 @@ async def run_agentic_loop(
             logger.exception("%sAgentic loop hit a non-deadline TimeoutError; soft-failing", log_prefix)
             # Newline-sanitize: the marker regex captures error= to end-of-line.
             state.telemetry.error = repr(exc).replace("\n", " ")
-        return _finalize_loop_exit(
+        result = _finalize_loop_exit(
             state,
             now_fn,
             log_prefix,
@@ -754,7 +766,7 @@ async def run_agentic_loop(
         logger.exception("%sAgentic loop failed; soft-failing to banked findings if any", log_prefix)
         # error= is the only field separating a crash from an idle run; sanitize for the marker regex.
         state.telemetry.error = repr(exc).replace("\n", " ")
-        return _finalize_loop_exit(
+        result = _finalize_loop_exit(
             state,
             now_fn,
             log_prefix,
@@ -764,7 +776,9 @@ async def run_agentic_loop(
         )
     finally:
         python_tool.workspace.reset(workspace_token)
-        temporary_directory.cleanup()
+        _finish_workspace(result, workspace, temporary_directory)
+    assert result is not None
+    return result
 
 
 __all__ = ["LlmCall", "run_agentic_loop"]

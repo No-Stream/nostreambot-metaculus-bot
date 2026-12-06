@@ -1327,7 +1327,7 @@ def build_gap_fill_tools(question_topic: str, *, ctx: LadderContext | None = Non
         )
         return _attach_local_file(url, outcome)
 
-    async def _run_python(code: str, input_files: list[str]) -> ToolOutcome:
+    async def _run_python(code: str, input_files: list[str] | None = None) -> ToolOutcome:
         current_workspace = python_tool.workspace.get()
         return await python_tool.run_python(
             code,
