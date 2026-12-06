@@ -300,6 +300,8 @@ async def _set_research_plan_tool(state: _LoopState, arguments: dict[str, Any], 
         len(sensitive_assumptions),
     )
     if forecast is not None:
+        if forecast.get("qtype") == "pmf" and config.bin_labels is not None:
+            forecast["bin_labels"] = config.bin_labels
         logger.info("%sGHOST_PRE_JSON: %s", state.log_prefix, json.dumps(forecast, separators=(",", ":")))
     elif raw_dry_run_forecast is not None:
         # Non-random loss, not just a suppressed line: see docs/agentic_gap_fill.md on pre-research forecasts.

@@ -250,6 +250,10 @@ research moved its own view. `qid_kind` is `post_id` (`agentic_gap_fill.py`'s `l
 `metaculus_bot/research/agentic/loop.py:_set_research_plan_tool`. `qid_kind` is `post_id`
 (`agentic_gap_fill.py`'s `log_prefix` is `question.page_url`).
 
+For per-bin dry runs, `forecast_json` carries `bin_labels`, the ordered interior grid labels.
+The `bin_probs` object uses those labels and, for open bounds, `below_range` and `above_range`.
+Earlier per-bin records lack the ordering and cannot be paired reliably with a member's raw vector.
+
 ### GHOST_FORECAST
 
 `metaculus_bot/research/agentic/loop.py:_run_ghost_phase`. `qid_kind` is `post_id`

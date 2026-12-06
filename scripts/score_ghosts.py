@@ -2,7 +2,8 @@
 
 The continuation comparison pairs ``GHOST_PRE_JSON`` with the raw Opus member forecast
 from the same question and run, then scores both against the resolution. Fallback and
-single-call forecasts are counted separately. Date forecasts are not scored.
+single-call forecasts are counted separately. Per-bin date pairs can be scored when
+resolved date records are supplied; the residual collector excludes them.
 
 Historical reads compare concluding ghosts with published forecasts and with pre-research
 and v1 variants. The concluding ``GHOST_FORECAST_JSON`` and legacy ``GHOST_FORECAST``
@@ -28,7 +29,9 @@ from pathlib import Path
 from statistics import mean, median
 
 from metaculus_bot.api_preflight import verify_metaculus_api_identity
+from metaculus_bot.constants import PMF_ABOVE_RANGE_KEY, PMF_BELOW_RANGE_KEY
 from metaculus_bot.llm_configs import OPUS_FORECASTER
+from metaculus_bot.numeric.pmf_grid import fold_bin_label
 from metaculus_bot.performance_analysis.collector import (
     build_performance_dataset,
     load_dataset,
@@ -259,7 +262,7 @@ def _raw_forecast_log_score(qtype: str, raw: object, record: dict, *, elicitatio
         if resolution not in options or not isinstance(raw, list) or len(raw) != len(options):
             return None
         return mc_log_score(raw, options.index(resolution))
-    if qtype == "numeric" and isinstance(raw, list):
+    if qtype in ("numeric", "date") and isinstance(raw, list):
         if elicitation == "pmf":
             if len(raw) < 3:
                 return None
@@ -296,6 +299,23 @@ def _raw_forecast_log_score(qtype: str, raw: object, record: dict, *, elicitatio
 
 
 def _pre_raw_value(qtype: str, payload: dict, record: dict) -> object:
+    if qtype == "pmf":
+        labels = payload["bin_labels"]
+        probabilities = payload["bin_probs"]
+        expected = (
+            ([PMF_BELOW_RANGE_KEY] if record.get("open_lower_bound") else [])
+            + labels
+            + ([PMF_ABOVE_RANGE_KEY] if record.get("open_upper_bound") else [])
+        )
+        folded = {fold_bin_label(label): value for label, value in probabilities.items()}
+        keys = [fold_bin_label(label) for label in expected]
+        if len(folded) != len(probabilities) or len(set(keys)) != len(keys) or set(folded) != set(keys):
+            return None
+        return (
+            ([folded[fold_bin_label(PMF_BELOW_RANGE_KEY)]] if record.get("open_lower_bound") else [0.0])
+            + [folded[fold_bin_label(label)] for label in labels]
+            + ([folded[fold_bin_label(PMF_ABOVE_RANGE_KEY)]] if record.get("open_upper_bound") else [0.0])
+        )
     if qtype == "binary":
         return payload.get("prob")
     if qtype == "multiple_choice":
@@ -328,14 +348,19 @@ def _select_opus_member(candidates: list[dict]) -> tuple[dict | None, str | None
 
 def _score_opus_pair(pre: dict, member: dict, record: dict) -> tuple[str, float] | None:
     qtype = pre["qtype"]
-    if qtype != member.get("qtype"):
+    pmf = qtype == "pmf" and member.get("elicitation") == "pmf" and member.get("qtype") in ("numeric", "date")
+    if not pmf and qtype != member.get("qtype"):
         return None
     try:
         pre_value = _pre_raw_value(qtype, pre["payload"], record)
         opus_value = json.loads(member["raw"])
     except (KeyError, TypeError, ValueError, json.JSONDecodeError):
         return None
-    pre_score = _raw_forecast_log_score(qtype, pre_value, record)
+    if pmf:
+        qtype = member["qtype"]
+        if not isinstance(pre_value, list) or not isinstance(opus_value, list) or len(pre_value) != len(opus_value):
+            return None
+    pre_score = _raw_forecast_log_score(qtype, pre_value, record, elicitation="pmf" if pmf else None)
     opus_score = _raw_forecast_log_score(qtype, opus_value, record, elicitation=member.get("elicitation"))
     if pre_score is None or opus_score is None:
         return None
