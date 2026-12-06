@@ -37,18 +37,18 @@ class TestContinuationCacheTelemetry:
         assert "status: error" in transport.calls[1]["messages"][-1]["content"]
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("failure", ["python_cap", "step_cap", "timeout"])
+    @pytest.mark.parametrize("failure", ["python_cap", "step_cap", "wall"])
     async def test_limits_and_timeout_trigger_fallback(self, failure, monkeypatch):
         temp_dir = tempfile.TemporaryDirectory()
         directory = Path(temp_dir.name)
         workspace = PythonWorkspace(directory)
         name = "fetch" if failure == "step_cap" else "run_python"
-        code = "import time; time.sleep(1)" if failure == "timeout" else "print(1)"
+        code = "import time; time.sleep(5)" if failure == "wall" else "print(1)"
         transport = FakeLlm(
             [response(tool_calls=[tool_call(str(i), name, {"code": code})]) for i in range(CONTINUATION_MAX_STEPS)]
         )
         context = ContinuationContext([], [], transport, OPUS_FORECASTER.model, workspace, temp_dir)
-        monkeypatch.setattr("metaculus_bot.forecaster.PYTHON_TIMEOUT_S", 0.05 if failure == "timeout" else 10)
+        monkeypatch.setattr("metaculus_bot.forecaster.FORECASTER_SOFT_DEADLINE", 1.0 if failure == "wall" else 600)
         bot = make_e2e_bot(AggregationStrategy.MEAN, min_forecasters_to_publish=1)
         budget = QuestionTimeBudget(
             total_s=5, started_at=asyncio.get_running_loop().time(), close_time=None, close_limited=True
@@ -78,6 +78,21 @@ class TestContinuationCacheTelemetry:
         finally:
             context.cleanup()
         assert not directory.exists()
+
+    @pytest.mark.asyncio
+    async def test_python_timeout_goes_back_to_the_model_which_recovers(self, tmp_path, monkeypatch):
+        transport = FakeLlm(
+            [
+                response(tool_calls=[tool_call("slow", "run_python", {"code": "import time; time.sleep(5)"})]),
+                response(content="forecast"),
+            ]
+        )
+        context = ContinuationContext([], [], transport, "driver", workspace=PythonWorkspace(tmp_path))
+        monkeypatch.setattr("metaculus_bot.forecaster.PYTHON_TIMEOUT_S", 0.2)
+        assert await ContinuationForecaster("driver", context).invoke("question") == "forecast"
+        reply = transport.calls[1]["messages"][-1]
+        assert reply["tool_call_id"] == "slow"
+        assert "status: error" in reply["content"]
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("with_file", [True, False])
