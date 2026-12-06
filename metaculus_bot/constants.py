@@ -620,10 +620,10 @@ FINANCIAL_FRED_VINTAGE_PRINTS: int = 4
 # Unbounded before, and the executor is shared. Receipt: docs/constants.md "MAX_FINANCIAL_IDENTIFIERS".
 MAX_FINANCIAL_IDENTIFIERS: int = 12
 
+# FRED and ALFRED stall requests that carry a spoofed browser identity. Receipt: docs/constants.md "PROJECT_USER_AGENT".
+PROJECT_USER_AGENT: str = "nostreambot-metaculus-bot/1.0 (https://github.com/No-Stream/nostreambot-metaculus-bot)"
 # Wikimedia asks automated clients to identify themselves and their HTTP library. Receipt: docs/constants.md "WIKIMEDIA_USER_AGENT".
-WIKIMEDIA_USER_AGENT: str = (
-    "nostreambot-metaculus-bot/1.0 (https://github.com/No-Stream/nostreambot-metaculus-bot) aiohttp"
-)
+WIKIMEDIA_USER_AGENT: str = f"{PROJECT_USER_AGENT} aiohttp"
 
 # --- SEC EDGAR client (research/sec_edgar.py; known-API ladder rung) ---
 

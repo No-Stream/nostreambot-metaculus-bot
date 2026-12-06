@@ -1352,6 +1352,14 @@ saturated pool burn their `wait_for` budget without executing, so an over-eager 
 degrades unrelated providers on others. Twelve is well above any plausible real question, since the classifier
 prompt asks for the resolving series rather than a sector sweep, while bounding the worst case.
 
+### PROJECT_USER_AGENT
+
+The project identity, with the repository URL as contact. The FRED and ALFRED fetch seam in `research/ts_fetch.py` sends
+it, followed by `requests`, in place of the measured Safari header set. Measured 2026-12-06: `fredgraph.csv` and
+`alfredgraph.csv` held a request carrying the Safari headers past the 20-second read timeout every time, and answered
+the same request in 0.3 to 0.6 seconds with the default `requests` identity or this one. Every FRED read (the time-series
+anchor, the financial-data provider and the known-API ladder) goes through that seam.
+
 ### WIKIMEDIA_USER_AGENT
 
 The project identity Wikimedia requires for automated fetching, followed by the installed `aiohttp` version. The shared
