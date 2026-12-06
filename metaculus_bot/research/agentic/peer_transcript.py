@@ -12,7 +12,7 @@ _FORECAST_BLOCK = re.compile(
     re.DOTALL,
 )
 _FORECAST_FENCE = re.compile(r"(?im)^```[^\n]*STRUCTURED FORECAST[^\n]*\n.*?^```[^\n]*", re.DOTALL)
-_JSON_FENCE = re.compile(r"(?im)^```json\s*\n(?P<body>.*?)^```[^\n]*", re.DOTALL)
+_JSON_FENCE = re.compile(r"(?im)^```(?:json)?[ \t]*\n(?P<body>.*?)^```[^\n]*", re.DOTALL)
 _FORECAST_FIELDS = frozenset({"posterior_prob", "option_probs", "declared_percentiles", "bin_probs"})
 
 
@@ -53,15 +53,19 @@ def _tool_call_ids_to_omit(messages: list[dict[str, Any]]) -> set[str]:
         for call in message.get("tool_calls") or []
         if call["function"]["name"] in _OMITTED_PEER_TOOLS
     }
+    kept_contents: set[str] = set()
     for message in messages:
         if message.get("role") != "tool" or not message.get("tool_call_id"):
             continue
         content = message["content"]
         metadata = dict(line.split(": ", maxsplit=1) for line in content.splitlines()[:3] if ": " in line)
-        if DUPLICATE_CALL_WARNING in content or (
+        clean_content = content.replace(DUPLICATE_CALL_WARNING, "")
+        if (DUPLICATE_CALL_WARNING in content and clean_content in kept_contents) or (
             metadata.get("status") == "error" and metadata.get("method") == "internal"
         ):
             omitted_ids.add(message["tool_call_id"])
+        elif message["tool_call_id"] not in omitted_ids:
+            kept_contents.add(clean_content)
     return omitted_ids
 
 
@@ -69,7 +73,8 @@ def _message_parts(message: dict[str, Any], omitted_tool_call_ids: set[str]) -> 
     if message.get("role") == "tool":
         if message.get("tool_call_id") in omitted_tool_call_ids:
             return []
-        return [f"### Tool result: {message.get('name', '')}\n{message['content']}"]
+        content = message["content"].replace(DUPLICATE_CALL_WARNING, "")
+        return [f"### Tool result: {message.get('name', '')}\n{content}"]
     if message.get("role") != "assistant":
         return []
     parts: list[str] = []

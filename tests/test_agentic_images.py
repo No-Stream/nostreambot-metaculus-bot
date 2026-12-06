@@ -104,7 +104,9 @@ class TestPeerImageSelection:
         assert result.peer_images == [image]
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("selection", [None, [], ["uncited", "i3", "missing", "i3", "i2", "i1", "i0"]])
+    @pytest.mark.parametrize(
+        "selection", [None, [], [{"image_id": "x"}, "i1"], ["uncited", "i3", "missing", "i3", "i2", "i1", "i0"]]
+    )
     async def test_selected_images_are_delivered_unique_and_capped(self, selection):
         images = [_image(f"https://charts.example/{i}.png", image_id=f"i{i}") for i in range(4)]
         images.append(_image("https://charts.example/uncited.png", image_id="uncited"))
@@ -138,7 +140,15 @@ class TestPeerImageSelection:
             _config(max_conclude_gate_rejections=0),
             llm_call=fake,
         )
-        expected = ["i0", "i1", "i2"] if selection is None else (["uncited", "i3", "i2"] if selection else [])
+        expected = (
+            ["i0", "i1", "i2"]
+            if selection is None
+            else (
+                ["i1"]
+                if selection and isinstance(selection[0], dict)
+                else (["uncited", "i3", "i2"] if selection else [])
+            )
+        )
         assert [image.image_id for image in result.peer_images] == expected
 
 

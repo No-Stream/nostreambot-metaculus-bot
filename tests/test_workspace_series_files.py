@@ -51,6 +51,41 @@ class TestWorkspaceSeriesFiles:
             python_tool.workspace.reset(token)
 
     @pytest.mark.asyncio
+    async def test_yahoo_columns_keep_distinct_workspace_files(self, tmp_path, monkeypatch):
+        def fetch(spec, *args, **kwargs):
+            value = 3 if spec.column == "Close" else 7
+            return pd.Series([value], index=pd.to_datetime(["2020-01-01"]))
+
+        monkeypatch.setattr(ts_fetch, "fetch_series", fetch)
+        token = python_tool.workspace.set(python_tool.PythonWorkspace(tmp_path))
+        try:
+            tool = next(tool for tool in build_known_api_tools(session=None) if tool.name == "yahoo_history")
+            close = await tool.handler(ticker="TEST", column="Close")
+            high = await tool.handler(ticker="TEST", column="High")
+            assert close.local_file != high.local_file
+            assert pd.read_csv(tmp_path / close.local_file).iloc[0, 1] == 3
+            assert pd.read_csv(tmp_path / high.local_file).iloc[0, 1] == 7
+        finally:
+            python_tool.workspace.reset(token)
+
+    @pytest.mark.asyncio
+    async def test_long_history_and_fred_requests_preserve_files(self, tmp_path, monkeypatch):
+        data = pd.Series(range(20000), index=pd.date_range("1950-01-01", periods=20000))
+        monkeypatch.delenv("FRED_API_KEY", raising=False)
+        monkeypatch.setattr(ts_fetch, "fetch_series", lambda *args, **kwargs: data)
+        token = python_tool.workspace.set(python_tool.PythonWorkspace(tmp_path))
+        try:
+            tool = next(tool for tool in build_known_api_tools(session=None) if tool.name == "fred_series")
+            full = await tool.handler(series_id="TEST", start="1950-01-01")
+            window = await tool.handler(series_id="TEST", start="1960-01-01")
+            release = await tool.handler(series_id="TEST", start="1950-01-01", first_release=True)
+            assert len({full.local_file, window.local_file, release.local_file}) == 3
+            assert len(pd.read_csv(tmp_path / full.local_file)) == len(data)
+            assert len(pd.read_csv(tmp_path / window.local_file)) < len(data)
+        finally:
+            python_tool.workspace.reset(token)
+
+    @pytest.mark.asyncio
     async def test_cached_resolution_file_is_mounted_before_first_call(self, monkeypatch):
         url = "https://example.com/data.csv"
         image_url = "https://example.com/chart.png"

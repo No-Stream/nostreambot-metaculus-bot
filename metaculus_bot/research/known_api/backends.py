@@ -258,12 +258,14 @@ def _fred_series_keyed_sync(
     return _render_fred(series_id, data, source_url, fred=fred, start=start, end=end, first_release=first_release)
 
 
-def _fred_series_keyless_sync(series_id: str, *, start: date | None, end: date | None) -> KnownApiResult:
+def _fred_series_keyless_sync(
+    series_id: str, *, start: date | None, end: date | None, first_release: bool
+) -> KnownApiResult:
     source_url = f"https://fred.stlouisfed.org/series/{series_id}"
     # revises=False: a live read wants current values, matching the keyed path (this is not a backtest).
     spec = ts_fetch.SeriesSpec(source="fred", series_id=series_id)
     data = ts_fetch.fetch_series(spec, end or _today(), lookback_years=_lookback_years(start, end))
-    return _render_fred(series_id, data, source_url, fred=None, start=start, end=end, first_release=False)
+    return _render_fred(series_id, data, source_url, fred=None, start=start, end=end, first_release=first_release)
 
 
 def _render_fred(
@@ -315,7 +317,9 @@ def _render_fred(
         source_url=source_url,
         links=[source_url],
         evidence_passages=_series_evidence_passages(windowed, source_url, series_label=series_label, units=units),
-        local_payload=_csv_payload(full_window, f"fred_{series_id}.csv", releases),
+        local_payload=_csv_payload(
+            full_window, f"fred_{series_id}_{start}_{end}_first-release-{first_release}.csv", releases
+        ),
     )
 
 
@@ -371,7 +375,7 @@ async def fred_series(
                 )
             if api_key:
                 return _fred_series_keyed_sync(series_id, api_key, start=start, end=end, first_release=first_release)
-            return _fred_series_keyless_sync(series_id, start=start, end=end)
+            return _fred_series_keyless_sync(series_id, start=start, end=end, first_release=first_release)
         except ts_fetch.FetchError as exc:
             return KnownApiResult(
                 status="not_found", content_markdown=f"FRED {series_id!r}: {exc}", source_url=source_url
@@ -433,7 +437,7 @@ def _yahoo_history_sync(ticker: str, *, start: date | None, end: date | None, co
         source_url=source_url,
         links=[source_url],
         evidence_passages=_series_evidence_passages(windowed, source_url, series_label=series_label, units=units),
-        local_payload=_csv_payload(full_window, f"yahoo_{ticker}.csv"),
+        local_payload=_csv_payload(full_window, f"yahoo_{ticker}_{column}_{start}_{end}.csv"),
     )
 
 

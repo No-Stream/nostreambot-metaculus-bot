@@ -119,6 +119,16 @@ _forecaster_task_models: ContextVar[dict[asyncio.Task[Any], str] | None] = Conte
 )
 
 
+_CONTINUATION_INSTRUCTION = (
+    "Research and web tools are closed. Use run_python up to {max_calls} times for quantitative modeling, "
+    "simulation or distribution checks if useful, then end with the STRUCTURED FORECAST block.\n\n"
+)
+_CONTINUATION_RESEARCH_REFUSAL = (
+    "Research is over; only run_python is available for modeling and calculations. Emit your STRUCTURED FORECAST now."
+)
+_CONTINUATION_PYTHON_CAP_REFUSAL = "The run_python limit is used up; emit your STRUCTURED FORECAST now."
+
+
 class ContinuationForecaster:
     """Run a forecast on the research driver's conversation and transport."""
 
@@ -129,11 +139,7 @@ class ContinuationForecaster:
         self.python_calls = 0
 
     async def invoke(self, prompt: str | VisionMessageData) -> str:
-        instruction = (
-            f"Research and web tools are closed. Use run_python up to {CONTINUATION_MAX_PYTHON_CALLS} times "
-            "for quantitative modeling, "
-            "simulation or distribution checks if useful, then end with the STRUCTURED FORECAST block.\n\n"
-        )
+        instruction = _CONTINUATION_INSTRUCTION.format(max_calls=CONTINUATION_MAX_PYTHON_CALLS)
         if isinstance(prompt, VisionMessageData):
             content: str | list[dict[str, Any]] = [
                 {"type": "text", "text": instruction + prompt.prompt},
@@ -182,24 +188,32 @@ class ContinuationForecaster:
         workspace = self.context.workspace
         max_chars = workspace.max_result_chars if workspace is not None else PYTHON_OUTPUT_LIMIT
         if name == "run_python" and workspace is not None and self.python_calls < CONTINUATION_MAX_PYTHON_CALLS:
-            arguments = parse_arguments(call["function"]["arguments"])
             self.python_calls += 1
             timeout = min(PYTHON_TIMEOUT_S, self.deadline - time.monotonic())
             if timeout <= 0:
                 raise TimeoutError("Forecast continuation timed out")
-            outcome = await python_tool.run_python(
-                **arguments,
-                directory=workspace.path,
-                sources=workspace.sources,
-                max_output_chars=max_chars,
-                timeout_s=timeout,
-            )
+            try:
+                arguments = parse_arguments(call["function"]["arguments"])
+            except ValueError as exc:
+                outcome = ToolOutcome(content_markdown=str(exc), status="error", method="internal")
+            else:
+                try:
+                    outcome = await python_tool.run_python(
+                        **arguments,
+                        directory=workspace.path,
+                        sources=workspace.sources,
+                        max_output_chars=max_chars,
+                        timeout_s=timeout,
+                    )
+                except TypeError as exc:
+                    outcome = ToolOutcome(content_markdown=str(exc), status="error", method="internal")
         else:
-            outcome = ToolOutcome(
-                content_markdown="Research is over; only run_python is available for modeling and calculations. Emit your STRUCTURED FORECAST now.",
-                status="error",
-                method="internal",
+            refusal = (
+                _CONTINUATION_PYTHON_CAP_REFUSAL
+                if name == "run_python" and self.python_calls >= CONTINUATION_MAX_PYTHON_CALLS
+                else _CONTINUATION_RESEARCH_REFUSAL
             )
+            outcome = ToolOutcome(content_markdown=refusal, status="error", method="internal")
         return {"role": "tool", "tool_call_id": call["id"], "content": format_tool_content(name, outcome, max_chars)}
 
 

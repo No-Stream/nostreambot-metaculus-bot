@@ -1750,7 +1750,7 @@ The small or fast tier is Sonnet, Flash and the fast Grok variants; every other 
 a flagship. Gemini 4 Argon and the Sol models are their vendors' frontier tier at the time (Argon is priced as Carbon,
 Sol at twice Terra; `docs/roster_history.md`).
 
-`KNOWN_API_CSV_MAX_ROWS` bounds the number of observations in a known-API workspace CSV.
+`KNOWN_API_CSV_MAX_ROWS` bounds a known-API workspace CSV at 100,000 observations.
 
 `CONTINUATION_MAX_PYTHON_CALLS` (5) caps the `run_python` calls Opus may make during its forecast continuation, and
 `CONTINUATION_MAX_STEPS` (6) caps the continuation's model turns: five Python turns plus the answer. Exhausting the

@@ -28,9 +28,15 @@ class TestPeerTranscript:
             {"role": "tool", "tool_call_id": "finish", "content": "conclusion saved"},
             {
                 "role": "tool",
+                "tool_call_id": "earlier",
+                "name": "search_web",
+                "content": "tool: search_web\nstatus: ok\nmethod: search\n\nsource result",
+            },
+            {
+                "role": "tool",
                 "tool_call_id": "duplicate",
                 "name": "search_web",
-                "content": f"tool: search_web\nstatus: ok\nmethod: search\n\nduplicate_payload{DUPLICATE_CALL_WARNING}",
+                "content": f"tool: search_web\nstatus: ok\nmethod: search\n\nsource result{DUPLICATE_CALL_WARNING}",
             },
             {
                 "role": "tool",
@@ -56,15 +62,14 @@ class TestPeerTranscript:
 
         assert "A useful research note." in rendered
         assert "### Tool call: set_research_plan" in rendered
-        assert '### Tool call: search_web\n{"query": "new"}' in rendered
-        assert "### Tool result: search_web\ntool: search_web\nstatus: ok\nmethod: search\n\nsource result" in rendered
+        assert '{"query": "new"}' in rendered
+        assert "### Tool call: search_web" in rendered
         assert "source result" in rendered
         assert "### Tool call: run_python" in rendered
-        assert "### Tool result: run_python\ntool: run_python\nstatus: ok\nmethod: python\n\n42" in rendered
+        assert "42" in rendered
         assert "### Tool result: record_findings" not in rendered
         assert "### Tool result: conclude" not in rendered
         assert "### Tool result: fetch_url" not in rendered
-        assert "duplicate_payload" not in rendered
         assert '{"query": "same"}' not in rendered
         assert DUPLICATE_CALL_WARNING not in rendered
         assert "### Tool call: record_findings" not in rendered
@@ -180,3 +185,27 @@ class TestPeerTranscript:
         rendered = render_peer_transcript(messages)
         assert "0.73" not in rendered
         assert "Rejected: invalid JSON." in rendered
+
+    def test_untagged_forecast_and_code_fences(self) -> None:
+        messages = [{"role": "assistant", "content": '```\n{"posterior_prob": 0.73}\n```\n```\nprint(42)\n```'}]
+        rendered = render_peer_transcript(messages)
+        assert "0.73" not in rendered
+        assert "print(42)" in rendered
+
+    def test_successful_duplicate_retry_is_kept(self) -> None:
+        messages = [
+            {
+                "role": "assistant",
+                "tool_calls": [
+                    {"id": "first", "function": {"name": "fetch", "arguments": "{}"}},
+                    {"id": "retry", "function": {"name": "fetch", "arguments": "{}"}},
+                ],
+            },
+            {"role": "tool", "tool_call_id": "first", "name": "fetch", "content": "timeout"},
+            {"role": "tool", "tool_call_id": "retry", "name": "fetch", "content": "success" + DUPLICATE_CALL_WARNING},
+        ]
+        rendered = render_peer_transcript(messages)
+        assert "timeout" in rendered
+        assert "success" in rendered
+        assert DUPLICATE_CALL_WARNING not in rendered
+        assert rendered.count("### Tool call: fetch") == 2

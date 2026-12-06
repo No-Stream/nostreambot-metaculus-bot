@@ -330,7 +330,7 @@ async def _conclude_tool(
     _apply_findings_telemetry(state, validation)
     state.explicit_conclude = True
     if "forward_image_ids" in arguments:
-        state.forward_image_ids = arguments["forward_image_ids"]
+        state.forward_image_ids = [item for item in arguments["forward_image_ids"] if isinstance(item, str)]
     state.stop_loop = True
 
     lines = [f"Concluded with {banked} final finding(s) and {len(pending_leads)} pending lead(s)."]

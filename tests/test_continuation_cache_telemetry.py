@@ -39,6 +39,7 @@ class TestContinuationCacheTelemetry:
     @pytest.mark.asyncio
     @pytest.mark.parametrize("failure", ["python_cap", "step_cap", "wall"])
     async def test_limits_and_timeout_trigger_fallback(self, failure, monkeypatch):
+        monkeypatch.setattr(python_tool, "namespaces_available", lambda: False)
         temp_dir = tempfile.TemporaryDirectory()
         directory = Path(temp_dir.name)
         workspace = PythonWorkspace(directory)
@@ -51,7 +52,10 @@ class TestContinuationCacheTelemetry:
         monkeypatch.setattr("metaculus_bot.forecaster.FORECASTER_SOFT_DEADLINE", 4.0 if failure == "wall" else 600)
         bot = make_e2e_bot(AggregationStrategy.MEAN, min_forecasters_to_publish=1)
         budget = QuestionTimeBudget(
-            total_s=5, started_at=asyncio.get_running_loop().time(), close_time=None, close_limited=True
+            total_s=5 if failure == "wall" else 60,
+            started_at=asyncio.get_running_loop().time(),
+            close_time=None,
+            close_limited=True,
         )
 
         async def predict(_question, _research, llm, _chart, *, peer_images=()):
@@ -78,6 +82,16 @@ class TestContinuationCacheTelemetry:
         finally:
             context.cleanup()
         assert not directory.exists()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("arguments", ["{", "[]", "{}", '{"code":"print(1)","unknown":1}'])
+    async def test_invalid_python_arguments_allow_retry(self, tmp_path, arguments):
+        call = tool_call("bad", "run_python", {})
+        call.function.arguments = arguments
+        transport = FakeLlm([response(tool_calls=[call]), response(content="forecast")])
+        context = ContinuationContext([], [], transport, "driver", workspace=PythonWorkspace(tmp_path))
+        assert await ContinuationForecaster("driver", context).invoke("question") == "forecast"
+        assert "status: error" in transport.calls[1]["messages"][-1]["content"]
 
     @pytest.mark.asyncio
     async def test_python_timeout_goes_back_to_the_model_which_recovers(self, tmp_path, monkeypatch):
