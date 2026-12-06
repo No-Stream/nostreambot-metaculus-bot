@@ -5,6 +5,7 @@ on:
   schedule:
     - cron: '17 9 * * 0'
   push:
+    branches: [main]
     paths:
       - 'metaculus_bot/performance_analysis/model_ability.py'
       - 'metaculus_bot/performance_analysis/paired_comparison.py'
