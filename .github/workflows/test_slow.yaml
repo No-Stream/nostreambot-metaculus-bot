@@ -4,31 +4,13 @@ on:
   workflow_dispatch:
   schedule:
     - cron: '17 9 * * 0'
-  push:
-    branches: [main]
-    paths:
-      - 'metaculus_bot/performance_analysis/model_ability.py'
-      - 'metaculus_bot/performance_analysis/paired_comparison.py'
-      - 'metaculus_bot/performance_analysis/type_pooling.py'
-      - 'metaculus_bot/performance_analysis/aggregation_replay.py'
-      - 'metaculus_bot/backtest/experiments/cross_pollination_analysis.py'
-      - 'tests/test_model_ability.py'
-      - 'tests/test_paired_comparison.py'
-      - 'tests/test_performance_analysis_type_pooling.py'
-      - 'tests/test_aggregation_replay.py'
-      - 'tests/backtest/test_backtest_experiment_cross_pollination_analysis.py'
+  # The sampler tests import ~100 modules plus uv.lock's pymc, so only docs-only PRs skip them.
   pull_request:
-    paths:
-      - 'metaculus_bot/performance_analysis/model_ability.py'
-      - 'metaculus_bot/performance_analysis/paired_comparison.py'
-      - 'metaculus_bot/performance_analysis/type_pooling.py'
-      - 'metaculus_bot/performance_analysis/aggregation_replay.py'
-      - 'metaculus_bot/backtest/experiments/cross_pollination_analysis.py'
-      - 'tests/test_model_ability.py'
-      - 'tests/test_paired_comparison.py'
-      - 'tests/test_performance_analysis_type_pooling.py'
-      - 'tests/test_aggregation_replay.py'
-      - 'tests/backtest/test_backtest_experiment_cross_pollination_analysis.py'
+    paths-ignore:
+      - 'docs/**'
+      - '**/*.md'
+      - '.backlog/**'
+      - 'scratch_docs_and_planning/**'
 
 jobs:
   slow:
