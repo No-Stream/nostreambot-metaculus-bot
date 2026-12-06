@@ -4,6 +4,10 @@ from metaculus_bot.research.agentic.dispatch import DUPLICATE_CALL_WARNING
 from metaculus_bot.research.agentic.peer_transcript import render_peer_transcript
 
 
+def _call(call_id: str, name: str, arguments: dict) -> dict:
+    return {"id": call_id, "type": "function", "function": {"name": name, "arguments": json.dumps(arguments)}}
+
+
 class TestPeerTranscript:
     def test_deduplicates_internal_bookkeeping_and_rejected_calls(self) -> None:
         messages = [
@@ -209,3 +213,27 @@ class TestPeerTranscript:
         assert "success" in rendered
         assert DUPLICATE_CALL_WARNING not in rendered
         assert rendered.count("### Tool call: fetch") == 2
+
+    def test_repeated_identical_result_is_dropped_despite_different_budget_lines(self) -> None:
+        body = "tool: fetch\nstatus: ok\nmethod: direct\n\npage text"
+        messages = [
+            {"role": "assistant", "tool_calls": [_call("first", "fetch", {"url": "https://example.com"})]},
+            {
+                "role": "tool",
+                "tool_call_id": "first",
+                "name": "fetch",
+                "content": body + "\n[budget: 300s remaining, 1/14 tool calls used, 2/30 turns used]",
+            },
+            {"role": "assistant", "tool_calls": [_call("again", "fetch", {"url": "https://example.com"})]},
+            {
+                "role": "tool",
+                "tool_call_id": "again",
+                "name": "fetch",
+                "content": body
+                + DUPLICATE_CALL_WARNING
+                + "\n[budget: 250s remaining, 2/14 tool calls used, 3/30 turns used]",
+            },
+        ]
+        rendered = render_peer_transcript(messages)
+        assert rendered.count("page text") == 1
+        assert "[budget:" not in rendered

@@ -14,6 +14,12 @@ _FORECAST_BLOCK = re.compile(
 _FORECAST_FENCE = re.compile(r"(?im)^```[^\n]*STRUCTURED FORECAST[^\n]*\n.*?^```[^\n]*", re.DOTALL)
 _JSON_FENCE = re.compile(r"(?im)^```(?:json)?[ \t]*\n(?P<body>.*?)^```[^\n]*", re.DOTALL)
 _FORECAST_FIELDS = frozenset({"posterior_prob", "option_probs", "declared_percentiles", "bin_probs"})
+# The loop's per-turn budget envelope; it differs on every turn and means nothing to a peer.
+_BUDGET_LINE = re.compile(r"\n\[budget: [^\n]*\]\Z")
+
+
+def _result_body(content: str) -> str:
+    return _BUDGET_LINE.sub("", content).replace(DUPLICATE_CALL_WARNING, "")
 
 
 def _remove_forecast_json(match: re.Match[str]) -> str:
@@ -59,7 +65,7 @@ def _tool_call_ids_to_omit(messages: list[dict[str, Any]]) -> set[str]:
             continue
         content = message["content"]
         metadata = dict(line.split(": ", maxsplit=1) for line in content.splitlines()[:3] if ": " in line)
-        clean_content = content.replace(DUPLICATE_CALL_WARNING, "")
+        clean_content = _result_body(content)
         if (DUPLICATE_CALL_WARNING in content and clean_content in kept_contents) or (
             metadata.get("status") == "error" and metadata.get("method") == "internal"
         ):
@@ -73,8 +79,7 @@ def _message_parts(message: dict[str, Any], omitted_tool_call_ids: set[str]) -> 
     if message.get("role") == "tool":
         if message.get("tool_call_id") in omitted_tool_call_ids:
             return []
-        content = message["content"].replace(DUPLICATE_CALL_WARNING, "")
-        return [f"### Tool result: {message.get('name', '')}\n{content}"]
+        return [f"### Tool result: {message.get('name', '')}\n{_result_body(message['content'])}"]
     if message.get("role") != "assistant":
         return []
     parts: list[str] = []
