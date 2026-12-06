@@ -687,8 +687,9 @@ The existing completion line is unchanged by image support: `tool_calls` include
 
 The research archive retains the transcript and telemetry. The peer renderer constructs
 its view from the visible transcript and excludes the private dry-run forecast.
-The driver can select cited images in `conclude` for peer forecasts; omitted selections
-default to cited images, subject to the configured cap. The peers receive each selected
+The driver can select any delivered images in `conclude` (`forward_image_ids`) for peer
+forecasts; omitted, the selection defaults to the images cited in image findings. Both are
+capped at `PEER_FORWARD_IMAGE_MAX`. The peers receive each selected
 image with its image ID and source URL, while the continuing driver keeps its existing
 conversation images. Single-call fallbacks receive the peer images as well.
 

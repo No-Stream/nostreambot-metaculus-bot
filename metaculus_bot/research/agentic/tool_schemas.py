@@ -105,7 +105,7 @@ def _internal_tool_schemas() -> list[dict[str, Any]]:
                 "type": "array",
                 "items": {"type": "string"},
                 "maxItems": PEER_FORWARD_IMAGE_MAX,
-                "description": "Select cited image IDs to forward as pixels to the other forecasters.",
+                "description": "Delivered image IDs to forward as pixels to the other forecasters.",
             },
             "final_findings": {
                 "type": "array",
@@ -196,7 +196,8 @@ def _internal_tool_schemas() -> list[dict[str, Any]]:
         _tool_schema(
             "conclude",
             "Finish the loop, optionally banking final findings and leaving pending leads for follow-up telemetry. "
-            "Select cited images for the other forecasters with forward_image_ids, or omit it to forward cited images by default.",
+            "forward_image_ids picks up to three viewed images for the other forecasters; omitted, the images cited in "
+            "image findings are forwarded.",
             conclude_schema,
         ),
     ]

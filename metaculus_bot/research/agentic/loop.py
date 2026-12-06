@@ -467,9 +467,9 @@ def _freeze_result(
     state.telemetry.wall_s = max(0.0, state.telemetry.wall_s)
     cited = [finding.image_id for finding in state.findings if finding.evidence_kind == "image"]
     requested = state.forward_image_ids if state.forward_image_ids is not None else cited
-    selected = list(
-        dict.fromkeys(image_id for image_id in requested if image_id in state.delivered_image_ids and image_id in cited)
-    )[:PEER_FORWARD_IMAGE_MAX]
+    selected = list(dict.fromkeys(image_id for image_id in requested if image_id in state.delivered_image_ids))[
+        :PEER_FORWARD_IMAGE_MAX
+    ]
     return LoopResult(
         findings_markdown=findings_markdown,
         telemetry=state.telemetry,
