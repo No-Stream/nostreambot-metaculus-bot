@@ -121,8 +121,10 @@ def _window(series: pd.Series, *, start: date | None, end: date | None) -> pd.Se
     return clean
 
 
-def _csv_payload(series: pd.Series, filename: str, first_releases: pd.Series | None = None) -> tuple[str, bytes]:
+def _csv_payload(series: pd.Series, stem: str, first_releases: pd.Series | None = None) -> tuple[str, bytes]:
+    """The workspace CSV, named by the observation span it holds rather than the requested bounds."""
     frame = series.tail(KNOWN_API_CSV_MAX_ROWS).rename("value").to_frame()
+    filename = f"{stem}_{frame.index[0]:%Y-%m-%d}_{frame.index[-1]:%Y-%m-%d}.csv"
     frame.index.name = "date"
     if first_releases is not None:
         frame["first_release"] = first_releases
@@ -317,9 +319,7 @@ def _render_fred(
         source_url=source_url,
         links=[source_url],
         evidence_passages=_series_evidence_passages(windowed, source_url, series_label=series_label, units=units),
-        local_payload=_csv_payload(
-            full_window, f"fred_{series_id}_{start}_{end}_first-release-{first_release}.csv", releases
-        ),
+        local_payload=_csv_payload(full_window, f"fred_{series_id}_first-release-{first_release}", releases),
     )
 
 
@@ -437,7 +437,7 @@ def _yahoo_history_sync(ticker: str, *, start: date | None, end: date | None, co
         source_url=source_url,
         links=[source_url],
         evidence_passages=_series_evidence_passages(windowed, source_url, series_label=series_label, units=units),
-        local_payload=_csv_payload(full_window, f"yahoo_{ticker}_{column}_{start}_{end}.csv"),
+        local_payload=_csv_payload(full_window, f"yahoo_{ticker}_{column}"),
     )
 
 
