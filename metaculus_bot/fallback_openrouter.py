@@ -3,6 +3,7 @@ import logging
 import os
 import sys
 import time
+from dataclasses import dataclass
 from typing import Any
 
 import httpx
@@ -411,7 +412,38 @@ async def record_donated_key_fallback(model: str, exc: Exception) -> None:
         )
 
 
-class FallbackOpenRouterLlm(GeneralLlm):
+@dataclass(frozen=True, slots=True)
+class MultimodalPrompt:
+    prompt: str
+    images: tuple[tuple[str, str], ...]
+    system_prompt: str | None = None
+
+
+class MultimodalLlm(GeneralLlm):
+    async def invoke(self, prompt: Any, system_prompt: str | None = None) -> str:
+        if isinstance(prompt, MultimodalPrompt):
+            prompt = MultimodalPrompt(prompt.prompt, prompt.images, system_prompt)
+            response = await self._invoke_with_request_cost_time_and_token_limits_and_retry(prompt)
+            return response.data
+        return await super().invoke(prompt, system_prompt)
+
+    def model_input_to_message(self, user_input: Any, system_prompt: str | None = None) -> Any:
+        if not isinstance(user_input, MultimodalPrompt):
+            return super().model_input_to_message(user_input, system_prompt)
+        system_prompt = system_prompt if system_prompt is not None else user_input.system_prompt
+        messages: list[dict[str, Any]] = []
+        if system_prompt is not None:
+            messages.append({"role": "system", "content": system_prompt})
+        parts: list[dict[str, Any]] = [{"type": "text", "text": user_input.prompt}]
+        parts.extend(
+            {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{data}", "detail": detail}}
+            for data, detail in user_input.images
+        )
+        messages.append({"role": "user", "content": parts})
+        return messages
+
+
+class FallbackOpenRouterLlm(MultimodalLlm):
     """A GeneralLlm wrapper that prefers a Metaculus-donated OpenRouter key, falling back to the
     operator's general key on credential/credit/allowed-providers errors. Used for models routed
     through providers covered by the donated key (see ``DONATED_KEY_PROVIDERS``).
@@ -434,7 +466,7 @@ class FallbackOpenRouterLlm(GeneralLlm):
             model=model, api_key=primary_api_key, metadata=llm_call_metadata(role, DONATED_KEY_ALIAS), **kwargs
         )
         self._secondary_llm: GeneralLlm | None = (
-            GeneralLlm(
+            MultimodalLlm(
                 model=model, api_key=secondary_api_key, metadata=llm_call_metadata(role, PERSONAL_KEY_ALIAS), **kwargs
             )
             if secondary_api_key
@@ -488,13 +520,13 @@ def direct_anthropic_failure_reason(exc: Exception) -> str | None:
     return None
 
 
-class DirectAnthropicFallbackLlm(GeneralLlm):
+class DirectAnthropicFallbackLlm(MultimodalLlm):
     """Try Anthropic directly, falling back to the same OpenRouter member on fast failures."""
 
     def __init__(self, openrouter_llm: GeneralLlm, direct_model: str, api_key: str, role: str) -> None:
         super().__init__(model=openrouter_llm.model)
         self._openrouter_llm = openrouter_llm
-        self._direct_llm = GeneralLlm(
+        self._direct_llm = MultimodalLlm(
             model=direct_model,
             api_key=api_key,
             reasoning_effort=openrouter_llm.litellm_kwargs["reasoning"]["effort"],
@@ -547,7 +579,7 @@ def build_llm_with_openrouter_fallback(model: str, *, role: str | None = None, *
         # Else fall back to whichever key is available (no runtime fallback possible)
         api_key = special_key or general_key
         key_alias = DONATED_KEY_ALIAS if special_key else PERSONAL_KEY_ALIAS
-        return GeneralLlm(model=model, api_key=api_key, metadata=llm_call_metadata(role, key_alias), **kwargs)
+        return MultimodalLlm(model=model, api_key=api_key, metadata=llm_call_metadata(role, key_alias), **kwargs)
 
     # Every other slug: keyless, so litellm reads OPENROUTER_API_KEY from the environment.
-    return GeneralLlm(model=model, metadata=llm_call_metadata(role, plain_llm_key_alias(model)), **kwargs)
+    return MultimodalLlm(model=model, metadata=llm_call_metadata(role, plain_llm_key_alias(model)), **kwargs)

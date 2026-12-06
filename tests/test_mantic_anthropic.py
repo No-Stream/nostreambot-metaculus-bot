@@ -6,11 +6,37 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
+from litellm import ModelResponse
 from litellm.exceptions import APIError
 from litellm.llms.anthropic.chat.transformation import AnthropicConfig
 
-from metaculus_bot.fallback_openrouter import DirectAnthropicFallbackLlm
+from metaculus_bot.fallback_openrouter import DirectAnthropicFallbackLlm, MultimodalPrompt
 from metaculus_bot.llm_configs import FORECASTER_LLMS, mantic_forecasters
+
+
+class TestMultimodalDirectRouting:
+    @pytest.mark.parametrize("fail_direct", [False, True])
+    async def test_images_reach_direct_and_fallback_transport(self, monkeypatch, fail_direct):
+        monkeypatch.setenv("PERSONAL_ANT_KEY", "test-key")
+        llm = next(llm for llm in mantic_forecasters() if isinstance(llm, DirectAnthropicFallbackLlm))
+        calls = []
+
+        async def completion(*, messages, **kwargs):
+            calls.append((kwargs["model"], messages))
+            if fail_direct and len(calls) == 1:
+                raise APIError(status_code=401, message="unauthorized", llm_provider="anthropic", model="test")
+            return ModelResponse(
+                choices=[{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "ok"}}],
+                usage={"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+            )
+
+        monkeypatch.setattr("forecasting_tools.ai_models.general_llm.acompletion", completion)
+        prompt = MultimodalPrompt("prompt", (("YWJj", "auto"), ("ZGVm", "auto")))
+        assert await llm.invoke(prompt, "system") == "ok"
+        assert len(calls) == (2 if fail_direct else 1)
+        for _, messages in calls:
+            assert [message["role"] for message in messages] == ["system", "user"]
+            assert [part["type"] for part in messages[1]["content"]] == ["text", "image_url", "image_url"]
 
 
 def test_direct_request_carries_the_slot_effort(monkeypatch: pytest.MonkeyPatch) -> None:

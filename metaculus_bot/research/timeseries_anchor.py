@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from datetime import UTC, date, datetime
 
 import numpy as np
@@ -51,6 +52,7 @@ from metaculus_bot.constants import (
     TS_ANCHOR_OPEN_BOUND_SPAN_TOLERANCE,
     TS_ANCHOR_SPREAD_LOOKBACK_YEARS,
     TS_ANCHOR_TIMEOUT,
+    TS_ANCHOR_WINDOW_RESOLUTION_GRACE_DAYS,
     env_flag_enabled,
 )
 from metaculus_bot.research.providers import ResearchCallable
@@ -77,6 +79,15 @@ from metaculus_bot.research.ts_render import (
 from metaculus_bot.research.ts_routing import _Route, route_question
 
 logger = logging.getLogger(__name__)
+_DATED_OPTION = re.compile(
+    r"(?:\(|\bbetween\s+)([A-Za-z]+)\s+(\d{1,2})(?:,?\s+(\d{4}))?\s*(?:-|\band\b)\s*([A-Za-z]+)\s+(\d{1,2})(?:,?\s+(\d{4}))?",
+    re.IGNORECASE,
+)
+_SCOPE_PREFIX = r"\b(?:in|during|for|of|throughout)\s+(?:calendar\s+year\s+|the\s+year\s+)?"
+_MONTH_SCOPE = re.compile(_SCOPE_PREFIX + r"([A-Za-z]+)\s+(\d{4})\b", re.IGNORECASE)
+_QUARTER_SCOPE = re.compile(r"\bQ([1-4])\s+(\d{4})\b", re.IGNORECASE)
+_YEAR_SCOPE = re.compile(_SCOPE_PREFIX + r"(\d{4})\b", re.IGNORECASE)
+_THIS_YEAR = re.compile(r"\bthis\s+year\b", re.IGNORECASE)
 
 
 # ---------------------------------------------------------------------------
@@ -143,7 +154,7 @@ def _maybe_stash_single_chart(
     # series is the fetched one and its own clock — resolution AND observed density — is what
     # both the horizon and the ribbon's calendar end must be computed on.
     clock = series_clock(pd.DatetimeIndex(charted.index))
-    h = horizon_steps(clock, calendar_days)
+    h = horizon_steps(clock, calendar_days, start=as_of.date())
     y = charted.to_numpy(dtype="float64")
     if y.size <= h:
         return  # band withheld in the text too; nothing to chart
@@ -238,7 +249,18 @@ def _build_spread_anchor_section(question: NumericQuestion, route: _Route, ceili
     assert route.spec_b is not None  # kind=="spread" always sets spec_b
     series_a = fetch_series(route.spec, ceiling, lookback_years=TS_ANCHOR_SPREAD_LOOKBACK_YEARS)
     series_b = fetch_series(route.spec_b, ceiling, lookback_years=TS_ANCHOR_SPREAD_LOOKBACK_YEARS)
-    spread_text, spread_band = _render_spread(series_a, series_b, route=route, calendar_days=calendar_days)
+    window = _measurement_window(question)
+    if window is None:
+        return ""
+    spread_text, spread_band = _render_spread(
+        series_a,
+        series_b,
+        route=route,
+        calendar_days=calendar_days,
+        ceiling=ceiling,
+        window_start=window[0],
+        window_end=window[1],
+    )
     if _band_misses_bounds(question, spread_band):
         logger.warning(
             "ts_anchor: relative-return spread band P10/P90 %s/%s has zero overlap with question "
@@ -264,13 +286,26 @@ def _build_single_anchor_section(
 ) -> str:
     """Fetch one series, render it, and apply both no-payload-no-section guards."""
     series = fetch_series(route.spec, ceiling, lookback_years=TS_ANCHOR_LOOKBACK_YEARS)
-    # For a forward-max question whose window has already opened, the max over the
-    # elapsed portion is a hard lower bound. Approximate window_start by open_time; when
-    # ceiling == open_time (benchmark path) there's no elapsed portion and no floor.
-    open_time = getattr(question, "open_time", None)
-    window_start = open_time.date() if isinstance(open_time, datetime) else None
+    window = _measurement_window(question) if route.is_max or route.value_field == "High" else None
+    window_start, window_end = window if window else (None, None)
+    all_time = bool(route.is_max and re.search(r"\ball[- ]time\b", question.question_text, re.IGNORECASE))
+    if all_time:
+        window_start = pd.DatetimeIndex(series.index)[0].date()
+    elif route.is_max and window is None:
+        logger.info(
+            "ts_anchor: no measurement window for maximum question qid=%s; skipping section rather than "
+            "omitting a realized floor the window may already carry",
+            question.id_of_question,
+        )
+        return ""
     text, band = _render_single(
-        series, route=route, ceiling=ceiling, calendar_days=calendar_days, window_start=window_start
+        series,
+        route=route,
+        ceiling=ceiling,
+        calendar_days=calendar_days,
+        window_start=window_start,
+        window_end=window_end,
+        all_time=all_time,
     )
     if band is None and route.model_target:
         # No band, no section. The band IS the anchor's quantitative payload, and the numeric
@@ -314,6 +349,66 @@ def _build_single_anchor_section(
     # skips a wasted matplotlib render on rejects.
     _maybe_stash_single_chart(series, route=route, question=question, as_of=as_of, calendar_days=calendar_days)
     return _truncate_section(text)
+
+
+def _measurement_window(question: NumericQuestion) -> tuple[date, date] | None:
+    """Extract a title or criteria window consistent with the scheduled resolution.
+
+    Explicit dated ranges win over named calendar periods; either must end within the grace
+    period before the scheduled resolution."""
+    scheduled = question.scheduled_resolution_time
+    if scheduled is None:
+        return None
+    resolution = scheduled.date()
+    texts = (question.question_text, question.resolution_criteria or "")
+    candidates = [window for text in texts for window in _dated_windows(text, resolution)]
+    candidates += [window for text in texts for window in _calendar_scopes(text, resolution)]
+    return next(
+        (
+            (start, end)
+            for start, end in candidates
+            if start <= end and 0 <= (resolution - end).days <= TS_ANCHOR_WINDOW_RESOLUTION_GRACE_DAYS
+        ),
+        None,
+    )
+
+
+def _dated_windows(text: str, resolution: date) -> list[tuple[date, date]]:
+    """Explicit day ranges, with a missing year inferred from the scheduled resolution."""
+    windows: list[tuple[date, date]] = []
+    for match in _DATED_OPTION.finditer(text):
+        try:
+            end = pd.Timestamp(f"{match[4]} {match[5]}, {match[6] or resolution.year}").date()
+            if not match[6] and end > resolution:
+                end = end.replace(year=end.year - 1)
+            start = pd.Timestamp(f"{match[1]} {match[2]}, {match[3] or end.year}").date()
+            if start > end and not match[3]:
+                start = start.replace(year=start.year - 1)
+        except ValueError:
+            continue
+        windows.append((start, end))
+    return windows
+
+
+def _calendar_scopes(text: str, resolution: date) -> list[tuple[date, date]]:
+    """Month, quarter and year periods named in the text, most specific first.
+
+    "This year" may mean the resolution year or the one just ending, so both are offered."""
+    scopes: list[tuple[date, date]] = []
+    for match in _MONTH_SCOPE.finditer(text):
+        try:
+            start = pd.Timestamp(f"{match[1]} 1, {match[2]}").date()
+        except ValueError:
+            continue
+        scopes.append((start, (pd.Timestamp(start) + pd.offsets.MonthEnd(0)).date()))
+    for match in _QUARTER_SCOPE.finditer(text):
+        period = pd.Period(f"{match[2]}Q{match[1]}", freq="Q")
+        scopes.append((period.start_time.date(), period.end_time.date()))
+    years = [int(match[1]) for match in _YEAR_SCOPE.finditer(text)]
+    if _THIS_YEAR.search(text):
+        years += [resolution.year, resolution.year - 1]
+    scopes += [(date(year, 1, 1), date(year, 12, 31)) for year in years]
+    return scopes
 
 
 # ---------------------------------------------------------------------------

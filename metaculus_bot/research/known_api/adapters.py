@@ -7,8 +7,10 @@ resolution-source fetcher's ``FetchResult`` (a success carries the rendered text
 
 from __future__ import annotations
 
+import re
 from typing import cast
 
+from metaculus_bot.research.agentic import python_tool
 from metaculus_bot.research.agentic.types import EvidencePassage, ToolOutcome
 from metaculus_bot.research.known_api.result import KnownApiResult
 from metaculus_bot.research.resolution_fetch_result import FetchResult, FetchRoute, FetchStatus
@@ -27,7 +29,7 @@ _STATUS_TO_FETCH_STATUS: dict[str, str] = {
 
 def to_tool_outcome(result: KnownApiResult) -> ToolOutcome:
     """The gap-fill loop's outcome for a known-API result; ``method=known_api``, status verbatim."""
-    return ToolOutcome(
+    outcome = ToolOutcome(
         content_markdown=result.content_markdown,
         links=list(result.links),
         method=KNOWN_API_METHOD,
@@ -45,6 +47,14 @@ def to_tool_outcome(result: KnownApiResult) -> ToolOutcome:
         if result.status == "ok"
         else [],
     )
+    workspace = python_tool.workspace.get(None)
+    if workspace is not None and result.local_payload is not None:
+        name, body = result.local_payload
+        filename = re.sub(r"[^A-Za-z0-9_.-]", "_", name)
+        (workspace.path / filename).write_bytes(body)
+        workspace.sources[filename] = result.source_url
+        outcome.local_file = filename
+    return outcome
 
 
 def to_fetch_result(result: KnownApiResult, *, url: str, route: FetchRoute = KNOWN_API_ROUTE) -> FetchResult:

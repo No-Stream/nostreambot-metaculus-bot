@@ -24,7 +24,7 @@ from metaculus_bot.numeric.config import grid_step_constraints
 from metaculus_bot.numeric.pchip_cdf import generate_pchip_cdf
 from metaculus_bot.performance_analysis.ghosts import parse_ghost_summary
 from metaculus_bot.scoring_common import binary_log_score
-from scripts.score_ghosts import join_and_score, main
+from scripts.score_ghosts import _raw_forecast_log_score, join_and_score, main
 
 
 def _legacy_ghost(qid: int, qtype: str, summary: str, run_date: str = "2026-07-17T00:00:00Z") -> dict:
@@ -935,3 +935,54 @@ class TestMainReadsTheV1MarkerFromTheArchive(TestMainReadsThePreMarkerFromTheArc
         summary = self._run_main(tmp_path, monkeypatch, records)
         assert summary["v1_pairs"]["n_paired"] == 1
         assert summary["v1_pairs"]["moved"]["n_toward"] == 1
+
+
+class TestPmfDryRunPairing:
+    @pytest.mark.parametrize("qtype", ["numeric", "date"])
+    def test_ordered_bin_probabilities_score_against_continuation(self, qtype):
+        record = _numeric_record(42, 1.5, [0.0, 0.2, 0.7, 1.0], lower=0, upper=3)
+        record["type"] = qtype
+        payload = {"qtype": "pmf", "bin_labels": ["0", "1", "2"], "bin_probs": {"2": 0.2, "0": 0.3, "1": 0.5}}
+        pre = _pre_ghost(42, payload)
+        member = {
+            "qid": 100042,
+            "qid_kind": "question_id",
+            "run_id": "run-1",
+            "model": OPUS_FORECASTER.model,
+            "role": "member",
+            "qtype": qtype,
+            "raw": json.dumps([0, 0.2, 0.6, 0.2, 0]),
+            "elicitation": "pmf",
+            "forecast_method": "continuation",
+        }
+        summary = join_and_score([], [], [record], pre_ghosts=[pre], member_forecasts=[member])["opus_continuation"]
+        assert _raw_forecast_log_score(qtype, [0, 0.3, 0.5, 0.2, 0], record, elicitation="pmf") == pytest.approx(
+            50 * math.log(0.5 / (1 / 3))
+        )
+        assert _raw_forecast_log_score(qtype, [0, 0.2, 0.6, 0.2, 0], record, elicitation="pmf") == pytest.approx(
+            50 * math.log(0.6 / (1 / 3))
+        )
+        assert summary["n_paired"] == 1
+        assert summary["by_type"][qtype]["mean_delta"] == pytest.approx(
+            50 * math.log(0.6 / (1 / 3)) - 50 * math.log(0.5 / (1 / 3))
+        )
+
+    def test_unmappable_bin_labels_are_unmatched(self):
+        record = _numeric_record(42, 1.5, [0, 0.2, 0.7, 1], lower=0, upper=3)
+        pre = _pre_ghost(
+            42, {"qtype": "pmf", "bin_labels": ["0", "1", "2"], "bin_probs": {"0": 0.3, "1": 0.5, "other": 0.2}}
+        )
+        member = {
+            "qid": 100042,
+            "qid_kind": "question_id",
+            "run_id": "run-1",
+            "model": OPUS_FORECASTER.model,
+            "role": "member",
+            "qtype": "numeric",
+            "raw": json.dumps([0, 0.2, 0.6, 0.2, 0]),
+            "elicitation": "pmf",
+            "forecast_method": "continuation",
+        }
+        summary = join_and_score([], [], [record], pre_ghosts=[pre], member_forecasts=[member])["opus_continuation"]
+        assert summary["n_paired"] == 0
+        assert summary["unmatched"] == 1

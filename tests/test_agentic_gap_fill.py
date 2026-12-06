@@ -11,6 +11,7 @@ import asyncio
 import json
 import logging
 import sys
+from datetime import UTC, datetime
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
@@ -18,6 +19,7 @@ import pytest
 from forecasting_tools import GeneralLlm
 
 from metaculus_bot.constants import GAP_FILL_V2_DEFAULT_CONFIG, GAP_FILL_V2_FALLBACK_CONFIG
+from metaculus_bot.numeric.pmf_grid import pmf_grid
 from metaculus_bot.research.agentic import run_agentic_loop as _real_run_agentic_loop
 from metaculus_bot.research.agentic.driver_prompt import _DRIVER_ROLE
 from metaculus_bot.research.agentic.types import EvidencePassage, LoopTelemetry, ToolOutcome, ToolSpec
@@ -29,6 +31,7 @@ from tests.agentic_fakes import plan_call as _plan_call
 from tests.agentic_fakes import response as _response
 from tests.agentic_fakes import tool_call as _tool_call
 from tests.pipeline_test_helpers import (
+    make_count_question,
     make_real_binary_question,
     make_real_date_question,
     make_real_mc_question,
@@ -138,6 +141,44 @@ def _patch_loop_internals(fake_llm: FakeLlm):
 
 class TestRunGapFillV2Seam:
     @pytest.mark.asyncio
+    async def test_per_bin_dry_run_marker_contains_grid_order(self, monkeypatch, caplog) -> None:
+        monkeypatch.setenv("GAP_FILL_V2_ENABLED", "true")
+        caplog.set_level(logging.INFO, logger="metaculus_bot.research.agentic.loop")
+        question = make_count_question(12).model_copy(
+            update={
+                "open_time": datetime(2026, 1, 1, tzinfo=UTC),
+                "close_time": datetime(2026, 12, 31, tzinfo=UTC),
+                "scheduled_resolution_time": datetime(2026, 12, 31, tzinfo=UTC),
+            }
+        )
+        grid = pmf_grid(question)
+        probabilities = dict.fromkeys(grid.keys, 1 / len(grid.keys))
+        fake_llm = FakeLlm(
+            [
+                _response(
+                    tool_calls=[
+                        _plan_call(
+                            gaps=[{"id": "g1", "question": "q?"}],
+                            dry_run_forecast={"question_type": "pmf", "bin_probs": probabilities},
+                        )
+                    ]
+                ),
+                _response(tool_calls=[_tool_call("done1", "conclude")]),
+            ]
+        )
+        llm_patch, tools_patch = _patch_loop_internals(fake_llm)
+        with llm_patch, tools_patch:
+            await run_gap_fill_v2(question, BUNDLE, is_benchmarking=False)
+        payloads = [
+            json.loads(record.getMessage().split("GHOST_PRE_JSON: ", 1)[1])
+            for record in caplog.records
+            if "GHOST_PRE_JSON: " in record.getMessage()
+        ]
+        assert len(payloads) == 1
+        assert payloads[0]["bin_labels"] == list(grid.labels)
+        assert payloads[0]["bin_probs"] == probabilities
+
+    @pytest.mark.asyncio
     async def test_flag_off_returns_empty_with_zero_llm_calls(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv("GAP_FILL_V2_ENABLED", raising=False)
         fake_llm = _happy_path_llm()
@@ -155,7 +196,12 @@ class TestRunGapFillV2Seam:
         fake_llm = _happy_path_llm()
         llm_patch, tools_patch = _patch_loop_internals(fake_llm)
         with llm_patch, tools_patch:
-            result = await run_gap_fill_v2(make_real_binary_question(), BUNDLE, is_benchmarking=True)
+            result = await run_gap_fill_v2(
+                make_real_binary_question(),
+                BUNDLE,
+                is_benchmarking=True,
+                resolution_source_urls=["https://example.com/data.csv"],
+            )
         assert result.findings == ""
         assert result.archive_payload is None
         assert result.research_loop_result is None
@@ -392,6 +438,7 @@ class TestOrchestratorAgenticResearch:
             on_error=None,
             remaining_research_s=None,
             resolution_image_urls=None,
+            resolution_source_urls=None,
         ):
             return GapFillResult("## Agentic Research Findings\n\nClaim: something.", trace)
 
@@ -539,6 +586,7 @@ class TestGapFillV2CrashCounter:
             on_error=None,
             remaining_research_s=None,
             resolution_image_urls=None,
+            resolution_source_urls=None,
         ):
             """Mirrors the loop's soft-fail: swallows the crash, stamps telemetry.error, archives the payload, returns ""."""
             return GapFillResult(
@@ -598,6 +646,7 @@ class TestGapFillV2CrashCounter:
             on_error=None,
             remaining_research_s=None,
             resolution_image_urls=None,
+            resolution_source_urls=None,
         ):
             return GapFillResult(
                 archive_payload={"transcript": [], "telemetry": {"steps": 0, "error": None}, "ghost": None}

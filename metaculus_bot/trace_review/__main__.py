@@ -1,7 +1,7 @@
 """Build the trace-review bundle: ``python -m metaculus_bot.trace_review`` (``make trace_index``).
 
 Free and read-only: the only network access is the collector's paced GETs of resolved posts and
-the bot's own comments. Flags: docs/trace_review.md "Building the index".
+the bot's own comments. Flags: docs/trace_review.md "What the build pulls".
 """
 
 from __future__ import annotations

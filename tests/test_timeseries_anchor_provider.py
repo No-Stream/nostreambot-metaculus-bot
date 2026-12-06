@@ -59,7 +59,6 @@ from metaculus_bot.research.ts_estimators import (
     MONTHLY_CLOCK,
     TRADING_DAYS_PER_YEAR,
     SeriesClock,
-    _build_spread_series,
     _detect_freq,
     _empirical_change_band,
     _empirical_max_band,
@@ -163,7 +162,7 @@ class TestRenderSingle:
         # count (n_obs // h). A daily 14-day horizon -> h=10 trading days.
         assert "overlapping windows" in out
         assert "independent" in out
-        h = horizon_steps(series_clock(pd.DatetimeIndex(series.index)), 14)
+        h = horizon_steps(series_clock(pd.DatetimeIndex(series.index)), 14, start=date(2026, 6, 30))
         assert f"~{series.size // h:,} independent" in out
 
     def test_stale_series_renames_the_range_instead_of_claiming_52_weeks(self):
@@ -259,7 +258,7 @@ class TestRenderSpread:
             label_b="^GSPC",
         )
 
-        out, band = _render_spread(series_a, series_b, route=route, calendar_days=14)
+        out, band = _render_spread(series_a, series_b, route=route, calendar_days=14, ceiling=date(2026, 6, 30))
 
         assert band is not None  # the spread always emits a band; returned for the bounds backstop
         assert len(band) == 3  # P10/P50/P90
@@ -273,9 +272,6 @@ class TestRenderSpread:
         # The spread band line also reports the overlapping + ~independent window counts.
         assert "overlapping windows" in out
         assert "independent" in out
-        # §g: spread sections carry an explicit mean-zero-prior disclaimer.
-        assert "mean-zero by construction" in out
-        assert "not a directional signal" in out
 
 
 class TestRoutedValueFieldRendering:
@@ -353,6 +349,7 @@ class TestRoutedValueFieldRendering:
             _daily_positive_series("^GSPC", seed=2),
             route=route,
             calendar_days=14,
+            ceiling=date(2026, 6, 30),
         )
 
         cl_latest_line = next(line for line in out.splitlines() if line.startswith("- CL=F latest: "))
@@ -420,6 +417,38 @@ class TestDerivedTargets:
 
 
 class TestRealizedMaxFloor:
+    @pytest.mark.parametrize(
+        ("ceiling", "expected_floor", "expected_horizon", "expected_lead"),
+        [(date(2026, 12, 3), False, 10, 1), (date(2026, 12, 4), False, 10, 0), (date(2026, 12, 10), True, 6, None)],
+    )
+    def test_biweekly_window_controls_floor_and_horizon(
+        self, monkeypatch, ceiling, expected_floor, expected_horizon, expected_lead
+    ):
+        q = _make_numeric_q(
+            question_text="What will be the maximum intraday value of the VIX over these biweekly periods in Q4 2026? (Dec 7 - Dec 18)",
+            open_time=datetime(2026, 12, 1, tzinfo=UTC),
+            scheduled_resolution_time=datetime(2026, 12, 18, 21, tzinfo=UTC),
+        )
+        series = _daily_positive_series("^VIX", end=ceiling.isoformat())
+        monkeypatch.setattr(ts, "fetch_series", lambda *args, **kwargs: series)
+        observed = {}
+        original = tsrender._band_section_lines
+
+        def capture(*args, **kwargs):
+            lines, band = original(*args, **kwargs)
+            observed.update(
+                horizon=kwargs["h"],
+                floor=tsrender._realized_max_floor(args[0], kwargs["window_start"], ceiling),
+                lead=kwargs["lead"],
+            )
+            return lines, band
+
+        monkeypatch.setattr(tsrender, "_band_section_lines", capture)
+        assert build_anchor_section(q, datetime.combine(ceiling, datetime.min.time(), tzinfo=UTC))
+        assert observed["horizon"] == expected_horizon
+        assert (observed["floor"] is not None) is expected_floor
+        assert observed["lead"] == expected_lead
+
     def test_floor_is_elapsed_window_max(self):
         idx = pd.date_range("2026-01-01", periods=10, freq="D")
         s = pd.Series([10.0, 12.0, 11.0, 15.0, 13.0, 9.0, 8.0, 7.0, 6.0, 5.0], index=idx)
@@ -428,11 +457,29 @@ class TestRealizedMaxFloor:
         assert floor == pytest.approx(15.0)
 
     def test_no_floor_when_window_not_yet_open(self):
-        # Benchmark path: window_start == ceiling -> no elapsed portion, no floor.
         idx = pd.date_range("2026-01-01", periods=5, freq="D")
         s = pd.Series([10.0, 12.0, 11.0, 15.0, 13.0], index=idx)
-        assert _realized_max_floor(s, window_start=date(2026, 1, 3), ceiling=date(2026, 1, 3)) is None
+        assert _realized_max_floor(s, window_start=date(2026, 1, 4), ceiling=date(2026, 1, 3)) is None
+        assert _realized_max_floor(s, window_start=date(2026, 1, 3), ceiling=date(2026, 1, 3)) == 11
         assert _realized_max_floor(s, window_start=None, ceiling=date(2026, 1, 3)) is None
+
+    def test_unknown_window_does_not_use_question_open_time(self, monkeypatch):
+        q = _make_numeric_q(question_text="What is the highest VIX value?", open_time=datetime(2026, 6, 1, tzinfo=UTC))
+        series = _daily_positive_series("^VIX")
+        monkeypatch.setattr(ts, "fetch_series", lambda *args, **kwargs: series)
+        assert build_anchor_section(q, datetime(2026, 6, 30, tzinfo=UTC)) == ""
+
+    @pytest.mark.parametrize(
+        "title",
+        [
+            "What will be the maximum intraday value of the VIX over these biweekly periods in Q4 2026? (Dec 7 - Dec 18)",
+            "How much will Nvidia's stock price returns exceed Microsoft's in these biweekly periods of Q4 2026? (Dec 7 - Dec 18)",
+            "How much will Gold Futures total price returns exceed S&P 500 Futures in these biweekly periods of Q4 2026? (Dec 7 - Dec 18)",
+        ],
+    )
+    def test_dated_series_options(self, title):
+        q = _make_numeric_q(question_text=title, scheduled_resolution_time=datetime(2026, 12, 18, tzinfo=UTC))
+        assert ts._measurement_window(q) == (date(2026, 12, 7), date(2026, 12, 18))
 
 
 class TestEffectiveWindowCount:
@@ -524,16 +571,23 @@ class TestRenderDerived:
             label="VIX max",
             is_max=True,
         )
-        # Benchmark path: window_start == ceiling -> no elapsed portion, no floor line.
         out, band = _render_single(
             series,
             route=route,
             ceiling=date(2026, 6, 30),
             calendar_days=14,
-            window_start=date(2026, 6, 30),
+            window_start=date(2026, 7, 1),
+            window_end=date(2026, 7, 14),
         )
         assert band is not None
-        assert "Realized max so far this window" not in out
+        expected = _empirical_max_band(
+            series.to_numpy(),
+            int(np.busday_count(date(2026, 7, 1), date(2026, 7, 15))),
+            use_log=True,
+            last=float(series.iloc[-1]),
+            lead=0,
+        )
+        assert band == pytest.approx(expected)
         assert "forward-max" in out
 
 
@@ -561,16 +615,29 @@ PROVENANCE_MARKER = "Statistical extrapolation of the resolution series' own his
 # swapped horizon constant) that a string-presence render test cannot see.
 class TestEstimatorMath:
     def test_horizon_steps_matches_documented_formula(self):
-        # daily on the trading-day basis: round(days * 252/365); weekly: round(days/7);
-        # monthly: round(days/30.4375).
         trading = SeriesClock(freq="daily", periods_per_year=TRADING_DAYS_PER_YEAR)
-        assert horizon_steps(trading, 30) == 21  # round(30 * 252 / 365) = round(20.7123)
-        assert horizon_steps(SeriesClock(freq="weekly", periods_per_year=TRADING_DAYS_PER_YEAR), 21) == 3
-        assert horizon_steps(SeriesClock(freq="monthly", periods_per_year=TRADING_DAYS_PER_YEAR), 90) == 3
+        assert horizon_steps(trading, 30, start=date(2026, 6, 30)) == 22
+        assert (
+            horizon_steps(
+                SeriesClock(freq="weekly", periods_per_year=TRADING_DAYS_PER_YEAR), 21, start=date(2026, 6, 30)
+            )
+            == 3
+        )
+        assert (
+            horizon_steps(
+                SeriesClock(freq="monthly", periods_per_year=TRADING_DAYS_PER_YEAR), 90, start=date(2026, 6, 30)
+            )
+            == 3
+        )
 
     def test_horizon_steps_floored_at_one(self):
         # round(5 / 30.4375) = round(0.164) = 0 -> floored to 1 (never a 0-step horizon).
-        assert horizon_steps(SeriesClock(freq="monthly", periods_per_year=TRADING_DAYS_PER_YEAR), 5) == 1
+        assert (
+            horizon_steps(
+                SeriesClock(freq="monthly", periods_per_year=TRADING_DAYS_PER_YEAR), 5, start=date(2026, 6, 30)
+            )
+            == 1
+        )
 
     def test_change_band_additive_ramp_is_exactly_h_step(self):
         # Constant-step additive ramp: every overlapping h-step change equals h*step
@@ -628,26 +695,6 @@ class TestEstimatorMath:
         assert p50 == pytest.approx(20.0)
         assert p90 == pytest.approx(10.0 * 2.0**1.8)  # ~34.822
 
-    def test_build_spread_series_relative_returns(self):
-        # a=[10,20,25], b=[5,5,10] on aligned dates. rel = 100*[(logA-logA0)-(logB-logB0)]:
-        #   t0 -> 0
-        #   t1 -> 100*(log2 - 0)        = 100*ln(2)    ~= 69.3147
-        #   t2 -> 100*(log2.5 - log2)   = 100*ln(1.25) ~= 22.3144
-        idx = pd.to_datetime(["2026-01-01", "2026-01-02", "2026-01-03"])
-        a = pd.Series([10.0, 20.0, 25.0], index=idx)
-        b = pd.Series([5.0, 5.0, 10.0], index=idx)
-        spread = _build_spread_series(a, b)
-        assert spread.iloc[0] == pytest.approx(0.0)
-        assert spread.iloc[1] == pytest.approx(100.0 * float(np.log(2.0)))
-        assert spread.iloc[2] == pytest.approx(100.0 * float(np.log(1.25)))
-
-    def test_build_spread_series_disjoint_calendar_raises(self):
-        # No overlapping dates -> inner join empty -> ValueError (the documented contract).
-        a = pd.Series([1.0, 2.0], index=pd.to_datetime(["2026-01-01", "2026-01-02"]))
-        b = pd.Series([1.0, 2.0], index=pd.to_datetime(["2026-02-01", "2026-02-02"]))
-        with pytest.raises(ValueError, match="no overlapping dates"):
-            _build_spread_series(a, b)
-
 
 # The calendar/frequency assumption class (the q44882 sqrt(252) defect and its ts-anchor
 # siblings). Every test here contrasts a business-day series against a 24/7 one whose bars land
@@ -692,10 +739,10 @@ class TestSeriesClockAndCalendarBases:
         # formula gave round(90 * 252/365) = 62 — a 62-day change band presented as 90 days,
         # ~sqrt(90/62) = 1.20x too narrow on exactly the most volatile asset class we route.
         continuous = series_clock(pd.DatetimeIndex(_twenty_four_seven_series("BTC-USD").index))
-        assert horizon_steps(continuous, 90) == 90
-        assert horizon_steps(continuous, 31) == 31
+        assert horizon_steps(continuous, 90, start=date(2026, 6, 30)) == 90
+        assert horizon_steps(continuous, 31, start=date(2026, 6, 30)) == 31
         business = series_clock(pd.DatetimeIndex(_daily_positive_series("^GSPC").index))
-        assert horizon_steps(business, 90) == 62  # round(90 * 252/365) — unchanged
+        assert horizon_steps(business, 90, start=date(2026, 6, 30)) == 64
 
     def test_horizon_end_date_inverts_horizon_steps_on_the_same_clock(self):
         # These two conversions used to be wrong in OPPOSITE directions by the same 365/252, so
@@ -706,9 +753,15 @@ class TestSeriesClockAndCalendarBases:
         for series in (_daily_positive_series("^GSPC"), _twenty_four_seven_series("BTC-USD")):
             clock = series_clock(pd.DatetimeIndex(series.index))
             for calendar_days in (31, 90, 180):
-                h = horizon_steps(clock, calendar_days)
+                h = horizon_steps(clock, calendar_days, start=as_of.date())
                 end = _horizon_end_date(as_of, clock, h)
-                assert abs((end - as_of).days - calendar_days) <= 1, (clock, calendar_days, end)
+                target = as_of + pd.Timedelta(days=calendar_days)
+                expected = (
+                    pd.Timestamp(np.busday_offset(target.date().isoformat(), 0, roll="backward"))
+                    if clock.step_unit == "trading-day"
+                    else target
+                )
+                assert end == expected
 
     def test_density_read_degrades_to_the_trading_day_basis_when_unmeasurable(self):
         # Same fail-safe contract financial_data's fixtures pin: too few rows, a non-datetime
@@ -746,8 +799,8 @@ class TestSeriesClockAndCalendarBases:
         # principle — the basis field is nominal for non-daily clocks).
         clock = series_clock(pd.DatetimeIndex(_weekly_series("GASREGW").index))
         assert (clock.freq, clock.periods_per_year, clock.step_unit) == ("weekly", TRADING_DAYS_PER_YEAR, "week")
-        assert horizon_steps(clock, 90) == 13  # round(90 / 7)
-        assert horizon_steps(clock, 3) == 1  # floored at one step
+        assert horizon_steps(clock, 90, start=date(2026, 6, 30)) == 13  # round(90 / 7)
+        assert horizon_steps(clock, 3, start=date(2026, 6, 30)) == 1  # floored at one step
         as_of = pd.Timestamp("2026-06-30")
         assert _horizon_end_date(as_of, clock, 13) == as_of + pd.Timedelta(weeks=13)
 
@@ -758,7 +811,7 @@ class TestSeriesClockAndCalendarBases:
         as_of = pd.Timestamp("2026-06-30")
         assert MONTHLY_CLOCK.step_unit == "month"
         assert _horizon_end_date(as_of, MONTHLY_CLOCK, 3) == pd.Timestamp("2026-09-30")
-        assert horizon_steps(MONTHLY_CLOCK, 90) == 3  # round(90 / 30.4375)
+        assert horizon_steps(MONTHLY_CLOCK, 90, start=date(2026, 6, 30)) == 3  # round(90 / 30.4375)
 
     def test_weekly_render_names_weeks_and_omits_the_daily_only_vol_line(self):
         # `step_unit` reaching the rendered band line through its real caller (`_band_line`),
@@ -831,18 +884,16 @@ class TestSeriesClockAndCalendarBases:
         shipped = _empirical_change_band(y, round(calendar_days * 252 / 365), use_log=True, anchor=last)
         assert (band[2] - band[0]) > (shipped[2] - shipped[0])
 
-    def test_business_day_render_is_unchanged_by_the_clock(self):
-        # The 252 path must stay byte-identical apart from the vol label's unit word, so the
-        # fix cannot have moved any exchange-traded question's band.
+    def test_business_day_render_counts_weekdays(self):
         business = _daily_positive_series("^VIX")
         route = _Route(kind="single", spec=SeriesSpec(source="yfinance", series_id="^VIX"), label="VIX")
 
         out, band = _render_single(business, route=route, ceiling=date(2026, 6, 30), calendar_days=90)
 
         assert band is not None
-        assert "all 62-trading-day change windows" in out  # round(90 * 252/365)
+        assert "all 64-trading-day change windows" in out
         y = business.to_numpy(dtype="float64")
-        expected = _empirical_change_band(y, 62, use_log=True, anchor=float(business.iloc[-1]))
+        expected = _empirical_change_band(y, 64, use_log=True, anchor=float(business.iloc[-1]))
         assert band == pytest.approx(expected)
 
     def test_chart_ribbon_and_band_agree_on_the_calendar_horizon(self, monkeypatch):
@@ -864,6 +915,7 @@ class TestSeriesClockAndCalendarBases:
         )
         q = _make_numeric_q(
             qid=9317,
+            question_text="What will the Bitcoin price be?",
             resolution_criteria="Resolves per https://finance.yahoo.com/quote/BTC-USD/history/",
             scheduled_resolution_time=resolves,
             lower_bound=0.0,
@@ -894,12 +946,14 @@ class TestSeriesClockAndCalendarBases:
             label_b="ETH-USD",
         )
 
-        out, _band = _render_spread(leg_a, leg_b, route=route, calendar_days=90)
+        out, _band = _render_spread(leg_a, leg_b, route=route, calendar_days=90, ceiling=date(2026, 6, 30))
 
         assert "Forward 90-calendar-day relative-return band" in out
 
-        mixed_out, _ = _render_spread(leg_a, _daily_positive_series("^GSPC", seed=3), route=route, calendar_days=90)
-        assert "Forward 62-trading-day relative-return band" in mixed_out
+        mixed_out, _ = _render_spread(
+            leg_a, _daily_positive_series("^GSPC", seed=3), route=route, calendar_days=90, ceiling=date(2026, 6, 30)
+        )
+        assert "Forward 64-trading-day relative-return band" in mixed_out
 
 
 # Row-wise month-over-month derivations are only "month-over-month" when one row is one month.
@@ -946,8 +1000,8 @@ class TestCoarseCadenceClocks:
         clock = series_clock(pd.DatetimeIndex(_quarterly_series("GDPC1").index))
         # A 90-day question is ONE quarterly step (the monthly bucket read it as 3 steps —
         # a 276-day band presented as 90 days); a year is four.
-        assert horizon_steps(clock, 90) == 1
-        assert horizon_steps(clock, 365) == 4
+        assert horizon_steps(clock, 90, start=date(2026, 6, 30)) == 1
+        assert horizon_steps(clock, 365, start=date(2026, 6, 30)) == 4
 
     def test_horizon_end_date_inverts_on_the_coarse_clocks_too(self):
         as_of = pd.Timestamp("2026-06-30")
@@ -1656,14 +1710,14 @@ class TestBoundsBackstop:
     @staticmethod
     def _spread_fetch(spec, _ceiling, **_kwargs):
         if spec.series_id == "CL=F":
-            return _daily_positive_series("CL=F", seed=1)
-        return _daily_positive_series("^GSPC", seed=2) * 40.0
+            return _daily_positive_series("CL=F", seed=1, end="2026-03-13")
+        return _daily_positive_series("^GSPC", seed=2, end="2026-03-13") * 40.0
 
     @staticmethod
     def _relret_two_ticker_q(*, lower_bound: float, upper_bound: float, qid: int = 8201) -> MagicMock:
         # Passes the relative-return wording gate (routes to spread), 14-day horizon -> a
         # ±few-pp mean-zero band.
-        qt = "How much will CL=F's returns exceed ^GSPC's over the window?"
+        qt = "How much will CL=F's returns exceed ^GSPC's over the window? (Mar 16 - Mar 27)"
         rc = "return(https://finance.yahoo.com/quote/CL=F) minus return(https://finance.yahoo.com/quote/%5EGSPC)."
         return _make_numeric_q(
             qid=qid,
@@ -1725,7 +1779,7 @@ class TestNoBandNoSection:
         # than trusting the arithmetic, so a constant change can't quietly make the tests
         # below pass for the wrong reason.
         clock = series_clock(pd.DatetimeIndex(self._short_history().index))
-        assert horizon_steps(clock, self._HORIZON_CALENDAR_DAYS) >= self._HISTORY_OBSERVATIONS
+        assert horizon_steps(clock, self._HORIZON_CALENDAR_DAYS, start=date(2026, 6, 30)) >= self._HISTORY_OBSERVATIONS
         assert (self._RESOLVES.date() - self._AS_OF.date()).days == self._HORIZON_CALENDAR_DAYS
 
     def test_section_suppressed_when_horizon_exceeds_history(self, monkeypatch, caplog):

@@ -15,7 +15,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from forecasting_tools.data_models.questions import MetaculusQuestion
+from forecasting_tools.data_models.questions import DateQuestion, MetaculusQuestion, NumericQuestion
 
 from metaculus_bot.constants import (
     GAP_FILL_INITIAL_RESOLUTION_IMAGE_MAX,
@@ -31,6 +31,9 @@ from metaculus_bot.constants import (
     GapFillDriverConfig,
     env_flag_enabled,
 )
+from metaculus_bot.numeric.config import elicit_per_bin
+from metaculus_bot.numeric.date_axis import as_epoch_question
+from metaculus_bot.numeric.pmf_grid import pmf_grid
 from metaculus_bot.question_platform import question_platform
 from metaculus_bot.research.agentic import (
     LoopConfig,
@@ -131,6 +134,8 @@ async def _run_with_fallback(
     remaining_research_s: Callable[[], float] | None,
     on_error: Callable[[BaseException], None] | None,
     initial_images: list[ImageView],
+    resolution_source_urls: list[str],
+    bin_labels: tuple[str, ...] | None,
 ) -> tuple[LoopResult, LoopConfig, GapFillDriverConfig]:
     async def run_driver(driver: GapFillDriverConfig) -> tuple[LoopResult, LoopConfig]:
         remaining = remaining_research_s() if remaining_research_s is not None else float("inf")
@@ -148,6 +153,7 @@ async def _run_with_fallback(
             conclude_threshold_s=GAP_FILL_V2_CONCLUDE_THRESHOLD,
             max_gaps=GAP_FILL_V2_MAX_GAPS,
             question_ref=question_ref,
+            bin_labels=bin_labels,
         )
         result = await run_agentic_loop(
             system_prompt,
@@ -157,6 +163,7 @@ async def _run_with_fallback(
             log_prefix=f"question={question_ref} ",
             fallback_config=driver == GAP_FILL_V2_FALLBACK_CONFIG,
             initial_images=initial_images,
+            resolution_source_urls=resolution_source_urls,
         )
         return result, config
 
@@ -172,6 +179,8 @@ async def _run_with_fallback(
             reason,
             "ran" if can_run else "skipped_budget",
         )
+        if result.continuation_context is not None:
+            result.continuation_context.cleanup()
         if on_error is not None:
             on_error(RuntimeError(f"research loop fallback: {reason}"))
         if can_run:
@@ -198,6 +207,7 @@ async def run_gap_fill_v2(
     image_output_dir: Path | str = "research_outputs",
     remaining_research_s: Callable[[], float] | None = None,
     resolution_image_urls: list[str] | None = None,
+    resolution_source_urls: list[str] | None = None,
 ) -> GapFillResult:
     """Run the agentic gap-fill v2 loop and return its findings and trace.
 
@@ -219,11 +229,15 @@ async def run_gap_fill_v2(
             type(question).__name__,
         )
         return GapFillResult()
+    result: LoopResult | None = None
+    transferred = False
     try:
         # UTC, so the driver's "today" matches the forecaster bundle's "Today:" line regardless of host timezone.
         today = datetime.now(UTC).strftime("%Y-%m-%d")
         system_prompt = build_system_prompt(today)
         user_brief = build_user_brief(question, bundle_markdown)
+        view = as_epoch_question(question) if isinstance(question, DateQuestion) else question
+        bin_labels = pmf_grid(view).labels if isinstance(view, NumericQuestion) and elicit_per_bin(view) else None
         initial_images = await _resolution_image_views(resolution_image_urls or [])
         # ONE fetch-ladder session and context per question, so known-API tools and rung 0 share
         # both the connector and the Kalshi detail-GET budget across the driver's tool calls.
@@ -242,6 +256,8 @@ async def run_gap_fill_v2(
                 remaining_research_s=remaining_research_s,
                 on_error=on_error,
                 initial_images=initial_images,
+                resolution_source_urls=resolution_source_urls or [],
+                bin_labels=bin_labels,
             )
         archive_payload: dict[str, Any] = {
             "transcript": result.transcript,
@@ -263,10 +279,16 @@ async def run_gap_fill_v2(
             findings=result.findings_markdown,
             peer_transcript=render_peer_transcript(result.transcript),
             continuation_context=result.continuation_context,
+            peer_images=result.peer_images,
         )
-        return GapFillResult(result.findings_markdown, archive_payload, research_result)
+        output = GapFillResult(result.findings_markdown, archive_payload, research_result)
+        transferred = True
+        return output
     except _GAP_FILL_V2_SOFT_FAIL_EXCEPTIONS as exc:
         logger.exception("Gap-fill v2 seam failed; continuing without v2 findings")
         if on_error is not None:
             on_error(exc)
         return GapFillResult()
+    finally:
+        if not transferred and result is not None and result.continuation_context is not None:
+            result.continuation_context.cleanup()

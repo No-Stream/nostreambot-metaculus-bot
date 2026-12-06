@@ -183,6 +183,7 @@ async def test_research_and_make_predictions_with_forecasters(mock_binary_questi
         mock_general_llm,
         qid=mock_binary_question.id_of_question,
         chart_b64=None,
+        peer_images=(),
     )
     assert isinstance(result, ResearchWithPredictions)
     assert len(result.predictions) == 2
@@ -266,7 +267,9 @@ async def test_make_prediction_with_provided_llm(mock_binary_question, mock_gene
 
     bot._get_notepad.assert_called_once_with(mock_binary_question)
     # Trailing chart_b64 is None (TS_ANCHOR_CHART_ENABLED off in the test env).
-    bot._run_forecast_on_binary.assert_called_once_with(mock_binary_question, "some research", mock_general_llm, None)
+    bot._run_forecast_on_binary.assert_called_once_with(
+        mock_binary_question, "some research", mock_general_llm, None, peer_images=()
+    )
     assert result.prediction_value == 0.7
     assert "Model: mock_model" in result.reasoning
     assert "binary forecast" in result.reasoning
@@ -296,7 +299,9 @@ async def test_make_prediction_without_provided_llm(mock_binary_question):
     bot._get_notepad.assert_called_once_with(mock_binary_question)
     bot.get_llm.assert_called_once_with("default", "llm")
     # Trailing chart_b64 is None (TS_ANCHOR_CHART_ENABLED off in the test env).
-    bot._run_forecast_on_binary.assert_called_once_with(mock_binary_question, "some research", mock_default_llm, None)
+    bot._run_forecast_on_binary.assert_called_once_with(
+        mock_binary_question, "some research", mock_default_llm, None, peer_images=()
+    )
     assert result.prediction_value == 0.8
     assert "Model: default_mock_model" in result.reasoning
     assert "default binary forecast" in result.reasoning
@@ -469,7 +474,7 @@ async def test_forecaster_with_soft_deadline_times_out_and_bumps_counter(
     # Tighten the deadline to a fraction of a second so the test is fast.
     monkeypatch.setattr("metaculus_bot.forecaster.FORECASTER_SOFT_DEADLINE", 0.05)
 
-    async def slow_make_prediction(question, research, llm, chart_b64=None):
+    async def slow_make_prediction(question, research, llm, chart_b64=None, *, peer_images=()):
         await asyncio.sleep(5)
         return ReasonedPrediction(prediction_value=0.5, reasoning="never returned")
 
@@ -702,7 +707,7 @@ async def test_soft_deadline_timeout_counted_once_through_gather(
     monkeypatch.setattr("metaculus_bot.forecaster.FORECASTER_SOFT_DEADLINE", 0.05)
     call_count = {"n": 0}
 
-    async def make_pred(question, research, llm, chart_b64=None):
+    async def make_pred(question, research, llm, chart_b64=None, *, peer_images=()):
         call_count["n"] += 1
         if call_count["n"] == 1:
             return ReasonedPrediction(prediction_value=0.5, reasoning="ok")

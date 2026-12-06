@@ -469,7 +469,7 @@ class TestTheForecaster:
             patch.object(type(bot), "_get_notepad", new=AsyncMock(return_value=MagicMock())),
         ):
             result = await bot._make_prediction(q651, "research", test_llm)
-        stub.assert_awaited_once_with(q651, "research", test_llm, None)
+        stub.assert_awaited_once_with(q651, "research", test_llm, None, peer_images=())
         assert result.reasoning.startswith(f"Model: {test_llm.model}\n\n")
 
     @pytest.mark.asyncio

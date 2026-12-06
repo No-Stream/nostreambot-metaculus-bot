@@ -143,6 +143,8 @@ class TestSharedQidReportLifecycle:
             report_research: str,
             llm: GeneralLlm,
             _chart_b64: str | None = None,
+            *,
+            peer_images=(),
         ) -> ReasonedPrediction[float]:
             if report_research == "report A research":
                 if llm.model == "test/forecaster-one":
@@ -193,6 +195,8 @@ class TestStackedOutputsThroughFrameworkLifecycle:
             _research: str,
             llm: GeneralLlm,
             _chart_b64: str | None = None,
+            *,
+            peer_images=(),
         ) -> ReasonedPrediction[float]:
             values = {"test/forecaster-one": 0.20, "test/forecaster-two": 0.80}
             return _prediction(values[llm.model], llm.model)
@@ -259,6 +263,8 @@ The fallback model reconciles the disagreement.
             report_research: str,
             llm: GeneralLlm,
             _chart_b64: str | None = None,
+            *,
+            peer_images=(),
         ) -> ReasonedPrediction[float]:
             if report_research == "failed report research":
                 raise RuntimeError(f"{llm.model} failed")

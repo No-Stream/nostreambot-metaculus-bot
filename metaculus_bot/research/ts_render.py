@@ -36,9 +36,9 @@ from metaculus_bot.constants import (
 from metaculus_bot.research.noise_flag import noise_flag_line, screen_for_quote_noise
 from metaculus_bot.research.ts_estimators import (
     MONTHLY_CLOCK,
+    QUANTILE_LEVELS,
     Freq,
     SeriesClock,
-    _build_spread_series,
     _detect_freq,
     _empirical_change_band,
     _empirical_max_band,
@@ -46,6 +46,7 @@ from metaculus_bot.research.ts_estimators import (
     annualized_realized_vol_pct,
     clock_matches_cadence,
     horizon_steps,
+    max_band_span,
     series_clock,
     stale_latest_age_days,
 )
@@ -202,10 +203,8 @@ def _realized_max_floor(series: pd.Series, window_start: date | None, ceiling: d
     lower bound on the answer once the window has started (live case: window opened in the
     past, ``ceiling`` = now). Returns None when the window hasn't opened yet (benchmark
     case: ``ceiling`` = open_time, no elapsed portion) or no observation falls inside it.
-    Uses ``open_time`` as ``window_start``; for calendar-scoped questions (e.g. 'highest in
-    2025') that understates the true window, giving a looser — but still valid — lower bound.
     """
-    if window_start is None or window_start >= ceiling:
+    if window_start is None or window_start > ceiling:
         return None
     idx = pd.DatetimeIndex(series.index)
     elapsed = series[(idx >= pd.Timestamp(window_start)) & (idx <= pd.Timestamp(ceiling))]
@@ -371,6 +370,8 @@ def _band_section_lines(
     use_log: bool,
     ceiling: date,
     window_start: date | None,
+    lead: int | None = None,
+    all_time: bool = False,
 ) -> tuple[list[str], tuple[float, float, float] | None]:
     """The empirical-band lines plus the band actually rendered (floor-lifted on a max window).
 
@@ -398,15 +399,16 @@ def _band_section_lines(
             clock.nominal_step_days,
             route.label,
         )
-    if route.model_target and y.size > h and cadence_ok:
-        n_eff = _n_eff(int(y.size), h)
+    span = max_band_span(h, lead) if is_max else h
+    if route.model_target and y.size > span and cadence_ok:
+        n_eff = _n_eff(int(y.size), span)
         if is_max:
-            band = _empirical_max_band(y, h, use_log=use_log, last=last)
+            band = _empirical_max_band(y, h, use_log=use_log, last=last, lead=lead)
             floor = _realized_max_floor(derived, window_start, ceiling)
             if floor is not None:
                 band = (max(band[0], floor), max(band[1], floor), max(band[2], floor))
                 parts.append(
-                    f"- Realized max so far this window: {_fmt(floor)} — a HARD LOWER BOUND on the answer "
+                    f"- Realized max {'over fetched history' if all_time else 'so far this window'}: {_fmt(floor)} — a HARD LOWER BOUND on the answer "
                     f"(the resolution window has already started; a forward max can only rise from here)."
                 )
             # sliding_window_view over length-(h+1) windows yields y.size - h forward windows.
@@ -423,12 +425,17 @@ def _band_section_lines(
                 lookback_years=TS_ANCHOR_LOOKBACK_YEARS,
                 band=band,
                 last=last,
-                n_windows=int(y.size) - h,
+                n_windows=int(y.size) - span,
                 n_eff=n_eff,
             )
         )
+        if lead:
+            parts.append(
+                f"- The measurement window opens {lead} {clock.step_unit} step(s) after the latest observation; "
+                "each historical window skips that lead-in before taking its maximum."
+            )
     elif route.model_target:
-        parts.append(f"- (Horizon {h} exceeds available history; empirical band withheld.)")
+        parts.append(f"- (Horizon {span} exceeds available history; empirical band withheld.)")
     return parts, band
 
 
@@ -439,6 +446,8 @@ def _render_single(
     ceiling: date,
     calendar_days: int,
     window_start: date | None = None,
+    window_end: date | None = None,
+    all_time: bool = False,
 ) -> tuple[str, tuple[float, float, float] | None]:
     """Return the rendered section text and the P10/P50/P90 band actually rendered (the
     floor-lifted band for a max-window question), or ``None`` when no band was emitted
@@ -457,7 +466,19 @@ def _render_single(
     # business-day series from a 24/7 one, and the horizon conversion needs that (see
     # `SeriesClock`).
     clock = MONTHLY_CLOCK if is_derived else series_clock(pd.DatetimeIndex(derived.index))
-    h = horizon_steps(clock, calendar_days)
+    latest_date = pd.DatetimeIndex(derived.index)[-1].date()
+    h = horizon_steps(clock, calendar_days, start=ceiling)
+    lead: int | None = None
+    if window_start is not None and window_end is not None and latest_date < window_start:
+        if clock.freq == "daily" and clock.step_unit == "trading-day":
+            h = max(1, int(np.busday_count(window_start, window_end + pd.Timedelta(days=1))))
+            lead = int(np.busday_count(latest_date + pd.Timedelta(days=1), window_start))
+        else:
+            h = horizon_steps(clock, (window_end - window_start).days + 1, start=window_start)
+            lead = horizon_steps(clock, (window_start - latest_date).days, start=latest_date) - 1
+    elif window_end is not None:
+        remaining_days = max(0, (window_end - latest_date).days)
+        h = horizon_steps(clock, remaining_days, start=latest_date)
     use_log = bool(np.all(derived.to_numpy(dtype="float64") > 0.0))
 
     parts = _latest_value_lines(route, series, derived, clock=clock, ceiling=ceiling)
@@ -467,15 +488,35 @@ def _render_single(
         parts.extend(_multi_res_history(derived, clock.freq))
         parts.append(_fifty_two_week_line(derived, ceiling, float(derived.iloc[-1])))
 
-    band_lines, band = _band_section_lines(
-        derived,
-        route,
-        clock=clock,
-        h=h,
-        use_log=use_log,
-        ceiling=ceiling,
-        window_start=window_start,
-    )
+    if (
+        route.model_target
+        and window_start is not None
+        and window_end is not None
+        and _window_complete(latest_date, window_end, ceiling)
+    ):
+        floor = _realized_max_floor(derived, window_start, window_end)
+        band = (floor, floor, floor) if floor is not None else None
+        band_lines = (
+            [
+                f"- Completed window maximum: {_fmt(floor)} — a HARD LOWER BOUND on the answer.\n"
+                f"  - P10 / P50 / P90 → {_fmt(floor)} / {_fmt(floor)} / {_fmt(floor)}"
+            ]
+            if floor is not None
+            else []
+        )
+    else:
+        band_lines, band = _band_section_lines(
+            derived,
+            route,
+            clock=clock,
+            h=h,
+            use_log=use_log,
+            ceiling=min(ceiling, window_end) if window_end else ceiling,
+            window_start=window_start,
+            lead=lead,
+            all_time=all_time,
+        )
+
     parts.extend(band_lines)
 
     if clock.freq == "daily" and use_log:
@@ -485,27 +526,83 @@ def _render_single(
     return "\n".join(parts), band
 
 
+def _window_complete(latest_date: date, window_end: date, ceiling: date) -> bool:
+    """A window ending on the fetch date may still be trading, so only an earlier end is final."""
+    return latest_date >= window_end and window_end < ceiling
+
+
+def _spread_band(
+    series_a: pd.Series,
+    series_b: pd.Series,
+    *,
+    calendar_days: int,
+    ceiling: date,
+    window_start: date | None,
+    window_end: date | None,
+) -> tuple[SeriesClock, int, int, date, float, float, tuple[float, float, float]]:
+    """Calculate simple-return spread quantiles on aligned histories."""
+    joined = pd.concat([series_a.rename("a"), series_b.rename("b")], axis=1, join="inner").dropna()
+    if joined.empty or (joined <= 0).any().any():
+        raise ValueError("spread needs overlapping positive prices")
+    clock = series_clock(pd.DatetimeIndex(joined.index))
+    completed = window_end is not None and _window_complete(
+        pd.DatetimeIndex(joined.index)[-1].date(), window_end, ceiling
+    )
+    if window_end is not None and completed:
+        joined = joined.loc[joined.index <= pd.Timestamp(window_end)]
+    latest = pd.DatetimeIndex(joined.index)[-1].date()
+    realized_a = realized_b = 1.0
+    if window_start is not None and window_end is not None:
+        if latest < window_start:
+            h = (
+                max(1, int(np.busday_count(window_start, window_end + pd.Timedelta(days=1))))
+                if clock.step_unit == "trading-day"
+                else (window_end - window_start).days + 1
+            )
+        else:
+            base = joined.loc[joined.index < pd.Timestamp(window_start)]
+            if base.empty:
+                raise ValueError("spread window has no observed base")
+            realized_a = float(joined["a"].iloc[-1] / base["a"].iloc[-1])
+            realized_b = float(joined["b"].iloc[-1] / base["b"].iloc[-1])
+            h = 0 if completed else horizon_steps(clock, max(0, (window_end - latest).days), start=latest)
+    else:
+        h = horizon_steps(clock, calendar_days, start=latest)
+    a = joined["a"].to_numpy(dtype="float64")
+    b = joined["b"].to_numpy(dtype="float64")
+    if a.size <= h:
+        raise ValueError(f"spread history length {a.size} too short for horizon {h}")
+    if h == 0:
+        realized = 100.0 * (realized_a - realized_b)
+        return clock, h, len(a), latest, realized_a, realized_b, (realized, realized, realized)
+    changes = 100.0 * (realized_a * a[h:] / a[:-h] - realized_b * b[h:] / b[:-h])
+    q10, q50, q90 = (float(v) for v in np.quantile(changes, QUANTILE_LEVELS))
+    return clock, h, len(a), latest, realized_a, realized_b, (q10, q50, q90)
+
+
 def _render_spread(
     series_a: pd.Series,
     series_b: pd.Series,
     *,
     route: _Route,
     calendar_days: int,
+    ceiling: date,
+    window_start: date | None = None,
+    window_end: date | None = None,
 ) -> tuple[str, tuple[float, float, float]]:
     """Return the rendered spread section text and its P10/P50/P90 relative-return band
     (pp). Mirrors ``_render_single``'s (text, band) shape so ``build_anchor_section`` can
     run the same ``_band_misses_bounds`` bounds-overlap backstop on the spread path. The
     spread always emits a band (a too-short history raises ValueError first), so the band
     is never None here."""
-    spread_series = _build_spread_series(series_a, series_b)  # raises ValueError on bad legs
-    clock = series_clock(pd.DatetimeIndex(spread_series.index))
-    h = horizon_steps(clock, calendar_days)
-    y = spread_series.to_numpy(dtype="float64")
-    if y.size <= h:
-        raise ValueError(f"spread history length {y.size} too short for horizon {h}")
-    # Re-anchor to 0 at the forecast ceiling: the band is the forward-window
-    # relative return (pp), which is what the question resolves on.
-    band = _empirical_change_band(y, h, use_log=False, anchor=0.0)
+    clock, h, n_obs, latest, realized_a, realized_b, band = _spread_band(
+        series_a,
+        series_b,
+        calendar_days=calendar_days,
+        ceiling=ceiling,
+        window_start=window_start,
+        window_end=window_end,
+    )
 
     last_a = float(series_a.iloc[-1])
     last_b = float(series_b.iloc[-1])
@@ -519,20 +616,25 @@ def _render_spread(
         f"- {route.label} latest: {_fmt(last_a)} ({field_prefix_a}as of {date_a})",
         f"- {route.label_b} latest: {_fmt(last_b)} ({field_prefix_b}as of {date_b})",
     ]
+    if window_start is not None and latest >= window_start:
+        parts.append(f"- Realized partial spread: {_fmt(100.0 * (realized_a - realized_b))} pp")
     parts.append(_history_lines(series_a, TS_ANCHOR_NATIVE_TABLE_ROWS, f"{route.label} recent"))
     parts.append(_history_lines(series_b, TS_ANCHOR_NATIVE_TABLE_ROWS, f"{route.label_b} recent"))
     unit = clock.step_unit
     # y[:-h] vs y[h:] pairs yield y.size - h overlapping h-step changes.
-    parts.append(
-        f"- Forward {h}-{unit} relative-return band (pp, empirical over the last "
-        f"~{TS_ANCHOR_SPREAD_LOOKBACK_YEARS} years — {int(y.size) - h:,} overlapping windows, "
-        f"~{_n_eff(int(y.size), h):,} independent):\n"
-        f"  - P10 / P50 / P90 → {_fmt(band[0])} / {_fmt(band[1])} / {_fmt(band[2])}"
-    )
-    parts.append(
-        "- Relative-return spreads are ~mean-zero by construction; the band is an honest prior, "
-        "not a directional signal."
-    )
+    if h:
+        parts.append(
+            f"- Forward {h}-{unit} relative-return band (pp, empirical over the last "
+            f"~{TS_ANCHOR_SPREAD_LOOKBACK_YEARS} years — {n_obs - h:,} overlapping windows, "
+            f"~{_n_eff(n_obs, h):,} independent):\n"
+            f"  - P10 / P50 / P90 → {_fmt(band[0])} / {_fmt(band[1])} / {_fmt(band[2])}"
+        )
+    else:
+        parts.append(
+            f"- Completed window spread: {_fmt(band[0])} pp\n"
+            f"  - P10 / P50 / P90 → {_fmt(band[0])} / {_fmt(band[1])} / {_fmt(band[2])}"
+        )
+    parts.append("- The empirical spread band is a historical reference, not a directional signal.")
     parts.append(f"\n_{PROVENANCE_FOOTER}_")
     return "\n".join(parts), band
 

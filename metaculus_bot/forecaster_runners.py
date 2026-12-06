@@ -15,9 +15,11 @@ probability per labelled bin, and its distribution is built straight from that d
 
 from __future__ import annotations
 
+import base64
 import logging
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import Any, cast
 
 from forecasting_tools import (
     BinaryQuestion,
@@ -42,6 +44,7 @@ from metaculus_bot.constants import (
     PMF_BELOW_RANGE_KEY,
 )
 from metaculus_bot.exceptions import UnitMismatchError
+from metaculus_bot.fallback_openrouter import MultimodalPrompt
 from metaculus_bot.llm_retry import invoke_with_broad_retry
 from metaculus_bot.member_forecast import (
     ELICITATION_PMF,
@@ -63,6 +66,7 @@ from metaculus_bot.numeric.roundtrip import format_percentile_roundtrip_marker
 from metaculus_bot.numeric.utils import bound_messages, clamp_and_renormalize_mc, pmf_bound_messages
 from metaculus_bot.numeric.validation import detect_unit_mismatch
 from metaculus_bot.prompts import binary_prompt, date_prompt, multiple_choice_prompt, numeric_prompt, pmf_prompt
+from metaculus_bot.research.image_assets import ImageView
 from metaculus_bot.structured_output_schema import NumericStructured, parse_structured_block
 from metaculus_bot.structured_parse import parse_structured
 from metaculus_bot.value_extraction import (
@@ -93,7 +97,9 @@ END LLM OUTPUT | {model_name}
     )
 
 
-def _forecaster_input(prompt: str, chart_b64: str | None) -> str | VisionMessageData:
+def _forecaster_input(
+    prompt: str, chart_b64: str | None, peer_images: tuple[ImageView, ...] = ()
+) -> str | VisionMessageData | MultimodalPrompt:
     """Return the invoke input for a forecaster: the bare prompt, or a
     ``VisionMessageData`` carrying the prompt + the time-series-anchor chart PNG.
 
@@ -104,6 +110,12 @@ def _forecaster_input(prompt: str, chart_b64: str | None) -> str | VisionMessage
     model's reasoning TEXT, so it is untouched by this. Only the base forecaster
     generation sees the image — never the stacker, summarizer, or gap-fill.
     """
+    if peer_images:
+        captions = "\n".join(f"Image {image.image_id}: {image.source_url}" for image in peer_images)
+        images = tuple((base64.b64encode(image.png_bytes).decode("ascii"), "auto") for image in peer_images)
+        if chart_b64 is not None:
+            images += ((chart_b64, "low"),)
+        return MultimodalPrompt(f"{prompt}\n\n{captions}", images)
     if chart_b64 is None:
         return prompt
     return VisionMessageData(prompt=prompt, b64_image=chart_b64, image_resolution="low")
@@ -251,9 +263,10 @@ async def run_binary_forecast(
     parser_llm: GeneralLlm,
     *,
     chart_b64: str | None = None,
+    peer_images: tuple[ImageView, ...] = (),
 ) -> ReasonedPrediction[float]:
     prompt = binary_prompt(question, research)
-    forecaster_input = _forecaster_input(prompt, chart_b64)
+    forecaster_input = cast(Any, _forecaster_input(prompt, chart_b64, peer_images))
     # The forecasters' SOLE retry layer (allowed_tries=1 in llm_configs.py); the 30s gate is in llm_retry.py.
     reasoning = await invoke_with_broad_retry(
         lambda: forecaster_llm.invoke(forecaster_input),
@@ -315,9 +328,10 @@ async def run_mc_forecast(
     parser_llm: GeneralLlm,
     *,
     chart_b64: str | None = None,
+    peer_images: tuple[ImageView, ...] = (),
 ) -> ReasonedPrediction[PredictedOptionList]:
     prompt = multiple_choice_prompt(question, research)
-    forecaster_input = _forecaster_input(prompt, chart_b64)
+    forecaster_input = cast(Any, _forecaster_input(prompt, chart_b64, peer_images))
     # Broad, 30s-gated retry — see run_binary_forecast for the rationale.
     reasoning = await invoke_with_broad_retry(
         lambda: forecaster_llm.invoke(forecaster_input), wall_timeout=FORECASTER_SOFT_DEADLINE, label="forecaster_mc"
@@ -366,6 +380,7 @@ async def run_numeric_forecast(
     parser_llm: GeneralLlm,
     *,
     chart_b64: str | None = None,
+    peer_images: tuple[ImageView, ...] = (),
 ) -> tuple[ReasonedPrediction[NumericDistribution], bool | None]:
     """Run a numeric forecast and return (prediction, discrete_vote).
 
@@ -376,13 +391,19 @@ async def run_numeric_forecast(
     """
     if elicit_per_bin(question):
         per_bin = await _run_pmf_forecast(
-            question, research, forecaster_llm, parser_llm, chart_b64=chart_b64, label="forecaster_numeric"
+            question,
+            research,
+            forecaster_llm,
+            parser_llm,
+            chart_b64=chart_b64,
+            peer_images=peer_images,
+            label="forecaster_numeric",
         )
         return per_bin, None
 
     upper_bound_message, lower_bound_message = bound_messages(question, stated_tail_fields=True)
     prompt = numeric_prompt(question, research, lower_bound_message, upper_bound_message)
-    forecaster_input = _forecaster_input(prompt, chart_b64)
+    forecaster_input = cast(Any, _forecaster_input(prompt, chart_b64, peer_images))
     # Broad, 30s-gated retry — see run_binary_forecast for the rationale.
     reasoning = await invoke_with_broad_retry(
         lambda: forecaster_llm.invoke(forecaster_input),
@@ -426,6 +447,7 @@ async def run_date_forecast(
     parser_llm: GeneralLlm,
     *,
     chart_b64: str | None = None,
+    peer_images: tuple[ImageView, ...] = (),
 ) -> ReasonedPrediction[NumericDistribution]:
     """Run a date forecast: the numeric runner on the question's epoch-seconds view.
 
@@ -439,12 +461,18 @@ async def run_date_forecast(
     epoch_question = as_epoch_question(question)
     if elicit_per_bin(epoch_question):
         return await _run_pmf_forecast(
-            epoch_question, research, forecaster_llm, parser_llm, chart_b64=chart_b64, label="forecaster_date"
+            epoch_question,
+            research,
+            forecaster_llm,
+            parser_llm,
+            chart_b64=chart_b64,
+            peer_images=peer_images,
+            label="forecaster_date",
         )
 
     upper_bound_message, lower_bound_message = bound_messages(epoch_question, stated_tail_fields=True)
     prompt = date_prompt(epoch_question, research, lower_bound_message, upper_bound_message)
-    forecaster_input = _forecaster_input(prompt, chart_b64)
+    forecaster_input = cast(Any, _forecaster_input(prompt, chart_b64, peer_images))
     # Broad, 30s-gated retry — see run_binary_forecast for the rationale.
     reasoning = await invoke_with_broad_retry(
         lambda: forecaster_llm.invoke(forecaster_input),
@@ -475,6 +503,7 @@ async def _run_pmf_forecast(
     parser_llm: GeneralLlm,
     *,
     chart_b64: str | None,
+    peer_images: tuple[ImageView, ...],
     label: str,
 ) -> ReasonedPrediction[NumericDistribution]:
     """Elicit ``view`` per bin and build the distribution straight from the declared PMF.
@@ -495,7 +524,7 @@ async def _run_pmf_forecast(
     grid = pmf_grid(view)
     upper_bound_message, lower_bound_message = pmf_bound_messages(view)
     prompt = pmf_prompt(view, research, lower_bound_message, upper_bound_message)
-    forecaster_input = _forecaster_input(prompt, chart_b64)
+    forecaster_input = cast(Any, _forecaster_input(prompt, chart_b64, peer_images))
     # Broad, 30s-gated retry — see run_binary_forecast for the rationale.
     reasoning = await invoke_with_broad_retry(
         lambda: forecaster_llm.invoke(forecaster_input), wall_timeout=FORECASTER_SOFT_DEADLINE, label=label

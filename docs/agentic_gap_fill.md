@@ -110,7 +110,9 @@ then clips the line to the room available.
   otherwise reach, and on Mantic the page it would read carries the other bots'
   forecasts.
 - **`run_python`**: execute Python for up to 120 seconds using fetched files retained in the
-  per-loop workspace. Computed output can support `run_python` evidence findings.
+  per-loop workspace. Successful first-pass resolution-source files are mounted before the first
+  turn and listed in the brief; images use the image path. Computed output can support
+  `run_python` evidence findings.
 - **`view_image`**: fetch a selected image URL and normalize supported pixels to
   a bounded PNG. The loop sends those pixels to the same driver on its next
   ordinary request, which incurs image input tokens but makes no separate
@@ -157,7 +159,8 @@ ladder's rung 0, so the driver can still just `fetch` the URL and get the API an
   manifold, predictit) and `market` given as a venue id/ticker or free text.
 
 Each handler adapts its backend's result to a `ToolOutcome` with method `known_api`; the market
-handler binds the per-question session and per-question Kalshi detail-GET budget. Optional
+handler binds the per-question session and per-question Kalshi detail-GET budget. FRED and
+Yahoo series also provide a workspace CSV for the requested window, with source attribution. Optional
 catalogue and PredictIt-dump arguments remain available for callers that already have those
 resources; the gap-fill binding does not create a new catalogue fetch. The same session and
 detail budget are bound to the fetch-ladder rung-0 callback for that question. The bounds (window
@@ -310,14 +313,17 @@ driver selects and reads content.
 
 ### Image leads and same-driver image reading
 
-HTML fetches may expose up to three likely image URLs from figure captions or
+Images that the resolution-source fetcher retrieved for the question are attached to the
+driver's opening brief without a tool call, up to `GAP_FILL_INITIAL_RESOLUTION_IMAGE_MAX` (three),
+with a `RESOLUTION_IMAGE_CACHE_MISS` warning for one whose bytes are not in the run cache.
+HTML fetches may expose up to `GAP_FILL_IMAGE_MAX_LEADS` (eight) likely image URLs from figure captions or
 descriptive `alt` text. The adjacent metadata is untrusted and explicitly says
-that pixels have not been read. The driver calls `view_image(url, crop=None)` to
-inspect one. When the URL itself is an image, `fetch(url)` and
+that pixels have not been read. The driver calls `view_image(images=[{"url": ..., "crop": ...}])` to
+inspect up to `GAP_FILL_IMAGE_MAX_PER_CALL` (four) of them in one call. When the URL itself is an image, `fetch(url)` and
 `read_document(url, ask)` immediately deliver its pixels through the same view
 path as `view_image`; these calls do not return navigation instructions and do
 not fall through to the paid document reader. All three tools share one budget
-of four distinct normalized PNG hashes per question, including crops; duplicate
+of `GAP_FILL_IMAGE_MAX_VIEWS` (eight) distinct normalized PNG hashes per question, including crops; duplicate
 pixels reuse their image ID. `view_image` reuses acquired bytes or obtains them
 through the shared ladder, then normalizes them to a metadata-free PNG. Static
 PNG, JPEG, WebP, BMP, and GIF are supported; SVG and all animated formats,
@@ -565,6 +571,9 @@ forecast when it parses. `scripts/score_ghosts.py` scores this against the drive
 continuation and can also read historical ghost markers. No separate post-research ghost
 call is made. The continuation keeps the research messages and tool definitions; peer
 transcripts omit the private dry-run forecast and thinking blocks.
+A retried continuation resumes completed turns with the same step and Python call limits.
+The continuation can run bounded Python calculations in the research workspace. Research
+tools remain closed, and the workspace is removed after the forecast fan-out.
 
 ## The bounds
 
@@ -679,6 +688,11 @@ The existing completion line is unchanged by image support: `tool_calls` include
 
 The research archive retains the transcript and telemetry. The peer renderer constructs
 its view from the visible transcript and excludes the private dry-run forecast.
+The driver can select any delivered images in `conclude` (`forward_image_ids`) for peer
+forecasts; omitted, the selection defaults to the images cited in image findings. Both are
+capped at `PEER_FORWARD_IMAGE_MAX`. The peers receive each selected
+image with its image ID and source URL, while the continuing driver keeps its existing
+conversation images. Single-call fallbacks receive the peer images as well.
 
 ## Module layout
 
@@ -699,7 +713,7 @@ Defaults are deliberately not reproduced here. Read them off the definitions in
 | Env var | What it controls |
 | --- | --- |
 | `GAP_FILL_V2_ENABLED` | Master switch. Off unless set; on in the six bot workflows. |
-| `GAP_FILL_V2_DRIVER_MODEL` | The driver LLM. Opus at medium effort by default. |
+| `GAP_FILL_V2_DRIVER_MODEL` | The driver LLM. Opus by default, at high effort since 2026-12-05. |
 | `GAP_FILL_V2_DRIVER_EFFORT` | Driver reasoning effort. |
 | `GAP_FILL_V2_READER_MODEL` | The `read_document` backend model on the native google-genai path. |
 | `GAP_FILL_V2_MAX_TOOL_CALLS` | Tool-call budget. |

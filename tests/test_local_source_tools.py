@@ -10,7 +10,7 @@ import pytest
 
 from metaculus_bot.research.agentic import ladder_adapter
 from metaculus_bot.research.agentic import tools as agentic_tools
-from metaculus_bot.research.agentic.dispatch import _format_tool_content
+from metaculus_bot.research.agentic.dispatch import format_tool_content
 from metaculus_bot.research.agentic.fetch_outcomes import PlainFetchResult
 from metaculus_bot.research.agentic.types import ToolOutcome
 from metaculus_bot.research.document_text import DocumentDigest
@@ -309,7 +309,7 @@ def test_fetch_continuations_fit_final_dispatch_budget_without_losing_text() -> 
     while starts:
         start = starts.pop()
         outcome = agentic_tools._render_fetch_outcome(_URL, text, links, method="plain", start_char=start)
-        dispatched = _format_tool_content("fetch", outcome, 8_000)
+        dispatched = format_tool_content("fetch", outcome, 8_000)
         assert len(dispatched) <= 8_000
         marker_start = outcome.content_markdown.find("\n[truncated at ")
         body = outcome.content_markdown if marker_start < 0 else outcome.content_markdown[:marker_start]
@@ -368,4 +368,4 @@ def test_formatter_caps_large_link_metadata_even_when_body_is_empty() -> None:
         links=[f"https://example.com/{index}/" + "x" * 1_000 for index in range(25)],
     )
 
-    assert len(_format_tool_content("fetch", outcome, 8_000)) <= 8_000
+    assert len(format_tool_content("fetch", outcome, 8_000)) <= 8_000

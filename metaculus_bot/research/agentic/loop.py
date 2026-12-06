@@ -34,7 +34,7 @@ from typing import Any, Literal, get_args
 
 from pydantic import ValidationError
 
-from metaculus_bot.constants import GAP_FILL_V2_EVIDENCE_FINDING_MAX_CHARS
+from metaculus_bot.constants import GAP_FILL_V2_EVIDENCE_FINDING_MAX_CHARS, PEER_FORWARD_IMAGE_MAX
 from metaculus_bot.numeric.date_axis import to_epoch
 from metaculus_bot.question_types import QuestionType
 from metaculus_bot.research.agentic import python_tool
@@ -43,10 +43,11 @@ from metaculus_bot.research.agentic.dispatch import (
     _absorb_tool_results,
     _admit_tool_calls,
     _append_tool_messages,
-    _format_tool_content,
-    _parse_arguments,
     _tool_error_result,
+    format_tool_content,
+    parse_arguments,
 )
+from metaculus_bot.research.agentic.driver_prompt import workspace_file_brief
 from metaculus_bot.research.agentic.gates import (
     _PLAN_REQUIRED_NUDGE,
     _actions_cite_fetch,  # noqa: F401  # re-export: tests/test_agentic_loop.py imports it from this module
@@ -71,11 +72,11 @@ from metaculus_bot.research.agentic.loop_state import (
     _get_field,
     _LoopState,
     _must_conclude,
-    _replay_response_message,
     _ToolCall,
     _ToolExecutionResult,
     cache_token_usage,
     parse_replay_message,
+    replay_response_message,
 )
 from metaculus_bot.research.agentic.provenance import (
     _SPAN_JOINER_MAX_CHARS,  # noqa: F401  # re-export: tests/test_agentic_gates.py imports it from this module
@@ -91,6 +92,7 @@ from metaculus_bot.research.agentic.tool_schemas import (
     _INTERNAL_TOOL_TIMEOUT_S,
     _tool_schemas,
 )
+from metaculus_bot.research.agentic.tools import materialize_cached_file
 from metaculus_bot.research.agentic.types import (
     CallUsage,
     ContinuationContext,
@@ -106,9 +108,11 @@ from metaculus_bot.research.agentic.types import (
 from metaculus_bot.research.image_assets import ImageView
 from metaculus_bot.structured_output_schema import (
     BinaryStructured,
+    BlockType,
     DateStructured,
     MultipleChoiceStructured,
     NumericStructured,
+    PmfStructured,
     extract_json_block,
     parse_structured_block,
 )
@@ -296,6 +300,8 @@ async def _set_research_plan_tool(state: _LoopState, arguments: dict[str, Any], 
         len(sensitive_assumptions),
     )
     if forecast is not None:
+        if forecast.get("qtype") == "pmf" and config.bin_labels is not None:
+            forecast["bin_labels"] = config.bin_labels
         logger.info("%sGHOST_PRE_JSON: %s", state.log_prefix, json.dumps(forecast, separators=(",", ":")))
     elif raw_dry_run_forecast is not None:
         # Non-random loss, not just a suppressed line: see docs/agentic_gap_fill.md on pre-research forecasts.
@@ -325,6 +331,8 @@ async def _conclude_tool(
     state.pending_leads = pending_leads
     _apply_findings_telemetry(state, validation)
     state.explicit_conclude = True
+    if "forward_image_ids" in arguments:
+        state.forward_image_ids = [item for item in arguments["forward_image_ids"] if isinstance(item, str)]
     state.stop_loop = True
 
     lines = [f"Concluded with {banked} final finding(s) and {len(pending_leads)} pending lead(s)."]
@@ -390,7 +398,7 @@ async def _execute_one_tool_call(
     now: Callable[[], float],
 ) -> _ToolExecutionResult:
     try:
-        arguments = _parse_arguments(tool_call.arguments)
+        arguments = parse_arguments(tool_call.arguments)
     except (json.JSONDecodeError, ValueError) as exc:
         return _tool_error_result(tool_call, f"Invalid tool arguments: {exc}", config.max_result_chars)
 
@@ -417,7 +425,7 @@ async def _execute_one_tool_call(
     return _ToolExecutionResult(
         tool_call_id=tool_call.id,
         tool_name=tool_call.name,
-        content=_format_tool_content(tool_call.name, outcome, config.max_result_chars),
+        content=format_tool_content(tool_call.name, outcome, config.max_result_chars),
         method=outcome.method,
         provenance_urls=provenance_urls,
         provenance_text=provenance_text,
@@ -459,10 +467,16 @@ def _freeze_result(
     state.telemetry.pending_leads_count = len(state.pending_leads)
     state.telemetry.concluded_early = state.explicit_conclude and not state.telemetry.deadline_hit
     state.telemetry.wall_s = max(0.0, state.telemetry.wall_s)
+    cited = [finding.image_id for finding in state.findings if finding.evidence_kind == "image"]
+    requested = state.forward_image_ids if state.forward_image_ids is not None else cited
+    selected = list(dict.fromkeys(image_id for image_id in requested if image_id in state.delivered_image_ids))[
+        :PEER_FORWARD_IMAGE_MAX
+    ]
     return LoopResult(
         findings_markdown=findings_markdown,
         telemetry=state.telemetry,
         transcript=copy.deepcopy(state.messages),
+        peer_images=[state.image_views_by_id[image_id] for image_id in selected],
         image_views=list(state.image_views_by_id.values()),
         image_sources={image_id: sorted(sources) for image_id, sources in state.image_sources_by_id.items()},
         image_observations=copy.deepcopy(state.image_observations_by_id),
@@ -515,9 +529,10 @@ def _log_completion(state: _LoopState, log_prefix: str) -> None:
 
 # Derive supported types from the shared question-type definition.
 _GHOST_QTYPES: tuple[QuestionType, ...] = get_args(QuestionType)
+_GHOST_DRY_RUN_TYPES: tuple[BlockType, ...] = (*_GHOST_QTYPES, "pmf")
 
 
-def _declared_qtype(raw_text: str) -> QuestionType | None:
+def _declared_qtype(raw_text: str) -> BlockType | None:
     """Read the structured block's declared type before calling the matching parser."""
     raw = extract_json_block(raw_text)
     if raw is None:
@@ -529,13 +544,13 @@ def _declared_qtype(raw_text: str) -> QuestionType | None:
     if not isinstance(payload, dict):
         return None
     declared = payload.get("question_type")
-    return declared if declared in _GHOST_QTYPES else None
+    return declared if declared in _GHOST_DRY_RUN_TYPES else None
 
 
 def _parse_dry_run_forecast(raw_text: str) -> dict[str, Any] | None:
     """Parse a structured dry-run forecast into its telemetry representation."""
     declared_type = _declared_qtype(raw_text)
-    candidate_qtypes = (declared_type,) if declared_type is not None else _GHOST_QTYPES
+    candidate_qtypes = (declared_type,) if declared_type is not None else _GHOST_DRY_RUN_TYPES
     for qtype in candidate_qtypes:
         block = parse_structured_block(raw_text, qtype)
         if isinstance(block, BinaryStructured):
@@ -551,6 +566,8 @@ def _parse_dry_run_forecast(raw_text: str) -> dict[str, Any] | None:
         if isinstance(block, DateStructured):
             declared = {float(pct): to_epoch(moment) for pct, moment in block.declared_percentiles.items()}
             return {"qtype": "date", "declared_percentiles": declared, "median": declared.get(0.5)}
+        if isinstance(block, PmfStructured):
+            return {"qtype": "pmf", "bin_probs": {name: float(prob) for name, prob in block.bin_probs.items()}}
     return None
 
 
@@ -587,7 +604,7 @@ async def _run_loop_body(
     while not state.stop_loop and state.telemetry.steps < config.max_steps:
         response = await llm_call(state.messages, offered_tools)
         must_conclude = _must_conclude(state, config, now)
-        replay = _replay_response_message(response)
+        replay = replay_response_message(response)
         assistant_message = parse_replay_message(replay)
         state.messages.append(replay)
         _accumulate_cache_usage(state.telemetry, response, len(_extract_tool_calls(assistant_message)))
@@ -665,6 +682,18 @@ def _finalize_loop_exit(
     return result
 
 
+def _finish_workspace(
+    result: LoopResult | None,
+    workspace: python_tool.PythonWorkspace,
+    temporary_directory: tempfile.TemporaryDirectory[str],
+) -> None:
+    if result is not None and result.continuation_context is not None:
+        result.continuation_context.workspace = workspace
+        result.continuation_context._temp_dir = temporary_directory
+    else:
+        temporary_directory.cleanup()
+
+
 async def run_agentic_loop(
     system_prompt: str,
     user_brief: str,
@@ -676,7 +705,13 @@ async def run_agentic_loop(
     fallback_config: bool = False,
     now: Callable[[], float] | None = None,
     initial_images: list[ImageView] | None = None,
+    resolution_source_urls: list[str] | None = None,
 ) -> LoopResult:
+    temporary_directory = tempfile.TemporaryDirectory(prefix="agentic-python-", ignore_cleanup_errors=True)
+    workspace = python_tool.PythonWorkspace(Path(temporary_directory.name), max_result_chars=config.max_result_chars)
+    for url in resolution_source_urls or []:
+        materialize_cached_file(url, workspace, include_images=False)
+    user_brief += workspace_file_brief(workspace.sources)
     now_fn = now or time.monotonic
     base_call = llm_call or build_default_llm_call(config)
     state = _LoopState(
@@ -708,13 +743,10 @@ async def run_agentic_loop(
     for sources in state.image_sources_by_id.values():
         state.briefing_urls.update(url for source in sources if (url := _normalize_url(source)) is not None)
 
-    temporary_directory = tempfile.TemporaryDirectory(prefix="agentic-python-")
-
-    workspace_token = python_tool.workspace.set(
-        python_tool.PythonWorkspace(Path(temporary_directory.name), max_result_chars=config.max_result_chars)
-    )
+    workspace_token = python_tool.workspace.set(workspace)
+    result: LoopResult | None = None
     try:
-        return await asyncio.wait_for(
+        result = await asyncio.wait_for(
             _run_loop_body(
                 state=state,
                 tools=tools,
@@ -737,7 +769,7 @@ async def run_agentic_loop(
             logger.exception("%sAgentic loop hit a non-deadline TimeoutError; soft-failing", log_prefix)
             # Newline-sanitize: the marker regex captures error= to end-of-line.
             state.telemetry.error = repr(exc).replace("\n", " ")
-        return _finalize_loop_exit(
+        result = _finalize_loop_exit(
             state,
             now_fn,
             log_prefix,
@@ -749,7 +781,7 @@ async def run_agentic_loop(
         logger.exception("%sAgentic loop failed; soft-failing to banked findings if any", log_prefix)
         # error= is the only field separating a crash from an idle run; sanitize for the marker regex.
         state.telemetry.error = repr(exc).replace("\n", " ")
-        return _finalize_loop_exit(
+        result = _finalize_loop_exit(
             state,
             now_fn,
             log_prefix,
@@ -759,7 +791,9 @@ async def run_agentic_loop(
         )
     finally:
         python_tool.workspace.reset(workspace_token)
-        temporary_directory.cleanup()
+        _finish_workspace(result, workspace, temporary_directory)
+    assert result is not None
+    return result
 
 
 __all__ = ["LlmCall", "run_agentic_loop"]

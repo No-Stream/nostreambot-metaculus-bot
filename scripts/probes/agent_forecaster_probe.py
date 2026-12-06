@@ -22,13 +22,14 @@ from forecasting_tools.ai_models import general_llm as ft_general_llm
 
 from metaculus_bot.aggregation_strategies import AggregationStrategy
 from metaculus_bot.cli import _forecast_with_callback_drain
+from metaculus_bot.constants import CONTINUATION_MAX_PYTHON_CALLS
 from metaculus_bot.credit_telemetry import (
     install_role_spend_tracker,
     log_role_spend,
     reset_role_spend,
     role_spend_rows,
 )
-from metaculus_bot.forecaster import TemplateForecaster
+from metaculus_bot.forecaster import CONTINUATION_INSTRUCTION, TemplateForecaster
 from metaculus_bot.llm_configs import (
     ASTRA_FORECASTER,
     DISAGREEMENT_ANALYZER_LLM,
@@ -144,10 +145,16 @@ def _usage_dict(response: Any) -> dict[str, Any]:
 
 
 def _message_is_continuation(messages: list[dict[str, Any]]) -> bool:
-    content = messages[-1]["content"]
-    if isinstance(content, str):
-        return content.startswith("Research is over; now forecast the question.")
-    return content[0]["text"].startswith("Research is over; now forecast the question.")
+    instruction = CONTINUATION_INSTRUCTION.format(max_calls=CONTINUATION_MAX_PYTHON_CALLS)
+    for message in messages:
+        if message["role"] != "user":
+            continue
+        content = message["content"]
+        if isinstance(content, list):
+            content = next((part["text"] for part in content if part["type"] == "text"), "")
+        if content.startswith(instruction):
+            return True
+    return False
 
 
 @dataclass
@@ -235,7 +242,12 @@ async def run_question(bot: TemplateForecaster, question: MetaculusQuestion) -> 
         patch.object(ft_general_llm, "acompletion", capture.capture_member_completion),
         patch.object(bot, "run_research_with_loop", capture.capture_research),
     ):
-        reports = await _forecast_with_callback_drain(lambda: bot.forecast_questions([question]))
+        try:
+            reports = await _forecast_with_callback_drain(lambda: bot.forecast_questions([question]))
+        finally:
+            for captured_result in capture.loop_results:
+                if captured_result.continuation_context is not None:
+                    captured_result.continuation_context.cleanup()
     elapsed = time.monotonic() - started
     log_role_spend()
 

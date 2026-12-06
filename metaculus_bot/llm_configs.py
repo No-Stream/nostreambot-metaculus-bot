@@ -97,7 +97,7 @@ def _forecaster_slot(model: str, **kwargs: Any) -> GeneralLlm:
 # result is in docs/operations.md "Season-start checklist". Any change here is a config-era
 # boundary for residual analysis: one merge, labelled in performance_analysis/eras.py.
 SOL_FORECASTER = _forecaster_slot("openrouter/openai/gpt-6.1-sol", reasoning={"effort": "high"})
-# Medium matches the research loop, whose conversation this member continues to forecast.
+# High matches GAP_FILL_V2_DEFAULT_CONFIG, whose conversation this member continues to forecast.
 OPUS_FORECASTER = _forecaster_slot("openrouter/anthropic/claude-opus-5.5", reasoning={"effort": "high"})
 ASTRA_FORECASTER = _forecaster_slot("openrouter/openai/gpt-6.2-astra", reasoning={"effort": "high"})
 FORECASTER_LLMS: list[GeneralLlm] = [SOL_FORECASTER, OPUS_FORECASTER, ASTRA_FORECASTER]

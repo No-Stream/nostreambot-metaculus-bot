@@ -576,7 +576,12 @@ def resolution_source_provider(is_benchmarking: bool = False, *, fast_path: bool
         record_provider_detail(
             qid,
             "resolution_source",
-            {"sources": _fetch_result_sources(results), "counts": _rung_counts(results), "image_urls": image_urls},
+            {
+                "sources": _fetch_result_sources(results),
+                "counts": _rung_counts(results),
+                "image_urls": image_urls,
+                "fetched_urls": [r.url for r in results if r.status == "success"],
+            },
         )
         return resolution_presentation.format_resolution_sections(results, datetime.now(UTC))
 

@@ -5,7 +5,7 @@ v2 transcripts (2026-09-09 fetch-gap inventory), because EDGAR's fair-access pol
 User-Agent naming the caller and a contact address rather than a browser fingerprint, and the same
 facts are served as JSON by data.sec.gov anyway. This module is the client: filing history by CIK or
 ticker (submissions), XBRL company facts and cross-filer frames, EDGAR full-text search, and the
-primary document of a filing. Standalone; no research ladder calls it yet.
+primary document of a filing. The known-API registry dispatches it at fetch-ladder rung 0.
 
 Fair access as implemented here: every request carries ``User-Agent: <identity> <contact email>``
 with the email read from ``SEC_EDGAR_CONTACT_EMAIL`` when the session opens, and no session opens

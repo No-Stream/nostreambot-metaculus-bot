@@ -310,7 +310,7 @@ def _record_conditional_skip(
     if skip_reason == "spread_undefined":
         logger.warning(
             "Conditional stacking SKIPPED: spread was UNMEASURABLE for question %s "
-            "(see the SPREAD_UNDEFINED warning above); routing to MEDIAN without a "
+            "(see the SPREAD_UNDEFINED warning above); routing to MEAN without a "
             "disagreement measurement",
             qid,
         )

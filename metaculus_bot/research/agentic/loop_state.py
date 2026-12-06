@@ -87,6 +87,7 @@ class _LoopState:
     image_sources_by_id: dict[str, set[str]] = field(default_factory=dict)
     image_observations_by_id: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     delivered_image_ids: set[str] = field(default_factory=set)
+    forward_image_ids: list[str] | None = None
     delivered_evidence: dict[str, DeliveredEvidence] = field(default_factory=dict)
     next_evidence_number: int = 1
     next_finding_number: int = 1
@@ -143,7 +144,7 @@ def cache_token_usage(response: Any) -> tuple[int, int]:
 
 
 def parse_response_message(response: Any) -> dict[str, Any]:
-    return parse_replay_message(_replay_response_message(response))
+    return parse_replay_message(replay_response_message(response))
 
 
 def parse_replay_message(message: dict[str, Any]) -> dict[str, Any]:
@@ -160,7 +161,7 @@ def parse_replay_message(message: dict[str, Any]) -> dict[str, Any]:
     return assistant
 
 
-def _replay_response_message(response: Any) -> dict[str, Any]:
+def replay_response_message(response: Any) -> dict[str, Any]:
     choices = _get_field(response, "choices")
     if not isinstance(choices, list) or not choices:
         raise ValueError("LLM response missing choices[0].message")

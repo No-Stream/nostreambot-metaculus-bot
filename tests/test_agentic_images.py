@@ -76,6 +76,82 @@ def _image_blocks_from_messages(messages: list[dict[str, Any]]) -> list[dict[str
     ]
 
 
+class TestPeerImageSelection:
+    @pytest.mark.asyncio
+    async def test_step_limit_defaults_to_banked_image_findings(self):
+        image = _image("https://charts.example/limited.png")
+        finding = {
+            "claim": "The endpoint is 42.",
+            "source_url": image.source_url,
+            "evidence_kind": "image",
+            "image_id": image.image_id,
+            "visual_observation": "The endpoint reads 42.",
+        }
+
+        async def view_image(**_: Any) -> ToolOutcome:
+            return ToolOutcome(content_markdown="image", method="image_local", image_views=[image])
+
+        fake = FakeLlm(
+            [
+                _response(tool_calls=[_plan_call()]),
+                _response(tool_calls=[_tool_call("view", "view_image", {})]),
+                _response(tool_calls=[_tool_call("record", "record_findings", {"findings": [finding]})]),
+            ]
+        )
+        result = await run_agentic_loop(
+            "system", "brief", [_tool_spec("view_image", view_image)], _config(max_steps=3), llm_call=fake
+        )
+        assert result.peer_images == [image]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "selection", [None, [], [{"image_id": "x"}, "i1"], ["uncited", "i3", "missing", "i3", "i2", "i1", "i0"]]
+    )
+    async def test_selected_images_are_delivered_unique_and_capped(self, selection):
+        images = [_image(f"https://charts.example/{i}.png", image_id=f"i{i}") for i in range(4)]
+        images.append(_image("https://charts.example/uncited.png", image_id="uncited"))
+        findings = [
+            {
+                "claim": f"Chart {i} ends at {i}.",
+                "source_url": image.source_url,
+                "evidence_kind": "image",
+                "image_id": image.image_id,
+                "visual_observation": f"Endpoint {i}.",
+            }
+            for i, image in enumerate(images[:4])
+        ]
+
+        async def view_image(**_: Any) -> ToolOutcome:
+            return ToolOutcome(content_markdown="images", method="image_local", image_views=images)
+
+        arguments = {} if selection is None else {"forward_image_ids": selection}
+        fake = FakeLlm(
+            [
+                _response(tool_calls=[_plan_call()]),
+                _response(tool_calls=[_tool_call("view", "view_image", {})]),
+                _response(tool_calls=[_tool_call("record", "record_findings", {"findings": findings})]),
+                _response(tool_calls=[_tool_call("done", "conclude", arguments)]),
+            ]
+        )
+        result = await run_agentic_loop(
+            "system",
+            "brief",
+            [_tool_spec("view_image", view_image)],
+            _config(max_conclude_gate_rejections=0),
+            llm_call=fake,
+        )
+        expected = (
+            ["i0", "i1", "i2"]
+            if selection is None
+            else (
+                ["i1"]
+                if selection and isinstance(selection[0], dict)
+                else (["uncited", "i3", "i2"] if selection else [])
+            )
+        )
+        assert [image.image_id for image in result.peer_images] == expected
+
+
 @pytest.mark.asyncio
 async def test_image_follows_all_tool_messages_and_reaches_same_driver_next_turn() -> None:
     image = _image("https://charts.example/a.png")

@@ -179,6 +179,7 @@ MARKER_SPECS: list[MarkerSpec] = [
         ),
         qid_kind=QID_KIND_POST_ID,  # agentic_gap_fill.py log_prefix = question.page_url (post id)
     ),
+    # forecast_json includes optional bin_labels in grid order for per-bin dry runs.
     MarkerSpec(
         "ghost_pre_json",
         re.compile(r"(?:question=(?P<question>\S+)\s+)?GHOST_PRE_JSON:\s*(?P<forecast_json>\{.*\})\s*$"),
@@ -379,6 +380,10 @@ MARKER_SPECS: list[MarkerSpec] = [
         "fred_unknown_series",
         # Why: splits an invented id from a dead FRED link. Receipt: docs/telemetry_markers.md "FRED_UNKNOWN_SERIES".
         re.compile(r"FRED_UNKNOWN_SERIES:\s*series_id=(?P<series_id>\S+)\s+proposed_by=(?P<proposed_by>\S+)"),
+    ),
+    MarkerSpec(
+        "continuation_python",
+        re.compile(r"CONTINUATION_PYTHON:\s*continuation_python_calls=(?P<continuation_python_calls>\d+)"),
     ),
     MarkerSpec("asknews_out_of_credits", re.compile(r"ASKNEWS_OUT_OF_CREDITS:\s*provider=(?P<provider>\S+)")),
     MarkerSpec(

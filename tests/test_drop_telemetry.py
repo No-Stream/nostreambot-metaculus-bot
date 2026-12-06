@@ -73,7 +73,7 @@ class TestDropSiteAttribution:
         bot = _bot_with_distinct_forecasters(["prov/model-slow"], min_forecasters_to_publish=1)
         monkeypatch.setattr("metaculus_bot.forecaster.FORECASTER_SOFT_DEADLINE", 0.05)
 
-        async def slow_make_prediction(question, research, llm, chart_b64=None):
+        async def slow_make_prediction(question, research, llm, chart_b64=None, *, peer_images=()):
             await asyncio.sleep(5)
             return ReasonedPrediction(prediction_value=0.5, reasoning="never")
 
@@ -102,7 +102,7 @@ class TestDropSiteAttribution:
         reuses llm_retry's own classifier so telemetry agrees with retry."""
         bot = _bot_with_distinct_forecasters(["prov/model-a", "prov/model-b"], min_forecasters_to_publish=1)
 
-        async def per_model(question, research, llm, chart_b64=None):
+        async def per_model(question, research, llm, chart_b64=None, *, peer_images=()):
             if llm.model == "prov/model-a":
                 return ReasonedPrediction(prediction_value=0.5, reasoning="ok")
             raise exc
@@ -125,7 +125,7 @@ class TestDropSiteAttribution:
         monkeypatch.setattr("metaculus_bot.stacking_route.WALL_CLOCK_STACKING_MIN_BUDGET", 0.0)
         bot = _bot_with_distinct_forecasters(["prov/model-fast", "prov/model-slow"], min_forecasters_to_publish=1)
 
-        async def mixed(question, research, llm, qid, chart_b64=None):
+        async def mixed(question, research, llm, qid, chart_b64=None, *, peer_images=()):
             if llm.model == "prov/model-fast":
                 return ReasonedPrediction(prediction_value=0.5, reasoning="ok")
             await asyncio.sleep(10)

@@ -6,7 +6,7 @@ No LLM anywhere. Two paths, in precedence order:
   (b) a conservative curated title-keyword registry.
 Ambiguous → None + log. Two Yahoo tickers with relative-return wording → a
 relative-return spread route; other two-ticker framings (a ratio, a price difference, or a
-single ticker's level) skip — a mean-zero relative-log-return band in percentage points is
+single ticker's level) skip — a relative simple-return band in percentage points is
 wrong-unit for those.
 
 ``route_question`` is the entry point and ``_Route`` is what it returns. The estimator math
@@ -47,7 +47,7 @@ _MARKDOWN_ESCAPE_RE = re.compile(r"\\([_&.\-#()])")
 # "Highest / peak / maximum" framings resolve on the forward-window max, not the
 # period-end level.
 _MAX_KEYWORD_RE = re.compile(r"\b(highest|peak|maximum|max)\b", re.IGNORECASE)
-# The two-ticker spread route builds a mean-zero relative-log-return band in percentage
+# The two-ticker spread route builds a relative simple-return band in percentage
 # points. That is the right quantity ONLY for the relative-return family ("X's returns
 # exceed Y's"). A two-ticker question asking for a ratio, a price difference, or a single
 # ticker's level resolves in a different unit entirely (a ~85x ratio, dollars), so the
@@ -326,6 +326,7 @@ _TEMPLATE_REGISTRY: tuple[_TemplateEntry, ...] = (
         "BTC-USD",
         "yfinance",
         "Bitcoin price ($)",
+        require_any_keywords=("price", "value"),
     ),
     _TemplateEntry(
         ("gold price", "price of gold", "spot gold", "gold futures"),
@@ -500,7 +501,11 @@ def _single_spec(series_id: str, source: Literal["fred", "yfinance"], text: str)
         # point-in-time, which is leakage-safe (see FRED_NON_REVISING_SERIES).
         revises = series_id.upper() not in FRED_NON_REVISING_SERIES
         return SeriesSpec(source="fred", series_id=series_id, revises=revises)
-    column: YfColumn = "High" if _wants_max(text) else "Close"
+    column: YfColumn = (
+        "High"
+        if _wants_max(text) and not re.search(r"\bclos(?:e|ing)\b", text.split("\n", 1)[0], re.IGNORECASE)
+        else "Close"
+    )
     return SeriesSpec(source="yfinance", series_id=series_id, column=column)
 
 
@@ -557,7 +562,9 @@ def _single_url_route(
     lowered = text.lower()
     spec = _single_spec(series_id, source, text)
     entry = _registry_entry_for_series(series_id, source, lowered)
-    if entry is not None and entry.derivation != "level" and not _entry_quantity_ok(entry, lowered):
+    gated = entry is not None and (entry.derivation != "level" or bool(entry.require_any_keywords))
+    gate_text = question_text.lower() if entry is not None and entry.derivation == "level" else lowered
+    if entry is not None and gated and not _entry_quantity_ok(entry, gate_text):
         logger.info(
             "ts_anchor: URL-cited %s carries registry derivation %r but the question text lacks the "
             "matching quantity language (or hits an exclude) — skipping to avoid a wrong-units band",
@@ -621,7 +628,7 @@ def _route_question_impl(question: MetaculusQuestion) -> tuple[_Route | None, st
     total_ids = len(fred) + len(tickers)
     if total_ids >= 1:
         if len(tickers) == 2 and not fred:
-            # The spread band is a mean-zero relative-log-return in pp — right only for the
+            # The spread band is a relative simple-return difference in pp — right only for the
             # relative-return family. Skip a ratio / price-difference / single-level
             # two-ticker question rather than inject a wrong-unit band.
             spread_ref = f"{tickers[0]}/{tickers[1]}"

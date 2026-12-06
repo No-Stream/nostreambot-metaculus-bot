@@ -31,7 +31,7 @@ Every question goes through `ResearchOrchestrator.run_research`
    header (`provider_header`, `research/section_format.py`) and the sections
    are joined with `---` rules. Any stray `#`/`##` heading inside a provider's
    body is demoted two levels so it never competes with the section headers.
-5. **Agentic research loop.** Opus 5.5 at medium effort researches the assembled
+5. **Agentic research loop.** Opus 5.5 at high effort researches the assembled
    bundle with tools including Python, then forecasts by continuing the same
    conversation. Gap-fill v1 was removed (backlog decision-43). Astra and Sol
    read the bundle and Opus's peer transcript.
@@ -1800,6 +1800,22 @@ the series' own past. The Phase-A offline replay found CV-gated model picks beat
 out-of-sample only 43% of the time, while the naive empirical band was sharper and
 better tail-calibrated, so this ships the naive band on purpose.
 
+Maximum questions use a window from the title or resolution criteria that ends within a
+week before scheduled resolution: a dated range such as `(Dec 7 - Dec 18)` first, then a
+named month, quarter or year ("in December 2026", "Q4 2026", "in 2026", "this year").
+Before the window opens, each historical window skips the latest observation and the
+trading days still to come before the window, then takes the maximum over the window's
+length. After it opens, the observed maximum is a lower bound and the band covers the
+remaining days. An all-time maximum uses the maximum of fetched history as a lower bound. A
+maximum question whose window cannot be established gets no section, because a band
+without the realized floor can sit below a maximum already observed. A window that ends on
+the fetch date is still open, since that day's bar may still be trading. Trading-day
+horizons count weekdays and do not account for exchange holidays.
+
+Relative-return spreads require a known window. They use adjusted closes and simple returns
+from the last trading day before the window, in percentage points. Once the window starts,
+the band compounds historical remaining-period returns onto each leg's realized return.
+
 It is the *first* backtest-safe research provider: instead of hard-disabling under
 benchmarking, it pins `as_of` to the question's `open_time` and fetches
 point-in-time up to that date (ALFRED vintages for revising macro series), so the
@@ -1955,6 +1971,10 @@ not a broader catch here.
 
 ### Known-API registry (`research/known_api/`; wired into the ladder and gap-fill)
 
+FRED and Yahoo tool calls retain the cleaned requested series as a workspace CSV, separately from
+the bounded display. The CSV retains at most `KNOWN_API_CSV_MAX_ROWS` observations, newest first by retention. First-pass
+resolution-source files retained in the fetch cache are mounted for the research loop.
+
 A URL whose host the registry recognises is answered by that host's public API rather than
 fetched as a web page: no LLM, no paid key, the same client code the research providers already
 use. It was built to fill rung 0 of the shared fetch ladder (the `policy.known_api` seat) and to
@@ -2036,7 +2056,7 @@ CSV/XLS and the `query1` chart endpoint, and the fetcher's skip accepts the regi
 ## Agentic research loop
 
 Gap-fill v1 was removed under backlog decision-43. The current loop runs Opus 5.5
-at medium effort, with a bounded tool budget and wall deadline. Its tools include
+at high effort, with a bounded tool budget and wall deadline. Its tools include
 Python execution (`run_python`) so it can compute from retrieved data. The loop
 adds a findings section to the research bundle and returns the conversation for
 Opus to continue into its forecast. Astra and Sol receive the bundle plus the

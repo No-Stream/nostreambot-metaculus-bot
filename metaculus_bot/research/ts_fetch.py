@@ -48,8 +48,7 @@ import requests
 import yfinance
 from yfinance.exceptions import YFException
 
-from metaculus_bot.constants import TS_ANCHOR_HTTP_TIMEOUT
-from metaculus_bot.research.http_fetch import BROWSER_HEADERS
+from metaculus_bot.constants import PROJECT_USER_AGENT, TS_ANCHOR_HTTP_TIMEOUT
 
 logger = logging.getLogger(__name__)
 
@@ -281,12 +280,14 @@ def _fetch_yfinance_csv(spec: SeriesSpec, start: date, ceiling: date) -> bytes:
 def _http_get_response(url: str, params: dict[str, str]) -> tuple[int, bytes]:
     """Single HTTP transport seam, returning status and body after closing the response."""
     _politeness_gate()
-    with requests.get(url, params=params, headers=BROWSER_HEADERS, timeout=HTTP_TIMEOUT_S) as response:
+    with requests.get(
+        url, params=params, headers={"User-Agent": f"{PROJECT_USER_AGENT} requests"}, timeout=HTTP_TIMEOUT_S
+    ) as response:
         return response.status_code, response.content
 
 
 def _http_get(url: str, params: dict[str, str]) -> bytes:
-    """Single HTTP seam: politeness pacing + browser UA + status check. Tests mock this."""
+    """Single HTTP seam: politeness pacing, project identity and status check. Tests mock this."""
     try:
         status_code, content = _http_get_response(url, params)
     except requests.RequestException as exc:

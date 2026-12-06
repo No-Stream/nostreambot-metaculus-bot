@@ -1,6 +1,8 @@
 import asyncio
 import logging
+import tempfile
 from collections.abc import Generator
+from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
 from unittest.mock import AsyncMock, patch
@@ -12,7 +14,7 @@ from metaculus_bot.aggregation_strategies import AggregationStrategy
 from metaculus_bot.constants import GAP_FILL_V2_FALLBACK_CONFIG
 from metaculus_bot.forecaster import ContinuationForecaster, TemplateForecaster
 from metaculus_bot.llm_configs import FORECASTER_LLMS, MANTIC_FALLBACK_FORECASTER, OPUS_FORECASTER
-from metaculus_bot.research.agentic import run_agentic_loop
+from metaculus_bot.research.agentic import python_tool, run_agentic_loop
 from metaculus_bot.research.agentic.types import ContinuationContext, LoopResult, LoopTelemetry, ResearchLoopResult
 from metaculus_bot.research.agentic_gap_fill import _exit_cause, run_gap_fill_v2
 from metaculus_bot.research.gap_fill_stages import run_gap_fill_passes
@@ -25,6 +27,91 @@ from tests.pipeline_test_helpers import CANNED_BINARY_REASONING, make_e2e_bot, m
 
 
 class TestResearchLoopFallback:
+    @pytest.mark.asyncio
+    async def test_cancelled_fanout_waits_for_member_cleanup(self):
+        bot = make_e2e_bot(AggregationStrategy.MEAN, min_forecasters_to_publish=1)
+        bot._forecaster_llms = [OPUS_FORECASTER]
+        started = asyncio.Event()
+        cleaned = asyncio.Event()
+        budget = QuestionTimeBudget(
+            total_s=5, started_at=asyncio.get_running_loop().time(), close_time=None, close_limited=True
+        )
+
+        async def member() -> ReasonedPrediction:
+            try:
+                started.set()
+                await asyncio.Event().wait()
+                return ReasonedPrediction(prediction_value=0.3, reasoning="forecast")
+            finally:
+                await asyncio.sleep(0)
+                cleaned.set()
+
+        task = asyncio.create_task(bot._gather_predictions_with_wall_clock([member()], 1, budget))
+        await started.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert cleaned.is_set()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("cancelled", [True, False])
+    async def test_fanout_cleanup_on_cancellation_and_budget_skip(self, cancelled):
+        temporary = tempfile.TemporaryDirectory()
+        directory = Path(temporary.name)
+        context = ContinuationContext([], [], FakeLlm([]), OPUS_FORECASTER.model, _temp_dir=temporary)
+        bot = make_e2e_bot(AggregationStrategy.MEAN, min_forecasters_to_publish=1)
+        bot._forecaster_llms = [OPUS_FORECASTER]
+        gather = AsyncMock(side_effect=asyncio.CancelledError) if cancelled else AsyncMock(return_value=([], [], None))
+        with (
+            patch.object(bot, "_get_notepad", return_value=SimpleNamespace(total_research_reports_attempted=0)),
+            patch.object(bot, "_prepare_forecast_tasks", return_value=("research", [], context)),
+            patch.object(bot, "_gather_predictions_with_wall_clock", gather),
+            pytest.raises(asyncio.CancelledError if cancelled else RuntimeError),
+        ):
+            await bot._research_and_make_predictions(make_real_binary_question())
+        assert not directory.exists()
+
+    @pytest.mark.asyncio
+    async def test_orchestrator_drops_workspace(self):
+        temporary = tempfile.TemporaryDirectory()
+        directory = Path(temporary.name)
+        context = ContinuationContext([], [], FakeLlm([]), OPUS_FORECASTER.model, _temp_dir=temporary)
+        result = ResearchLoopResult(OPUS_FORECASTER.model, "concluded", "", "", context)
+        bot = make_e2e_bot(AggregationStrategy.MEAN, min_forecasters_to_publish=1)
+        with patch.object(bot._research, "run_research_with_loop", AsyncMock(return_value=("research", result))):
+            assert await bot._research.run_research(make_real_binary_question()) == "research"
+        assert not directory.exists()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("remaining", [100.0, 1000.0])
+    async def test_discarded_primary_workspace_is_cleaned(self, remaining, monkeypatch):
+        monkeypatch.setenv("GAP_FILL_V2_ENABLED", "true")
+        temporary = tempfile.TemporaryDirectory()
+        directory = Path(temporary.name)
+        context = ContinuationContext([], [], FakeLlm([]), OPUS_FORECASTER.model, _temp_dir=temporary)
+        primary = LoopResult("", LoopTelemetry(error="failure"), [], continuation_context=context)
+        fallback = LoopResult("", LoopTelemetry(tool_calls=1), [])
+        with patch(
+            "metaculus_bot.research.agentic_gap_fill.run_agentic_loop", AsyncMock(side_effect=[primary, fallback])
+        ):
+            await run_gap_fill_v2(
+                make_real_binary_question(), "bundle", is_benchmarking=False, remaining_research_s=lambda: remaining
+            )
+        assert not directory.exists()
+
+    @pytest.mark.asyncio
+    async def test_loop_error_without_context_cleans_workspace(self):
+        paths = []
+
+        async def fail(_messages, _tools):
+            paths.append(python_tool.workspace.get().path)
+            raise ValueError("transport failed")
+
+        result = await run_agentic_loop("system", "user", [], loop_config(), llm_call=fail)
+        assert result.continuation_context is None
+        assert paths
+        assert not paths[0].exists()
+
     @pytest.mark.asyncio
     @pytest.mark.parametrize("reason", ["error", "zero_tool_calls", "refusal"])
     async def test_failed_loop_runs_fallback(self, reason, monkeypatch, caplog):
@@ -89,7 +176,7 @@ class TestManticSubstitute:
         )
         fallback_started = asyncio.Event()
 
-        async def predict(_question, _research, llm, _chart):
+        async def predict(_question, _research, llm, _chart, *, peer_images=()):
             if llm is OPUS_FORECASTER:
                 raise ValueError("primary failed")
             fallback_started.set()
@@ -118,7 +205,7 @@ class TestManticSubstitute:
         question = make_real_binary_question()
         budget = QuestionTimeBudget(total_s=0.1, started_at=0, close_time=None, close_limited=True)
 
-        async def predict(_question, _research, llm, _chart):
+        async def predict(_question, _research, llm, _chart, *, peer_images=()):
             if llm is OPUS_FORECASTER:
                 try:
                     await asyncio.Event().wait()
@@ -169,7 +256,7 @@ class TestManticSubstitute:
         budget = QuestionTimeBudget(total_s=2200, started_at=0, close_time=None, close_limited=True)
         calls = []
 
-        async def predict(_question, research, llm, _chart):
+        async def predict(_question, research, llm, _chart, *, peer_images=()):
             calls.append((research, llm))
             if llm is OPUS_FORECASTER and fails:
                 raise ValueError("failed")
@@ -180,7 +267,7 @@ class TestManticSubstitute:
             patch.object(bot, "_make_prediction", side_effect=predict),
             caplog.at_level(logging.WARNING),
         ):
-            _, tasks = await bot._prepare_forecast_tasks(question, budget)
+            _, tasks, _ = await bot._prepare_forecast_tasks(question, budget)
             assert await tasks[0] == "forecast"
         assert (len(calls) == 2) == fails
         if fails:
@@ -201,7 +288,7 @@ class TestOtherManticRoster:
             patch.object(bot, "run_research_with_loop", new=AsyncMock(return_value=("bundle", None))),
             patch.object(bot, "_make_prediction", new=AsyncMock(side_effect=ValueError("failed"))) as predict,
         ):
-            _, tasks = await bot._prepare_forecast_tasks(question, budget)
+            _, tasks, _ = await bot._prepare_forecast_tasks(question, budget)
             with pytest.raises(ValueError, match="failed"):
                 await tasks[0]
         assert predict.await_count == 1
@@ -314,7 +401,7 @@ class TestFallbackFeedsMembers:
             )
             return outcome.research, outcome.v2_result
 
-        async def predict(_question, text, llm, _chart):
+        async def predict(_question, text, llm, _chart, *, peer_images=()):
             seen.append((text, llm.model))
             return "forecast"
 
@@ -323,7 +410,7 @@ class TestFallbackFeedsMembers:
             patch.object(bot, "run_research_with_loop", side_effect=research),
             patch.object(bot, "_make_prediction", side_effect=predict),
         ):
-            comment_research, tasks = await bot._prepare_forecast_tasks(question, budget)
+            comment_research, tasks, _ = await bot._prepare_forecast_tasks(question, budget)
             assert await asyncio.gather(*tasks) == ["forecast"] * 3
         assert runner.await_count == 2
         assert "terra evidence" not in comment_research
@@ -354,7 +441,7 @@ class TestFallbackFeedsMembers:
             patch.object(bot, "run_research_with_loop", side_effect=research),
             patch.object(bot, "_make_prediction", predict),
         ):
-            _, tasks = await bot._prepare_forecast_tasks(make_real_binary_question(), budget)
+            _, tasks, _ = await bot._prepare_forecast_tasks(make_real_binary_question(), budget)
             assert await asyncio.gather(*tasks) == ["forecast"] * 3
         assert runner.await_count == 1
         assert predict.await_count == 3
@@ -381,11 +468,11 @@ class TestManticPublication:
             bot._forecaster_llms = [OPUS_FORECASTER]
             return bot
 
-        async def predict(self, question, research, llm_to_use=None, chart_b64=None):
+        async def predict(self, question, research, llm_to_use=None, chart_b64=None, *, peer_images=()):
             attempts.append(llm_to_use)
             if llm_to_use is not MANTIC_FALLBACK_FORECASTER:
                 raise ValueError("primary failed")
-            return await original_predict(self, question, research, llm_to_use, chart_b64)
+            return await original_predict(self, question, research, llm_to_use, chart_b64, peer_images=peer_images)
 
         monkeypatch.delenv("GAP_FILL_V2_REVERT_TO_TERRA", raising=False)
         monkeypatch.setattr(mantic_e2e_harness, "_stub_research", research)
@@ -438,7 +525,7 @@ class TestLoopSkippedForecast:
             patch.object(bot, "run_research_with_loop", side_effect=research),
             patch.object(bot, "_make_prediction", predict),
         ):
-            _, tasks = await bot._prepare_forecast_tasks(question, budget)
+            _, tasks, _ = await bot._prepare_forecast_tasks(question, budget)
             assert await tasks[0] == "forecast"
         assert runner.await_count == 0
         assert predict.await_count == 1
@@ -456,7 +543,7 @@ class TestCloseLimitedSurvivors:
         budget = QuestionTimeBudget(total_s=2200, started_at=0, close_time=None, close_limited=True)
         question = make_real_binary_question()
 
-        async def predict(_question, _research, llm, _chart):
+        async def predict(_question, _research, llm, _chart, *, peer_images=()):
             if llm is FORECASTER_LLMS[2]:
                 raise ValueError("unavailable on both keys")
             return ReasonedPrediction(prediction_value=0.3, reasoning=f"Model: {llm.model}")
@@ -465,7 +552,7 @@ class TestCloseLimitedSurvivors:
             patch.object(bot, "run_research_with_loop", new=AsyncMock(return_value=("bundle", None))),
             patch.object(bot, "_make_prediction", side_effect=predict),
         ):
-            _, tasks = await bot._prepare_forecast_tasks(question, budget)
+            _, tasks, _ = await bot._prepare_forecast_tasks(question, budget)
             assert question.id_of_question is not None
             predictions, errors, _ = await bot._gather_predictions_with_wall_clock(
                 tasks, question.id_of_question, budget
@@ -489,7 +576,7 @@ class TestCloseLimitedSurvivors:
                 OPUS_FORECASTER.model, cause, "findings", "transcript", context
             )
 
-        async def predict(_question, _research, llm, _chart):
+        async def predict(_question, _research, llm, _chart, *, peer_images=()):
             seen.append(llm)
             return "forecast"
 
@@ -497,7 +584,7 @@ class TestCloseLimitedSurvivors:
             patch.object(bot, "run_research_with_loop", side_effect=research),
             patch.object(bot, "_make_prediction", side_effect=predict),
         ):
-            _, tasks = await bot._prepare_forecast_tasks(make_real_binary_question(), budget)
+            _, tasks, _ = await bot._prepare_forecast_tasks(make_real_binary_question(), budget)
             assert await tasks[0] == "forecast"
         assert len(seen) == 1
         assert isinstance(seen[0], ContinuationForecaster)

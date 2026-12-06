@@ -827,6 +827,7 @@ class TestWidenedDerivationVocabulary:
         ): "What will the {token} in seasonally adjusted nonfarm payroll employment be in August 2026?",
         ("CPIAUCSL", "mom_pct"): "What will US headline CPI inflation be for December 2026, on a {token} basis?",
         ("GASREGW", "monthly_avg"): "What will the price of regular gasoline be, {token} of April 2026?",
+        ("BTC-USD", "level"): "What will Bitcoin {token} be in December?",
     }
 
     def test_every_derivation_gate_token_in_the_registry_actually_routes(self):

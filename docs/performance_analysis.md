@@ -457,8 +457,8 @@ bot published its comment) and return the fields a round's tagging pass writes:
 | Field | Function | Values | Read by |
 |---|---|---|---|
 | `config_era` | `era_of` | `pre_flip`, `post_flip`, `triple_era`, `no_ts` | `era_gap` (its default `ERA_FIELD`), the clip sweep's era windows |
-| `triple_subera` | `triple_subera_of` | `triple_pre_market`, `triple_ranked_market`, `triple_time_budget`, `triple_fall_config` | the coarse pooling, where every fall merge is one bucket |
-| `triple_subera_fine` | `triple_subera_fine_of` | `pre_ft_unfreeze`, `ft_0292`, `july25`, `post_dry_key_fix`, `ranked_markets`, `time_budget`, `fall_config`, `fall_gpt6_opus55`, `fall_gpt61_sol`, `fall_gemini4_argon`, `fall_terra_research`, `fall_gemini4_hydrogen`, `fall_gemini4_carbon`, `fall_gemini4_argon_return`, `fall_four_member` | per-merge labels; the fall season's pooled read selects on the coarse field instead (below) |
+| `triple_subera` | `triple_subera_of` | `triple_pre_market`, `triple_ranked_market`, `triple_time_budget`, `triple_fall_config`, `triple_agent_forecaster` | the coarse pooling, where every fall merge is one bucket and the agent forecaster opens its own |
+| `triple_subera_fine` | `triple_subera_fine_of` | `pre_ft_unfreeze`, `ft_0292`, `july25`, `post_dry_key_fix`, `ranked_markets`, `time_budget`, `fall_config`, `fall_gpt6_opus55`, `fall_gpt61_sol`, `fall_gemini4_argon`, `fall_terra_research`, `fall_market_metadata`, `fall_gemini4_hydrogen`, `fall_gemini4_carbon`, `fall_gemini4_argon_return`, `fall_four_member`, `agent_forecaster` | per-merge labels; the fall season's pooled read selects on the coarse field instead (below) |
 | `ft_unfreeze_side` | `ft_unfreeze_side_of` | `pre_ft_0292`, `ft_0292` | the MC-clamp cuts |
 | `post_linters_merge` | `post_linters_merge_of` | `True` / `False` | provenance only |
 
@@ -467,7 +467,9 @@ contract: a renamed value breaks a standing instrument silently, so add a value 
 re-spelling one. A new sub-era is one appended row in `FINE_SUBERA_TABLE` (and a coarse row
 only if it deserves its own pooled bucket), which is why the three September merges share
 `triple_fall_config`: they landed inside three days, and separable rows would slice a period
-of near-constant config.
+of near-constant config. The agent-forecaster merge (`2f50b5b`, PR #89) does get a coarse row,
+`triple_agent_forecaster`, because it changed the research loop, the roster and the aggregation
+rule at once, so pooling it with the fall roster swaps would mix two pipelines in one arm.
 
 `tests/test_performance_analysis_eras.py` pins each instant against `git log -1 --format=%cI`
 on its merge sha and asserts that sha is on `main`'s first-parent history, so an assertion
@@ -2003,7 +2005,7 @@ multiple choice are compared on the median and the mean. Each rule's log score c
 `replay_subset_score`, and the probability it put on the outcome from `replay_subset_outcome_probability`, which reads
 the same aggregate, so the spot-peer change (`spot_peer_delta`, mean or blend against the median) and the score always
 describe one curve. Summaries never pool research source classes. Within each source class and family there are three
-cuts: every eligible question, the triple era, and the current four-member roster (the `fall_four_member` sub-era). Each cut reports the mean score, the mean of
+cuts: every eligible question, the triple era, and the four-member roster that preceded the agent forecaster (the `fall_four_member` sub-era). Each cut reports the mean score, the mean of
 the worst 10% of questions and the minimum for every rule, the summed change by where the outcome fell under the median
 (outside the range, the lower or upper 10% tail, or the centre), and the ten worst questions under the median. When a cut
 spans at least two tournaments and twenty questions it also gets the shared hierarchical paired fit

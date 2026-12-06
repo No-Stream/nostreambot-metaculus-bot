@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, Field, model_validator
@@ -20,6 +21,7 @@ from metaculus_bot.research.image_assets import ImageView
 
 if TYPE_CHECKING:
     from metaculus_bot.research.agentic.llm import LlmCall
+    from metaculus_bot.research.agentic.python_tool import PythonWorkspace
 
 
 class EvidencePassage(BaseModel):
@@ -181,6 +183,7 @@ class LoopConfig:
     max_conclude_gate_rejections: int = 2
     # The question ref the transport stamps on each call's ledger metadata, so PROMPT_SIZE_ALERT can name it.
     question_ref: str | None = None
+    bin_labels: tuple[str, ...] | None = None
 
 
 @dataclass(slots=True)
@@ -228,6 +231,13 @@ class ContinuationContext:
     tools_json: list[dict[str, Any]]
     llm_call: LlmCall
     driver_model: str
+    workspace: PythonWorkspace | None = None
+    _temp_dir: TemporaryDirectory[str] | None = None
+
+    def cleanup(self) -> None:
+        if self._temp_dir is not None:
+            self._temp_dir.cleanup()
+            self._temp_dir = None
 
 
 @dataclass(slots=True)
@@ -237,6 +247,7 @@ class ResearchLoopResult:
     findings: str
     peer_transcript: str
     continuation_context: ContinuationContext | None
+    peer_images: list[ImageView] = field(default_factory=list)
 
 
 @dataclass(slots=True)
@@ -245,6 +256,7 @@ class LoopResult:
     telemetry: LoopTelemetry
     transcript: list[dict[str, Any]]
     continuation_context: ContinuationContext | None = None
+    peer_images: list[ImageView] = field(default_factory=list)
     # Unique pixel payloads plus all source/final URL aliases needed by the asset manifest.
     image_views: list[ImageView] = field(default_factory=list)
     image_sources: dict[str, list[str]] = field(default_factory=dict)
