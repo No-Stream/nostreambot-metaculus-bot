@@ -420,6 +420,36 @@ class TestDerivedTargets:
 
 
 class TestRealizedMaxFloor:
+    @pytest.mark.parametrize(
+        ("ceiling", "expected_floor", "expected_horizon"),
+        [(date(2026, 12, 3), False, 10), (date(2026, 12, 4), False, 10), (date(2026, 12, 10), True, 6)],
+    )
+    def test_biweekly_window_controls_floor_and_horizon(self, monkeypatch, ceiling, expected_floor, expected_horizon):
+        q = _make_numeric_q(
+            question_text="What will be the maximum intraday value of the VIX over these biweekly periods in Q4 2026? (Dec 7 - Dec 18)",
+            open_time=datetime(2026, 12, 1, tzinfo=UTC),
+            scheduled_resolution_time=datetime(2026, 12, 18, 21, tzinfo=UTC),
+        )
+        series = _daily_positive_series("^VIX", end=ceiling.isoformat())
+        monkeypatch.setattr(ts, "fetch_series", lambda *args, **kwargs: series)
+        observed = {}
+        original = tsrender._band_section_lines
+
+        def capture(*args, **kwargs):
+            lines, band = original(*args, **kwargs)
+            observed.update(
+                horizon=kwargs["h"],
+                floor=tsrender._realized_max_floor(args[0], kwargs["window_start"], ceiling),
+                lines=lines,
+            )
+            return lines, band
+
+        monkeypatch.setattr(tsrender, "_band_section_lines", capture)
+        assert build_anchor_section(q, datetime.combine(ceiling, datetime.min.time(), tzinfo=UTC))
+        assert observed["horizon"] == expected_horizon
+        assert (observed["floor"] is not None) is expected_floor
+        assert len(observed["lines"]) == 1 + int(expected_floor)
+
     def test_floor_is_elapsed_window_max(self):
         idx = pd.date_range("2026-01-01", periods=10, freq="D")
         s = pd.Series([10.0, 12.0, 11.0, 15.0, 13.0, 9.0, 8.0, 7.0, 6.0, 5.0], index=idx)
@@ -428,11 +458,38 @@ class TestRealizedMaxFloor:
         assert floor == pytest.approx(15.0)
 
     def test_no_floor_when_window_not_yet_open(self):
-        # Benchmark path: window_start == ceiling -> no elapsed portion, no floor.
         idx = pd.date_range("2026-01-01", periods=5, freq="D")
         s = pd.Series([10.0, 12.0, 11.0, 15.0, 13.0], index=idx)
-        assert _realized_max_floor(s, window_start=date(2026, 1, 3), ceiling=date(2026, 1, 3)) is None
+        assert _realized_max_floor(s, window_start=date(2026, 1, 4), ceiling=date(2026, 1, 3)) is None
+        assert _realized_max_floor(s, window_start=date(2026, 1, 3), ceiling=date(2026, 1, 3)) == 11
         assert _realized_max_floor(s, window_start=None, ceiling=date(2026, 1, 3)) is None
+
+    def test_unknown_window_does_not_use_question_open_time(self, monkeypatch):
+        q = _make_numeric_q(question_text="What is the highest VIX value?", open_time=datetime(2026, 6, 1, tzinfo=UTC))
+        series = _daily_positive_series("^VIX")
+        monkeypatch.setattr(ts, "fetch_series", lambda *args, **kwargs: series)
+        captured = {}
+        original = ts._render_single
+
+        def capture(*args, **kwargs):
+            captured.update(kwargs)
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(ts, "_render_single", capture)
+        build_anchor_section(q, datetime(2026, 6, 30, tzinfo=UTC))
+        assert captured["window_start"] is None
+
+    @pytest.mark.parametrize(
+        "title",
+        [
+            "What will be the maximum intraday value of the VIX over these biweekly periods in Q4 2026? (Dec 7 - Dec 18)",
+            "How much will Nvidia's stock price returns exceed Microsoft's in these biweekly periods of Q4 2026? (Dec 7 - Dec 18)",
+            "How much will Gold Futures total price returns exceed S&P 500 Futures in these biweekly periods of Q4 2026? (Dec 7 - Dec 18)",
+        ],
+    )
+    def test_dated_series_options(self, title):
+        q = _make_numeric_q(question_text=title, scheduled_resolution_time=datetime(2026, 12, 18, tzinfo=UTC))
+        assert ts._measurement_window(q) == (date(2026, 12, 7), date(2026, 12, 18))
 
 
 class TestEffectiveWindowCount:
@@ -524,16 +581,19 @@ class TestRenderDerived:
             label="VIX max",
             is_max=True,
         )
-        # Benchmark path: window_start == ceiling -> no elapsed portion, no floor line.
         out, band = _render_single(
             series,
             route=route,
             ceiling=date(2026, 6, 30),
             calendar_days=14,
-            window_start=date(2026, 6, 30),
+            window_start=date(2026, 7, 1),
         )
         assert band is not None
-        assert "Realized max so far this window" not in out
+        clock = series_clock(pd.DatetimeIndex(series.index))
+        expected = _empirical_max_band(
+            series.to_numpy(), horizon_steps(clock, 14), use_log=True, last=float(series.iloc[-1])
+        )
+        assert band == pytest.approx(expected)
         assert "forward-max" in out
 
 

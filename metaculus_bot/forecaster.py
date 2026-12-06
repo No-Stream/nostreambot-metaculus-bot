@@ -119,7 +119,7 @@ _forecaster_task_models: ContextVar[dict[asyncio.Task[Any], str] | None] = Conte
 )
 
 
-_CONTINUATION_INSTRUCTION = (
+CONTINUATION_INSTRUCTION = (
     "Research and web tools are closed. Use run_python up to {max_calls} times for quantitative modeling, "
     "simulation or distribution checks if useful, then end with the STRUCTURED FORECAST block.\n\n"
 )
@@ -139,7 +139,7 @@ class ContinuationForecaster:
         self.python_calls = 0
 
     async def invoke(self, prompt: str | VisionMessageData) -> str:
-        instruction = _CONTINUATION_INSTRUCTION.format(max_calls=CONTINUATION_MAX_PYTHON_CALLS)
+        instruction = CONTINUATION_INSTRUCTION.format(max_calls=CONTINUATION_MAX_PYTHON_CALLS)
         if isinstance(prompt, VisionMessageData):
             content: str | list[dict[str, Any]] = [
                 {"type": "text", "text": instruction + prompt.prompt},

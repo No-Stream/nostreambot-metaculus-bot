@@ -7,11 +7,14 @@ import os
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import MagicMock
 
 import pytest
 from forecasting_tools import BinaryQuestion, MetaculusQuestion
 from litellm.types.utils import Choices, Message, ModelResponse, Usage
 
+from metaculus_bot import forecaster
+from metaculus_bot.constants import CONTINUATION_MAX_PYTHON_CALLS
 from metaculus_bot.llm_configs import ASTRA_FORECASTER, OPUS_FORECASTER, SOL_FORECASTER
 from metaculus_bot.research import agentic_gap_fill
 from metaculus_bot.research.agentic import llm as agentic_llm
@@ -30,6 +33,27 @@ from scripts.probes.agent_forecaster_probe import (
 
 
 class TestAgentForecasterProbe:
+    @pytest.mark.parametrize("multipart", [False, True])
+    async def test_continuation_counts_each_tool_turn(self, multipart: bool) -> None:
+        async def completion(**kwargs: Any) -> ModelResponse:
+            return ModelResponse(usage=Usage(prompt_tokens=10, completion_tokens=2, total_tokens=12))
+
+        capture = _CallCapture(
+            bot=MagicMock(),
+            original_loop=MagicMock(),
+            original_completion=completion,
+            original_member_completion=MagicMock(),
+            original_research=MagicMock(),
+        )
+        instruction = forecaster.CONTINUATION_INSTRUCTION.format(max_calls=CONTINUATION_MAX_PYTHON_CALLS)
+        content = [{"type": "text", "text": instruction + "forecast"}] if multipart else instruction + "forecast"
+        messages = [{"role": "user", "content": content}]
+        await capture.capture_completion(messages=messages)
+        messages.extend([{"role": "assistant", "content": None}, {"role": "tool", "content": "result"}])
+        await capture.capture_completion(messages=messages)
+        assert len(capture.continuation_calls) == 2
+        assert capture.turn_output_tokens == []
+
     def test_production_research_flags_default_on_and_explicit_values_win(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -188,7 +212,14 @@ class TestAgentForecasterProbe:
                 await agentic_gap_fill.run_agentic_loop("system", "brief", [], LoopConfig(model="test"))
                 await agentic_llm.acompletion(
                     model="openrouter/anthropic/claude-opus-5.5",
-                    messages=[{"role": "user", "content": "Research is over; now forecast the question."}],
+                    messages=[
+                        {
+                            "role": "user",
+                            "content": forecaster.CONTINUATION_INSTRUCTION.format(
+                                max_calls=CONTINUATION_MAX_PYTHON_CALLS
+                            ),
+                        }
+                    ],
                 )
                 return [SimpleNamespace(explanation="# Comment", to_json=lambda: {"prediction": 0.6})]
 

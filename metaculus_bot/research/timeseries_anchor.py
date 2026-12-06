@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from datetime import UTC, date, datetime
 
 import numpy as np
@@ -77,6 +78,7 @@ from metaculus_bot.research.ts_render import (
 from metaculus_bot.research.ts_routing import _Route, route_question
 
 logger = logging.getLogger(__name__)
+_DATED_OPTION = re.compile(r"\(([A-Za-z]{3}) (\d{1,2}) - ([A-Za-z]{3}) (\d{1,2})\)$")
 
 
 # ---------------------------------------------------------------------------
@@ -264,13 +266,15 @@ def _build_single_anchor_section(
 ) -> str:
     """Fetch one series, render it, and apply both no-payload-no-section guards."""
     series = fetch_series(route.spec, ceiling, lookback_years=TS_ANCHOR_LOOKBACK_YEARS)
-    # For a forward-max question whose window has already opened, the max over the
-    # elapsed portion is a hard lower bound. Approximate window_start by open_time; when
-    # ceiling == open_time (benchmark path) there's no elapsed portion and no floor.
-    open_time = getattr(question, "open_time", None)
-    window_start = open_time.date() if isinstance(open_time, datetime) else None
+    window = _measurement_window(question) if route.is_max or route.value_field == "High" else None
+    window_start, window_end = window if window else (None, None)
     text, band = _render_single(
-        series, route=route, ceiling=ceiling, calendar_days=calendar_days, window_start=window_start
+        series,
+        route=route,
+        ceiling=ceiling,
+        calendar_days=calendar_days,
+        window_start=window_start,
+        window_end=window_end,
     )
     if band is None and route.model_target:
         # No band, no section. The band IS the anchor's quantitative payload, and the numeric
@@ -314,6 +318,26 @@ def _build_single_anchor_section(
     # skips a wasted matplotlib render on rejects.
     _maybe_stash_single_chart(series, route=route, question=question, as_of=as_of, calendar_days=calendar_days)
     return _truncate_section(text)
+
+
+def _measurement_window(question: NumericQuestion) -> tuple[date, date] | None:
+    """Read a dated subquestion option whose end agrees with its scheduled resolution."""
+    match = _DATED_OPTION.search(question.question_text)
+    if match is None:
+        return None
+    scheduled = question.scheduled_resolution_time
+    if scheduled is None:
+        return None
+    try:
+        end = datetime.strptime(f"{match[3]} {match[4]} {scheduled.year} +0000", "%b %d %Y %z").date()
+        start = datetime.strptime(f"{match[1]} {match[2]} {scheduled.year} +0000", "%b %d %Y %z").date()
+        if start > end:
+            start = start.replace(year=start.year - 1)
+    except ValueError:
+        return None
+    if end != scheduled.date():
+        return None
+    return start, end
 
 
 # ---------------------------------------------------------------------------

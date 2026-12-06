@@ -1800,6 +1800,13 @@ the series' own past. The Phase-A offline replay found CV-gated model picks beat
 out-of-sample only 43% of the time, while the naive empirical band was sharper and
 better tail-calibrated, so this ships the naive band on purpose.
 
+For maximum questions, a dated subquestion option such as `(Dec 7 - Dec 18)` supplies
+the measurement window when its end matches the scheduled resolution date. Before that
+window begins, the band uses its duration; for a trading-day series it counts weekdays,
+without an exchange holiday calendar. Once observations fall inside the window, their
+maximum supplies a floor. Other title formats, including year-long and all-time maxima,
+have no inferred floor; question opening time does not establish the measurement start.
+
 It is the *first* backtest-safe research provider: instead of hard-disabling under
 benchmarking, it pins `as_of` to the question's `open_time` and fetches
 point-in-time up to that date (ALFRED vintages for revising macro series), so the

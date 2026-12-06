@@ -202,10 +202,8 @@ def _realized_max_floor(series: pd.Series, window_start: date | None, ceiling: d
     lower bound on the answer once the window has started (live case: window opened in the
     past, ``ceiling`` = now). Returns None when the window hasn't opened yet (benchmark
     case: ``ceiling`` = open_time, no elapsed portion) or no observation falls inside it.
-    Uses ``open_time`` as ``window_start``; for calendar-scoped questions (e.g. 'highest in
-    2025') that understates the true window, giving a looser — but still valid — lower bound.
     """
-    if window_start is None or window_start >= ceiling:
+    if window_start is None or window_start > ceiling:
         return None
     idx = pd.DatetimeIndex(series.index)
     elapsed = series[(idx >= pd.Timestamp(window_start)) & (idx <= pd.Timestamp(ceiling))]
@@ -439,6 +437,7 @@ def _render_single(
     ceiling: date,
     calendar_days: int,
     window_start: date | None = None,
+    window_end: date | None = None,
 ) -> tuple[str, tuple[float, float, float] | None]:
     """Return the rendered section text and the P10/P50/P90 band actually rendered (the
     floor-lifted band for a max-window question), or ``None`` when no band was emitted
@@ -458,6 +457,11 @@ def _render_single(
     # `SeriesClock`).
     clock = MONTHLY_CLOCK if is_derived else series_clock(pd.DatetimeIndex(derived.index))
     h = horizon_steps(clock, calendar_days)
+    if window_start is not None and window_end is not None and ceiling < window_start:
+        if clock.freq == "daily" and clock.step_unit == "trading-day":
+            h = max(1, int(np.busday_count(window_start, window_end + pd.Timedelta(days=1))))
+        else:
+            h = horizon_steps(clock, (window_end - window_start).days + 1)
     use_log = bool(np.all(derived.to_numpy(dtype="float64") > 0.0))
 
     parts = _latest_value_lines(route, series, derived, clock=clock, ceiling=ceiling)
@@ -473,7 +477,7 @@ def _render_single(
         clock=clock,
         h=h,
         use_log=use_log,
-        ceiling=ceiling,
+        ceiling=min(ceiling, window_end) if window_end else ceiling,
         window_start=window_start,
     )
     parts.extend(band_lines)
