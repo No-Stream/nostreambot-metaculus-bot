@@ -1,9 +1,104 @@
 import json
 
+from metaculus_bot.research.agentic.dispatch import _DUPLICATE_CALL_WARNING
 from metaculus_bot.research.agentic.peer_transcript import render_peer_transcript
 
 
 class TestPeerTranscript:
+    def test_deduplicates_internal_bookkeeping_and_rejected_calls(self) -> None:
+        messages = [
+            {
+                "role": "assistant",
+                "content": "A useful research note.",
+                "tool_calls": [
+                    {"id": "plan", "function": {"name": "set_research_plan", "arguments": '{"gaps": []}'}},
+                    {"id": "findings", "function": {"name": "record_findings", "arguments": '{"findings": []}'}},
+                    {"id": "finish", "function": {"name": "conclude", "arguments": '{"summary": "done"}'}},
+                    {"id": "duplicate", "function": {"name": "search_web", "arguments": '{"query": "same"}'}},
+                    {
+                        "id": "plan_gate",
+                        "function": {"name": "fetch_url", "arguments": '{"url": "https://example.com"}'},
+                    },
+                    {"id": "fetch", "function": {"name": "search_web", "arguments": '{"query": "new"}'}},
+                    {"id": "python", "function": {"name": "run_python", "arguments": '{"code": "print(42)"}'}},
+                ],
+            },
+            {"role": "tool", "tool_call_id": "plan", "content": "plan accepted"},
+            {"role": "tool", "tool_call_id": "findings", "content": "findings banked"},
+            {"role": "tool", "tool_call_id": "finish", "content": "conclusion saved"},
+            {
+                "role": "tool",
+                "tool_call_id": "duplicate",
+                "name": "search_web",
+                "content": f"tool: search_web\nstatus: ok\nmethod: search\n\nduplicate_payload{_DUPLICATE_CALL_WARNING}",
+            },
+            {
+                "role": "tool",
+                "tool_call_id": "plan_gate",
+                "name": "fetch_url",
+                "content": "tool: fetch_url\nstatus: error\nmethod: internal\n\nrejected",
+            },
+            {
+                "role": "tool",
+                "tool_call_id": "fetch",
+                "name": "search_web",
+                "content": "tool: search_web\nstatus: ok\nmethod: search\n\nsource result",
+            },
+            {
+                "role": "tool",
+                "tool_call_id": "python",
+                "name": "run_python",
+                "content": "tool: run_python\nstatus: ok\nmethod: python\n\n42",
+            },
+        ]
+
+        rendered = render_peer_transcript(messages)
+
+        assert "A useful research note." in rendered
+        assert "### Tool call: set_research_plan" in rendered
+        assert '### Tool call: search_web\n{"query": "new"}' in rendered
+        assert "### Tool result: search_web\ntool: search_web\nstatus: ok\nmethod: search\n\nsource result" in rendered
+        assert "source result" in rendered
+        assert "### Tool call: run_python" in rendered
+        assert "### Tool result: run_python\ntool: run_python\nstatus: ok\nmethod: python\n\n42" in rendered
+        assert "### Tool result: record_findings" not in rendered
+        assert "### Tool result: conclude" not in rendered
+        assert "### Tool result: fetch_url" not in rendered
+        assert "duplicate_payload" not in rendered
+        assert '{"query": "same"}' not in rendered
+        assert _DUPLICATE_CALL_WARNING not in rendered
+        assert "### Tool call: record_findings" not in rendered
+        assert "### Tool call: conclude" not in rendered
+        assert "### Tool call: fetch_url" not in rendered
+
+    def test_removes_pmf_forecast_json_from_visible_notes(self) -> None:
+        messages = [
+            {
+                "role": "assistant",
+                "content": 'Before\n```json\n{"question_type":"pmf","bin_probs":{"0-1":0.4,"1-2":0.6}}\n```\nAfter',
+            }
+        ]
+
+        rendered = render_peer_transcript(messages)
+
+        assert "Before" in rendered
+        assert "After" in rendered
+        assert "bin_probs" not in rendered
+
+    def test_removes_pmf_structured_forecast_block(self) -> None:
+        messages = [
+            {
+                "role": "assistant",
+                "content": 'Context\n\nSTRUCTURED FORECAST\n```json\n{"question_type":"pmf","bin_probs":{"0-1":0.4,"1-2":0.6}}\n```\n\nMore context',
+            }
+        ]
+
+        rendered = render_peer_transcript(messages)
+
+        assert "Context" in rendered
+        assert "More context" in rendered
+        assert "bin_probs" not in rendered
+
     def test_preserves_research_and_removes_forecast_and_thinking(self) -> None:
         plan = {
             "dry_run_forecast": {"declared_percentiles": [987654321]},
