@@ -25,8 +25,8 @@ Items:
    is never deselected. New `make test_slow` runs only them; `make test_all` runs everything but live
    and backtest_parity.
 2. A separate GitHub workflow runs the slow tests on workflow_dispatch, weekly on a schedule, and on
-   push or pull_request touching the sampler modules or their tests (paths filter). Free (Actions
-   minutes only); no bot run.
+   every pull request except docs-only ones (the tests' import closure is about a hundred modules, so
+   a per-module paths filter missed changes). Free (Actions minutes only); no bot run.
 3. Non-MCMC tests over ~3 s: find the cause. Patch unmocked sleeps, waits, deadlines and budgets
    through the constants or module attributes the code reads (patch where used), shrink oversized
    fixtures, reuse expensive module-scoped setup. Mark slow only what is inherently heavy and low value
