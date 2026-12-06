@@ -1,12 +1,12 @@
 import json
 import logging
-from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 from forecasting_tools import GeneralLlm, NumericQuestion
 from forecasting_tools.data_models.questions import DateQuestion
+from litellm import ModelResponse
 
 from metaculus_bot.aggregation_strategies import AggregationStrategy
 from metaculus_bot.constants import GAP_FILL_V2_FALLBACK_CONFIG
@@ -97,17 +97,25 @@ class TestForecastPipeline:
         ]
         calls = []
 
-        async def direct(self, prompt):
-            messages = self.model_input_to_message(prompt)
-            calls.append((self.litellm_kwargs.get("api_key"), messages))
-            if self.litellm_kwargs.get("api_key") == "donated":
+        async def direct(*, messages, **kwargs):
+            calls.append((kwargs.get("api_key"), messages))
+            if kwargs.get("api_key") == "donated":
                 raise ValueError("401 unauthorized")
-            return SimpleNamespace(data=CANNED_BINARY_REASONING)
+            return ModelResponse(
+                choices=[
+                    {
+                        "index": 0,
+                        "finish_reason": "stop",
+                        "message": {"role": "assistant", "content": CANNED_BINARY_REASONING},
+                    }
+                ],
+                usage={"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+            )
 
         async def research(_question, time_budget=None):
             return "bundle", result
 
-        monkeypatch.setattr(GeneralLlm, "_mockable_direct_call_to_model", direct)
+        monkeypatch.setattr("forecasting_tools.ai_models.general_llm.acompletion", direct)
         monkeypatch.setattr("metaculus_bot.fallback_openrouter.record_donated_key_fallback", AsyncMock())
         with patch.object(bot, "run_research_with_loop", research), patch.object(bot, "_get_notepad") as notepad:
             notepad.return_value = Mock(total_research_reports_attempted=0, total_predictions_attempted=0)
