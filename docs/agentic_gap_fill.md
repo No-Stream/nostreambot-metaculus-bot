@@ -571,6 +571,7 @@ forecast when it parses. `scripts/score_ghosts.py` scores this against the drive
 continuation and can also read historical ghost markers. No separate post-research ghost
 call is made. The continuation keeps the research messages and tool definitions; peer
 transcripts omit the private dry-run forecast and thinking blocks.
+A retried continuation resumes completed turns with the same step and Python call limits.
 The continuation can run bounded Python calculations in the research workspace. Research
 tools remain closed, and the workspace is removed after the forecast fan-out.
 

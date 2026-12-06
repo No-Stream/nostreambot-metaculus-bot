@@ -137,6 +137,8 @@ class ContinuationForecaster:
         self.context = context
         self.deadline = deadline
         self.python_calls = 0
+        self.steps = 0
+        self.messages: list[dict[str, Any]] | None = None
 
     async def invoke(self, prompt: str | VisionMessageData) -> str:
         instruction = CONTINUATION_INSTRUCTION.format(max_calls=CONTINUATION_MAX_PYTHON_CALLS)
@@ -153,18 +155,21 @@ class ContinuationForecaster:
             ]
         else:
             content = instruction + prompt
-        messages = [*self.context.messages, {"role": "user", "content": content}]
+        user_message = {"role": "user", "content": content}
+        if self.messages is None:
+            self.messages = [*self.context.messages, user_message]
+        elif self.messages[len(self.context.messages)] != user_message:
+            raise ValueError("Continuation cannot be invoked with a different prompt")
         role_token = call_role.set(forecaster_role(OPUS_FORECASTER.model))
-        self.python_calls = 0
         try:
-            return await self._continue(messages)
+            return await self._continue(self.messages)
         finally:
             call_role.reset(role_token)
             if self.python_calls:
                 logger.info("CONTINUATION_PYTHON: continuation_python_calls=%d", self.python_calls)
 
     async def _continue(self, messages: list[dict[str, Any]]) -> str:
-        for _ in range(CONTINUATION_MAX_STEPS):
+        while self.steps < CONTINUATION_MAX_STEPS:
             response = await self.context.llm_call(messages, self.context.tools_json)
             cache_usage = continuation_cache_usage.get()
             if cache_usage is not None:
@@ -178,9 +183,9 @@ class ContinuationForecaster:
                 if not message["content"]:
                     raise ValueError("Forecast continuation returned no content")
                 return cast(str, message["content"])
-            messages.append(replay)
-            for call in calls:
-                messages.append(await self._tool_reply(call))
+            replies = [await self._tool_reply(call) for call in calls]
+            messages.extend([replay, *replies])
+            self.steps += 1
         raise ValueError("Forecast continuation exhausted tool steps without emitting a forecast")
 
     async def _tool_reply(self, call: dict[str, Any]) -> dict[str, Any]:

@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import tempfile
+from copy import deepcopy
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, patch
@@ -13,10 +14,11 @@ from metaculus_bot.aggregation_strategies import AggregationStrategy
 from metaculus_bot.constants import CONTINUATION_MAX_PYTHON_CALLS, CONTINUATION_MAX_STEPS
 from metaculus_bot.forecaster import ContinuationForecaster
 from metaculus_bot.llm_configs import OPUS_FORECASTER
+from metaculus_bot.llm_retry import invoke_with_broad_retry
 from metaculus_bot.member_forecast import continuation_cache_usage
 from metaculus_bot.research.agentic import python_tool
 from metaculus_bot.research.agentic.python_tool import PythonWorkspace
-from metaculus_bot.research.agentic.types import ContinuationContext
+from metaculus_bot.research.agentic.types import ContinuationContext, ToolOutcome
 from metaculus_bot.time_budget import QuestionTimeBudget
 from tests.agentic_fakes import FakeLlm, response, tool_call
 from tests.pipeline_test_helpers import make_e2e_bot, make_real_binary_question
@@ -191,3 +193,85 @@ class TestContinuationCacheTelemetry:
 
         assert result == "forecast"
         assert token_usage == expected
+
+
+class TestContinuationRetry:
+    @pytest.mark.asyncio
+    async def test_retry_resumes_messages_and_preserves_python_cap(self, tmp_path, monkeypatch):
+        monkeypatch.setattr("metaculus_bot.forecaster.CONTINUATION_MAX_PYTHON_CALLS", 2)
+        snapshots = []
+        schemas = []
+        schema = [{"name": "run_python"}]
+
+        async def transport(messages, tools_json):
+            snapshots.append(deepcopy(messages))
+            schemas.append(tools_json)
+            turn = len(snapshots)
+            if turn == 3:
+                raise RuntimeError("transient")
+            if turn <= 5:
+                return response(tool_calls=[tool_call(str(turn), "run_python", {"code": "print(1)"})])
+            return response(content="forecast")
+
+        run = AsyncMock(return_value=ToolOutcome(content_markdown="1", status="ok", method="internal"))
+        monkeypatch.setattr(python_tool, "run_python", run)
+        context = ContinuationContext([], schema, transport, "driver", workspace=PythonWorkspace(tmp_path))
+        forecaster = ContinuationForecaster("driver", context)
+        result = await invoke_with_broad_retry(
+            lambda: forecaster.invoke("question"), wall_timeout=10, label="test", backoffs=(0,)
+        )
+        assert result == "forecast"
+        assert snapshots[2] == snapshots[3]
+        assert all(item is schema for item in schemas)
+        assert run.await_count == 2
+        assert snapshots[-1][-1]["tool_call_id"] == "5"
+        assert snapshots[-1][-1]["content"] != snapshots[-1][-5]["content"]
+
+    @pytest.mark.asyncio
+    async def test_failed_tool_turn_leaves_no_dangling_call(self, tmp_path, monkeypatch):
+        snapshots = []
+
+        async def transport(messages, tools_json):
+            snapshots.append(deepcopy(messages))
+            if len(snapshots) == 1:
+                return response(tool_calls=[tool_call("one", "run_python", {"code": "print(1)"})])
+            return response(content="forecast")
+
+        monkeypatch.setattr(python_tool, "run_python", AsyncMock(side_effect=RuntimeError("interrupted")))
+        context = ContinuationContext([], [], transport, "driver", workspace=PythonWorkspace(tmp_path))
+        forecaster = ContinuationForecaster("driver", context)
+        with pytest.raises(RuntimeError):
+            await forecaster.invoke("question")
+        assert await forecaster.invoke("question") == "forecast"
+        assert snapshots[0] == snapshots[1]
+
+    @pytest.mark.asyncio
+    async def test_retry_rejects_different_prompt(self):
+        async def transport(messages, tools_json):
+            raise RuntimeError("transient")
+
+        forecaster = ContinuationForecaster("driver", ContinuationContext([], [], transport, "driver"))
+        with pytest.raises(RuntimeError):
+            await forecaster.invoke("first")
+        with pytest.raises(ValueError, match=r".+"):
+            await forecaster.invoke("second")
+
+    @pytest.mark.asyncio
+    async def test_retry_does_not_reset_step_limit(self, monkeypatch):
+
+        monkeypatch.setattr("metaculus_bot.forecaster.CONTINUATION_MAX_STEPS", 2)
+        calls = 0
+
+        async def transport(messages, tools_json):
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                raise RuntimeError("transient")
+            return response(tool_calls=[tool_call(str(calls), "fetch", {})])
+
+        forecaster = ContinuationForecaster("driver", ContinuationContext([], [], transport, "driver"))
+        with pytest.raises(ValueError, match=r".+"):
+            await invoke_with_broad_retry(
+                lambda: forecaster.invoke("question"), wall_timeout=10, label="test", backoffs=(0,)
+            )
+        assert calls == 3
