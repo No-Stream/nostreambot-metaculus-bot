@@ -78,7 +78,12 @@ class TestWorkspaceSeriesFiles:
 
         try:
             result = await run_agentic_loop(
-                "system", "brief", [], loop_config(max_steps=1), llm_call=llm, resolution_source_urls=[url, image_url]
+                "system",
+                "brief",
+                [],
+                loop_config(max_steps=1, wall_deadline_s=30),
+                llm_call=llm,
+                resolution_source_urls=[url, image_url],
             )
             assert seen
             if result.continuation_context:

@@ -364,9 +364,7 @@ def workspace_file_brief(files: dict[str, str]) -> str:
     return f"\n\n## Workspace files from resolution source\nThese files can be read with run_python.\n{listing}"
 
 
-def build_user_brief(
-    question: SupportedQuestion, bundle_markdown: str, workspace_files: dict[str, str] | None = None
-) -> str:
+def build_user_brief(question: SupportedQuestion, bundle_markdown: str) -> str:
     """Assemble the frozen-prefix user brief (prompts doc §2 ordering)."""
     return (
         f"## Question\n"
@@ -381,7 +379,6 @@ def build_user_brief(
         f"{_template_skeleton(question)}\n\n"
         f"## Current briefing (research bundle)\n"
         f"{bundle_markdown}"
-        f"{workspace_file_brief(workspace_files or {})}"
     )
 
 

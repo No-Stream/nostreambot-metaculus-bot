@@ -43,12 +43,12 @@ class TestContinuationCacheTelemetry:
         directory = Path(temp_dir.name)
         workspace = PythonWorkspace(directory)
         name = "fetch" if failure == "step_cap" else "run_python"
-        code = "import time; time.sleep(5)" if failure == "wall" else "print(1)"
+        code = "import time; time.sleep(30)" if failure == "wall" else "print(1)"
         transport = FakeLlm(
             [response(tool_calls=[tool_call(str(i), name, {"code": code})]) for i in range(CONTINUATION_MAX_STEPS)]
         )
         context = ContinuationContext([], [], transport, OPUS_FORECASTER.model, workspace, temp_dir)
-        monkeypatch.setattr("metaculus_bot.forecaster.FORECASTER_SOFT_DEADLINE", 1.0 if failure == "wall" else 600)
+        monkeypatch.setattr("metaculus_bot.forecaster.FORECASTER_SOFT_DEADLINE", 4.0 if failure == "wall" else 600)
         bot = make_e2e_bot(AggregationStrategy.MEAN, min_forecasters_to_publish=1)
         budget = QuestionTimeBudget(
             total_s=5, started_at=asyncio.get_running_loop().time(), close_time=None, close_limited=True

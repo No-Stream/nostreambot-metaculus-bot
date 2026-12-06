@@ -1751,3 +1751,10 @@ a flagship. Gemini 4 Argon and the Sol models are their vendors' frontier tier a
 Sol at twice Terra; `docs/roster_history.md`).
 
 `KNOWN_API_CSV_MAX_ROWS` bounds the number of observations in a known-API workspace CSV.
+
+`CONTINUATION_MAX_PYTHON_CALLS` (5) caps the `run_python` calls Opus may make during its forecast continuation, and
+`CONTINUATION_MAX_STEPS` (6) caps the continuation's model turns: five Python turns plus the answer. Exhausting the
+steps falls back to the single-call forecast inside the unchanged continuation wall (`docs/agentic_gap_fill.md`).
+
+`PEER_FORWARD_IMAGE_MAX` (3) caps the research images forwarded as pixels to the non-continuation forecasters,
+whether Opus picks them in `conclude` or they default to the images cited in image findings.

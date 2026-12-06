@@ -705,7 +705,7 @@ async def run_agentic_loop(
     initial_images: list[ImageView] | None = None,
     resolution_source_urls: list[str] | None = None,
 ) -> LoopResult:
-    temporary_directory = tempfile.TemporaryDirectory(prefix="agentic-python-")
+    temporary_directory = tempfile.TemporaryDirectory(prefix="agentic-python-", ignore_cleanup_errors=True)
     workspace = python_tool.PythonWorkspace(Path(temporary_directory.name), max_result_chars=config.max_result_chars)
     for url in resolution_source_urls or []:
         materialize_cached_file(url, workspace, include_images=False)
