@@ -77,13 +77,13 @@ async def _call_transport(
         "metadata": llm_call_metadata(call_role.get(), key_alias, question_ref=config.question_ref),
         "parallel_tool_calls": True,
         "reasoning_effort": config.reasoning_effort,
-        # Without this whitelist litellm drops reasoning_effort; see docs/agentic_gap_fill.md.
-        "allowed_openai_params": ["reasoning_effort"],
         "temperature": None,
         # Private litellm kwarg skipping a proxy-only eager import; see docs/agentic_gap_fill.md.
         "_skip_mcp_handler": True,
     }
     if not direct:
+        # drop_params strips effort on unmapped slugs; direct Anthropic maps it to output_config and 400s on a raw copy.
+        kwargs["allowed_openai_params"] = ["reasoning_effort"]
         vendor = model.removeprefix("openrouter/").split("/", 1)[0]
         # OpenRouter's upstream slug equals the model's vendor prefix for the vendors the loop runs.
         kwargs["extra_body"] = {"provider": {"only": [vendor], "allow_fallbacks": False}}
