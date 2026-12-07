@@ -15,8 +15,10 @@ import json
 from typing import Any, Literal
 from unittest.mock import AsyncMock
 
+import httpx
 import litellm.exceptions as litellm_exc
 import pytest
+from litellm.llms.custom_httpx.http_handler import AsyncHTTPHandler
 
 from metaculus_bot import fallback_openrouter
 from metaculus_bot.credit_telemetry import (
@@ -538,3 +540,120 @@ class TestContinuationLedger:
         assert roles == [agentic_llm.GAP_FILL_V2_DRIVER_ROLE, forecaster_role(OPUS_FORECASTER.model)]
         rows = [{"run_id": "run", "role": role, "calls": 1, "charged_usd": 0.1} for role in roles]
         assert {row.role for row in role_costs(rows, {"run": QuestionCount(1, "summary")})} == set(roles)
+
+
+_PLAN_ARGUMENTS = {"gaps": [{"id": "g1", "question": "why"}]}
+
+
+def _anthropic_reply(turn: int) -> dict[str, Any]:
+    if turn == 0:
+        content: list[dict[str, Any]] = [
+            {"type": "thinking", "thinking": "plan first", "signature": "sig-1"},
+            {"type": "tool_use", "id": "toolu_1", "name": "set_research_plan", "input": _PLAN_ARGUMENTS},
+        ]
+        stop_reason = "tool_use"
+    else:
+        content = [{"type": "text", "text": "done"}]
+        stop_reason = "end_turn"
+    return {
+        "id": f"msg_{turn}",
+        "type": "message",
+        "role": "assistant",
+        "model": MANTIC_DIRECT_OPUS_MODEL.removeprefix("anthropic/"),
+        "content": content,
+        "stop_reason": stop_reason,
+        "stop_sequence": None,
+        "usage": {"input_tokens": 10, "output_tokens": 5},
+    }
+
+
+def _openrouter_reply(turn: int) -> dict[str, Any]:
+    message: dict[str, Any] = {"role": "assistant", "content": "done"}
+    finish_reason = "stop"
+    if turn == 0:
+        message = {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [
+                {
+                    "id": "call_1",
+                    "type": "function",
+                    "function": {"name": "set_research_plan", "arguments": json.dumps(_PLAN_ARGUMENTS)},
+                }
+            ],
+        }
+        finish_reason = "tool_calls"
+    return {
+        "id": f"gen_{turn}",
+        "object": "chat.completion",
+        "created": 0,
+        "model": OPUS_FORECASTER.model.removeprefix("openrouter/"),
+        "choices": [{"index": 0, "message": message, "finish_reason": finish_reason}],
+        "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
+    }
+
+
+class TestWirePayload:
+    """The HTTP bodies litellm actually sends, for a loop turn with a tool call, the turn that replays it, and the
+    continuation forecast. The kwargs tests above mock ``acompletion`` and cannot see what litellm adds on the wire,
+    which is how a top-level ``reasoning_effort`` reached api.anthropic.com and 400'd every Mantic loop."""
+
+    @pytest.fixture
+    def wire(self, monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, dict[str, Any]]]:
+        sent: list[tuple[str, dict[str, Any]]] = []
+
+        async def fake_post(handler: AsyncHTTPHandler, url: str, **kwargs: Any) -> httpx.Response:
+            body = kwargs["json"] if kwargs.get("json") is not None else json.loads(kwargs["data"])
+            turn = len(sent)
+            sent.append((url, body))
+            reply = _anthropic_reply(turn) if "api.anthropic.com" in url else _openrouter_reply(turn)
+            return httpx.Response(200, json=reply, request=httpx.Request("POST", url))
+
+        monkeypatch.setattr(AsyncHTTPHandler, "post", fake_post)
+        monkeypatch.setenv("PERSONAL_ANT_KEY", "direct-key")
+        monkeypatch.setenv("OPENROUTER_API_KEY", _PERSONAL)
+        monkeypatch.delenv("OAI_ANTH_OPENROUTER_KEY", raising=False)
+        return sent
+
+    @staticmethod
+    async def _loop_then_continuation(route: Literal["openrouter", "anthropic"]) -> None:
+        config = LoopConfig(
+            model=OPUS_FORECASTER.model, route=route, reasoning_effort="high", max_steps=3, wall_deadline_s=30
+        )
+        result = await run_agentic_loop("system", "brief", [], config)
+        assert result.telemetry.tool_calls == 1
+        assert result.continuation_context is not None
+        await ContinuationForecaster(OPUS_FORECASTER.model, result.continuation_context).invoke("question")
+
+    @pytest.mark.asyncio
+    async def test_direct_route_sends_effort_as_output_config_on_every_request(
+        self, wire: list[tuple[str, dict[str, Any]]]
+    ) -> None:
+        await self._loop_then_continuation("anthropic")
+
+        assert len(wire) >= 3
+        for url, body in wire:
+            assert url.startswith("https://api.anthropic.com/")
+            assert "reasoning_effort" not in body
+            assert "allowed_openai_params" not in body
+            assert body["output_config"]["effort"] == "high"
+            assert {tool["name"] for tool in body["tools"]} >= {"set_research_plan"}
+        replayed = [block for message in wire[1][1]["messages"] for block in _blocks(message)]
+        assert {"type": "thinking", "thinking": "plan first", "signature": "sig-1"} in replayed
+        assert any(block.get("type") == "tool_result" and block.get("tool_use_id") == "toolu_1" for block in replayed)
+
+    @pytest.mark.asyncio
+    async def test_openrouter_route_still_sends_reasoning_effort(self, wire: list[tuple[str, dict[str, Any]]]) -> None:
+        await self._loop_then_continuation("openrouter")
+
+        assert len(wire) >= 3
+        for url, body in wire:
+            assert url.startswith("https://openrouter.ai/")
+            assert body["reasoning_effort"] == "high"
+            assert body["provider"] == {"only": ["anthropic"], "allow_fallbacks": False}
+            assert {tool["function"]["name"] for tool in body["tools"]} >= {"set_research_plan"}
+
+
+def _blocks(message: dict[str, Any]) -> list[dict[str, Any]]:
+    content = message["content"]
+    return [{"type": "text", "text": content}] if isinstance(content, str) else content
