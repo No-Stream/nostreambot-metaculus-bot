@@ -82,8 +82,7 @@ async def _call_transport(
         "_skip_mcp_handler": True,
     }
     if not direct:
-        # Keeps forecasting_tools' global drop_params from stripping the effort on an unmapped OpenRouter slug.
-        # Never on the direct route: litellm already maps it to output_config.effort and would also send it raw.
+        # drop_params strips effort on unmapped slugs; direct Anthropic maps it to output_config and 400s on a raw copy.
         kwargs["allowed_openai_params"] = ["reasoning_effort"]
         vendor = model.removeprefix("openrouter/").split("/", 1)[0]
         # OpenRouter's upstream slug equals the model's vendor prefix for the vendors the loop runs.
