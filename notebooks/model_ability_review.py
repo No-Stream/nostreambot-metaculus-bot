@@ -124,6 +124,19 @@ def _(data, diagnostics):
 
 
 @app.cell
+def _(inference, trend):
+    _spreads = ability.spread_table(inference).set_index("spread")["posterior_median"]
+    _peak = trend.loc[trend["mean"].idxmax()]
+    _rise = _peak["mean"] - trend.iloc[0]["mean"]
+    _fig = plots.model_diagram(
+        _spreads.to_dict(),
+        f"rises {_rise:.0f} pts to {_peak['released']:%b %Y}",
+        title="Each score = question difficulty + model ability + era deviation + noise",
+    )
+    plots.save_figure(_fig, FIGURES, "model_diagram")
+
+
+@app.cell
 def _(data, inference, latest, table):
     _pairs = ability.pairwise_table(data, inference, ability.all_pairs(latest))
     _open = ((_pairs["difference_low_90"] < 0) & (_pairs["difference_high_90"] > 0)).all()
@@ -198,6 +211,109 @@ def _(inference):
         f"""
     Per-type abilities stay close to each model's average: the learned spread across types is
     {_type["posterior_median"]:.1f} points, small next to the gaps between models.
+    """
+    )
+
+
+@app.cell
+def _():
+    mo.md("""
+    ## What naive averages would say
+    """)
+
+
+@app.cell
+def _(data, table):
+    _naive = checks.naive_ability_table(data, np.random.default_rng(SEED))
+    _fitted = (
+        table[["model", "ability", "ability_low_90", "ability_high_90"]]
+        .set_axis(["model", "estimate", "low_90", "high_90"], axis=1)
+        .assign(estimator="fit")
+    )
+    estimators = pd.concat([_naive, _fitted], ignore_index=True).merge(
+        table[["model", "vendor", "released"]], on="model", validate="many_to_one"
+    )
+    assert len(estimators) == 3 * len(data.models)
+    _wide = estimators.pivot(index="model", columns="estimator", values="estimate")
+    _release_rank = table.set_index("model")["released"].rank().loc[_wide.index]
+    release_correlation = {name: _wide[name].corr(_release_rank, method="spearman") for name in _wide.columns}
+    fit_correlation = {name: _wide[name].corr(_wide["fit"], method="spearman") for name in ("raw", "co_member")}
+    assert release_correlation["raw"] < 0 < release_correlation["fit"], (
+        "the title says raw averages rank newer models lower and the fit ranks them higher"
+    )
+    _panels = {
+        "raw": "Raw mean score",
+        "co_member": "Relative to same-question co-members",
+        "fit": "Fitted ability",
+    }
+    _fig = plots.estimator_comparison(
+        estimators,
+        title="Averaging raw scores makes newer models look worse; the fit shows them improving",
+        panels={
+            name: f"{label}\nrank correlation with release date {release_correlation[name]:+.2f}"
+            for name, label in _panels.items()
+        },
+        caption=(
+            "Bars: 90% intervals, from a bootstrap over each model's questions for the two averages and from the "
+            "posterior for the fit. Each column is centred on its mean model. The newest release is at the top."
+        ),
+    )
+    plots.save_figure(_fig, FIGURES, "naive_versus_fit")
+    return estimators, fit_correlation, release_correlation
+
+
+@app.cell
+def _(estimators):
+    _years = (estimators["released"] - estimators["released"].min()).dt.days / 365.25
+    _slopes = {
+        name: float(np.polyfit(_years[part.index], part["estimate"], 1)[0])
+        for name, part in estimators.groupby("estimator")
+    }
+    assert _slopes["raw"] < 0 < _slopes["fit"], "the title says raw averages trend down and the fit trends up"
+    _panels = {
+        "raw": "Raw mean score",
+        "co_member": "Relative to same-question co-members",
+        "fit": "Fitted ability",
+    }
+    _fig = plots.estimator_trends(
+        estimators,
+        title="Raw averages fall with release date; the fitted abilities rise",
+        panels={name: f"{label}\nslope {_slopes[name]:+.1f} points per year" for name, label in _panels.items()},
+        caption=(
+            "Bars: 90% intervals, from a bootstrap over each model's questions for the two averages and from the "
+            "posterior for the fit. Dashed line: least-squares line through the points. Each panel is centred on "
+            "its mean model."
+        ),
+        annotate=("claude-sonnet-4.5", "o3"),
+    )
+    plots.save_figure(_fig, FIGURES, "naive_versus_fit_by_release")
+
+
+@app.cell
+def _(data, estimators, fit_correlation, release_correlation):
+    _questions = data.rows.assign(
+        question_mean=lambda f: f.groupby("forecast_key")["score"].transform("mean")
+    ).drop_duplicates("forecast_key")
+    _binary = _questions[_questions["question_type"] == "binary"]
+    _cutoff = pd.Timestamp("2026-01-01", tz="UTC")
+    _early = _binary.loc[_binary["submitted_at"] < _cutoff, "question_mean"]
+    _late = _binary.loc[_binary["submitted_at"] >= _cutoff, "question_mean"]
+    _widths = (estimators["high_90"] - estimators["low_90"]).groupby(estimators["estimator"]).median()
+    mo.md(
+        f"""
+    Raw averages barely agree with the fit (rank correlation {fit_correlation["raw"]:+.2f}) and rank older models
+    higher. The questions changed under them: binary questions submitted before {_cutoff:%B %Y} averaged
+    {_early.mean():.0f} points per forecast ({len(_early)} questions), later ones {_late.mean():.0f}
+    ({len(_late)}), so the early models were graded on easier questions. Subtracting the mean of the members on the
+    same question removes question difficulty (rank correlation with the fit {fit_correlation["co_member"]:+.2f}),
+    but it compares each model only with the models it ran beside, so it cannot see progress across eras (rank
+    correlation with release date {release_correlation["co_member"]:+.2f}). The fit links eras through models that
+    served in more than one, plus the shared release-date trend, which is part of why its estimates line up with
+    release date.
+
+    Median 90% interval widths are {_widths["raw"]:.0f} points for raw averages,
+    {_widths["co_member"]:.0f} for same-question averages and {_widths["fit"]:.0f} for the fit. Pairing on the question
+    gives most of the precision; linking across eras costs some back.
     """
     )
 

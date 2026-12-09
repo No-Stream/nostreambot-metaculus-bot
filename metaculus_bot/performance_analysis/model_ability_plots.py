@@ -15,6 +15,7 @@ import pandas as pd
 from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 from matplotlib.lines import Line2D
+from matplotlib.patches import FancyArrowPatch, FancyBboxPatch
 from matplotlib.ticker import NullFormatter
 from matplotlib.transforms import Bbox
 
@@ -271,6 +272,77 @@ def model_versus_raw(compare: pd.DataFrame, *, title: str) -> Figure:
     return fig
 
 
+def estimator_comparison(frame: pd.DataFrame, *, title: str, panels: Mapping[str, str], caption: str) -> Figure:
+    """One panel per estimator, models in release order (newest at the top) on a shared axis, 90% intervals by vendor.
+
+    `frame` is long: model, vendor, released, estimator, estimate, low_90, high_90; `panels` maps estimator to title.
+    """
+    models = frame.drop_duplicates("model").sort_values("released", ascending=False)
+    position = {model: index for index, model in enumerate(models["model"])}
+    fig, axes = plt.subplots(
+        1, len(panels), figsize=(3.6 * len(panels) + 2.4, 0.3 * len(models) + 2.0), sharey=True, sharex=True
+    )
+    for ax, (estimator, panel_title) in zip(axes, panels.items(), strict=True):
+        part = frame[frame["estimator"] == estimator]
+        ys = part["model"].map(position).to_numpy()
+        colors = [VENDOR_COLORS[vendor] for vendor in part["vendor"]]
+        ax.hlines(ys, part["low_90"], part["high_90"], color=colors, lw=2.6, alpha=0.8)
+        ax.scatter(part["estimate"], ys, color=INK, edgecolors=colors, zorder=3, s=20)
+        ax.axvline(0, color=MUTED_INK, lw=0.8, ls="--")
+        ax.set_title(panel_title, fontsize=9.5, loc="left")
+        _horizontal_grid(ax)
+    labels = [
+        f"{model}  ({released:%b %Y})" for model, released in zip(models["model"], models["released"], strict=True)
+    ]
+    axes[0].set_yticks(range(len(models)), labels)
+    axes[0].set_ylim(len(models) - 0.5, -0.5)
+    fig.suptitle(title, x=0.01, ha="left", fontweight="bold", fontsize=13)
+    middle_axis = axes[len(axes) // 2]
+    middle_axis.set_xlabel("Points per question, relative to the mean model")
+    _vendor_legend(middle_axis, [v for v in VENDOR_COLORS if v in set(models["vendor"])], below=-0.06)
+    fig.tight_layout(rect=(0, 0.04, 1, 1))
+    fig.subplots_adjust(wspace=0.16)
+    _caption(fig, caption)
+    return fig
+
+
+def estimator_trends(
+    frame: pd.DataFrame, *, title: str, panels: Mapping[str, str], caption: str, annotate: Sequence[str] = ()
+) -> Figure:
+    """One panel per estimator: each model at its release date with a 90% interval, plus a least-squares line.
+
+    `frame` is long: model, vendor, released, estimator, estimate, low_90, high_90; `panels` maps estimator to title;
+    `annotate` names models labelled in every panel.
+    """
+    fig, axes = plt.subplots(1, len(panels), figsize=(5.0 * len(panels), 5.6), sharey=True, sharex=True)
+    for ax, (estimator, panel_title) in zip(axes, panels.items(), strict=True):
+        part = frame[frame["estimator"] == estimator]
+        days = mdates.date2num(pd.to_datetime(part["released"]).dt.tz_localize(None).dt.to_pydatetime())
+        colors = [VENDOR_COLORS[vendor] for vendor in part["vendor"]]
+        ax.vlines(days, part["low_90"], part["high_90"], color=colors, lw=2.2, alpha=0.6)
+        ax.scatter(days, part["estimate"], color=INK, edgecolors=colors, zorder=3, s=22)
+        slope, intercept = np.polyfit(days, part["estimate"], 1)
+        span = np.array([days.min(), days.max()])
+        ax.plot(span, intercept + slope * span, color=MUTED_INK, lw=1.4, ls="--", zorder=2)
+        ax.axhline(0, color=GRID, lw=1.0)
+        for model, day, estimate in zip(part["model"], days, part["estimate"], strict=True):
+            if model in annotate:
+                ax.annotate(model, (day, estimate), xytext=(5, 7), textcoords="offset points", fontsize=8.5)
+        ax.set_title(panel_title, fontsize=10, loc="left")
+        ax.xaxis_date()
+        ax.xaxis.set_major_locator(mdates.MonthLocator(bymonth=(1, 7)))
+        ax.xaxis.set_major_formatter(mdates.DateFormatter("%b %Y"))
+    axes[0].set_ylabel("Points per question, relative to the mean model")
+    axes[len(axes) // 2].set_xlabel("Model release date")
+    fig.suptitle(title, x=0.01, ha="left", fontweight="bold", fontsize=13)
+    vendors = [v for v in VENDOR_COLORS if v in set(frame["vendor"])]
+    _vendor_legend(axes[len(axes) // 2], vendors, below=-0.16)
+    fig.tight_layout(rect=(0, 0.05, 1, 1))
+    fig.subplots_adjust(wspace=0.06)
+    _caption(fig, caption)
+    return fig
+
+
 def recovery_scatter(replications: pd.DataFrame, *, title: str) -> Figure:
     """Estimated against true ability across simulation replicates, with the identity line."""
     fig, ax = plt.subplots(figsize=(7, 6))
@@ -483,6 +555,115 @@ def ability_robustness_summary(abilities: pd.DataFrame, type_spreads: pd.DataFra
     )
     fig.suptitle(title, x=0.01, ha="left", fontweight="bold", fontsize=13)
     fig.tight_layout(rect=(0, 0.12, 1, 0.93))
+    return fig
+
+
+DIAGRAM_COLORS = {
+    "shared": PALETTE[0],
+    "model": PALETTE[1],
+    "question": PALETTE[2],
+    "noise": CONTEXT_GRAY,
+    "observed": INK,
+}
+
+
+def _diagram_box(
+    ax: Axes, center: tuple[float, float], size: tuple[float, float], *, text: tuple[str, str], kind: str
+) -> None:
+    (x, y), (width, height), (title, detail) = center, size, text
+    ax.add_patch(
+        FancyBboxPatch(
+            (x - width / 2, y - height / 2),
+            width,
+            height,
+            boxstyle="round,pad=0.008,rounding_size=0.02",
+            facecolor=HIGHLIGHT_BAND,
+            edgecolor=DIAGRAM_COLORS[kind],
+            lw=1.6,
+        )
+    )
+    ax.text(x, y + 0.012, title, ha="center", va="bottom", fontsize=11, fontweight="bold", color=INK)
+    ax.text(x, y + 0.004, detail, ha="center", va="top", fontsize=8.5, color=MUTED_INK, linespacing=1.35)
+
+
+def _diagram_arrow(ax: Axes, start: tuple[float, float], end: tuple[float, float]) -> None:
+    ax.add_patch(FancyArrowPatch(start, end, arrowstyle="-|>", mutation_scale=12, color=MUTED_INK, lw=1.1))
+
+
+def model_diagram(spreads: Mapping[str, float], trend_detail: str, *, title: str) -> Figure:
+    """The ability model as boxes and arrows: what adds up to a model's ability, and what adds up to a score.
+
+    `spreads` holds the posterior median spread of each pooled term (vendor, model, type, period), in points;
+    `trend_detail` is the fitted trend's summary line, shown on the trend box.
+    """
+    fig, ax = plt.subplots(figsize=(12.5, 6.4))
+    ax.set_xlim(0, 1)
+    ax.set_ylim(0, 1)
+    ax.axis("off")
+    left, middle, right = 0.14, 0.5, 0.85
+    learned = "pts, learned"
+    ability_parts = [
+        ("Vendor", f"OpenAI, Anthropic, Google, ...\nspread {spreads['vendor']:.1f} {learned}", "shared", 0.86),
+        ("Release-date trend", f"one spline for all vendors\n{trend_detail}", "shared", 0.68),
+        ("Tier", "flagship or small/fast", "shared", 0.5),
+        ("Model", f"its own deviation\nspread {spreads['model']:.1f} {learned}", "model", 0.32),
+        (
+            "Model × question type",
+            f"binary, numeric, MC, discrete\nspread {spreads['type']:.1f} {learned}",
+            "model",
+            0.14,
+        ),
+    ]
+    part_size = (0.22, 0.13)
+    for name, detail, kind, y in ability_parts:
+        _diagram_box(ax, (left, y), part_size, text=(name, detail), kind=kind)
+        _diagram_arrow(ax, (left + part_size[0] / 2 + 0.005, y), (middle - 0.11, 0.62 + (y - 0.5) * 0.25))
+    score_parts = [
+        ("Ability", "per model and question type\nsum of the five terms", "model", (middle, 0.62), (0.2, 0.17)),
+        (
+            "Era deviation",
+            f"model × bot configuration era\nspread {spreads['period']:.1f} {learned}",
+            "model",
+            (middle, 0.3),
+            (0.2, 0.15),
+        ),
+        (
+            "Question difficulty",
+            "one per question, unpooled;\nabsorbs what all models share",
+            "question",
+            (right, 0.86),
+            (0.24, 0.15),
+        ),
+        ("Score", "one model's log score on\none question, in points", "observed", (right, 0.52), (0.24, 0.17)),
+        ("Noise", "normal; scale per question\ntype × per model", "noise", (right, 0.18), (0.24, 0.15)),
+    ]
+    for name, detail, kind, center, size in score_parts:
+        _diagram_box(ax, center, size, text=(name, detail), kind=kind)
+    for start, end in (
+        ((middle + 0.105, 0.62), (right - 0.125, 0.55)),
+        ((middle + 0.105, 0.3), (right - 0.125, 0.49)),
+        ((right, 0.78), (right, 0.61)),
+        ((right, 0.26), (right, 0.43)),
+    ):
+        _diagram_arrow(ax, start, end)
+    handles = [
+        Line2D([], [], marker="s", ls="", ms=10, markerfacecolor=HIGHLIGHT_BAND, markeredgecolor=color, label=label)
+        for color, label in (
+            (DIAGRAM_COLORS["shared"], "shared structure"),
+            (DIAGRAM_COLORS["model"], "per model"),
+            (DIAGRAM_COLORS["question"], "per question"),
+            (DIAGRAM_COLORS["noise"], "noise"),
+            (DIAGRAM_COLORS["observed"], "observed"),
+        )
+    ]
+    ax.legend(handles=handles, loc="upper center", bbox_to_anchor=(0.5, 0.02), ncol=len(handles))
+    fig.suptitle(title, x=0.01, ha="left", fontweight="bold", fontsize=13)
+    fig.tight_layout(rect=(0, 0.04, 1, 1))
+    _caption(
+        fig,
+        "Arrows add. A learned spread is partial pooling: a term with little data stays near its group. "
+        "Spreads are posterior medians, in points per question.",
+    )
     return fig
 
 
