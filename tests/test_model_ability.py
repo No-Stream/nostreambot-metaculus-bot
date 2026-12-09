@@ -60,6 +60,7 @@ from metaculus_bot.performance_analysis.model_ability_checks import (
     calibration_truth,
     held_out_scores,
     model_recovery_replications,
+    naive_ability_table,
     paired_elpd_difference,
     paired_mean_differences,
     posterior_predictive_table,
@@ -506,6 +507,33 @@ class TestCalibrationGeneratorRecovery:
         table = calibration_recovery_replications(chain_data, truth, replications=8, seed=5, **POOLED_SETTINGS)
         coverage_by_replication = table.groupby("replicate")["covered"].mean()
         assert ttest_1samp(coverage_by_replication, 0.9, alternative="less").pvalue > 0.01
+
+
+@pytest.fixture(scope="module")
+def drifting_difficulty(chain_data: AbilityData) -> tuple[AbilityData, pd.DataFrame]:
+    """Equal models; questions get harder over time, so models in later windows score lower in raw terms."""
+    question_difficulty = -0.5 * np.array([int(key.split(":")[1]) for key in chain_data.question_keys], dtype=float)
+    data = relabel_with_scores(chain_data, question_difficulty[chain_data.question_index])
+    return data, naive_ability_table(data, np.random.default_rng(0))
+
+
+class TestNaiveAbilityTable:
+    def test_co_member_estimate_removes_question_difficulty(self, drifting_difficulty) -> None:
+        _, table = drifting_difficulty
+        co_member = table[table["estimator"] == "co_member"]
+        assert co_member[["estimate", "low_90", "high_90"]].abs().max().max() == pytest.approx(0.0, abs=1e-9)
+
+    def test_raw_estimate_tracks_when_a_model_forecast(self, drifting_difficulty) -> None:
+        data, table = drifting_difficulty
+        raw = table[table["estimator"] == "raw"].set_index("model")["estimate"]
+        expected = data.rows.groupby("model")["score"].mean()
+        assert raw.to_numpy() == pytest.approx((expected - expected.mean()).loc[raw.index].to_numpy())
+        assert raw["gpt-a"] > 0 > raw["grok-h"]
+
+    def test_each_estimator_is_centred_on_the_mean_model(self, drifting_difficulty) -> None:
+        _, table = drifting_difficulty
+        assert table.groupby("estimator")["estimate"].mean().abs().max() == pytest.approx(0.0, abs=1e-9)
+        assert set(table["model"]) == set(CHAIN_MODELS)
 
 
 @pytest.mark.slow

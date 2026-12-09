@@ -44,6 +44,7 @@ LOWER_TAIL_QUANTILE = 0.05
 LATENT_LOGIT_SD = 1.5
 TRUTH_MONTE_CARLO_DRAWS = 400_000
 BOOTSTRAP_DRAWS = 4000
+NAIVE_ESTIMATORS = {"raw": "score", "co_member": "co_member"}
 
 
 def simulate_model_scores(
@@ -261,6 +262,29 @@ def paired_mean_differences(
             }
         )
     return pd.DataFrame.from_records(records)
+
+
+def naive_ability_table(data: AbilityData, rng: np.random.Generator) -> pd.DataFrame:
+    """Each model's mean score two naive ways, centred on the mean model, with question-bootstrap 90% intervals.
+
+    `raw` averages the model's own scores; `co_member` averages its score minus the mean of all members on the same
+    question, which removes question difficulty but measures a model only against whoever it ran with.
+    """
+    rows = data.rows.assign(
+        co_member=lambda frame: frame["score"] - frame.groupby("forecast_key")["score"].transform("mean")
+    )
+    records = []
+    for model, group in rows.groupby("model", sort=False):
+        for estimator, column in NAIVE_ESTIMATORS.items():
+            values = group[column].to_numpy()
+            resampled = values[rng.integers(0, len(values), (BOOTSTRAP_DRAWS, len(values)))].mean(axis=1)
+            low, high = np.quantile(resampled, [0.05, 0.95])
+            records.append(
+                {"model": model, "estimator": estimator, "estimate": values.mean(), "low_90": low, "high_90": high}
+            )
+    table = pd.DataFrame.from_records(records)
+    center = table.groupby("estimator")["estimate"].transform("mean")
+    return table.assign(**{column: table[column] - center for column in ("estimate", "low_90", "high_90")})
 
 
 def worst_rows(data: AbilityData, model: str, count: int) -> pd.DataFrame:

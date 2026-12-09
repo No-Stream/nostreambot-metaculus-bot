@@ -834,7 +834,7 @@ and offline. One fit takes about two minutes: chains run in parallel, one per CP
 from JAX at import (`numpyro.set_host_device_count`), so import it before anything else starts JAX. The review notebook
 is `notebooks/model_ability_review.py` (marimo, not a project dependency:
 `uv run --with marimo marimo edit notebooks/model_ability_review.py`); it compares the two specifications, explains
-the same-model gaps across periods and exports dark SVG and PNG figures to `scratch/model_ability/figures/`. The
+the same-model gaps across periods, compares the fit with naive per-model averages, draws the model as a diagram, and exports dark SVG and PNG figures to `scratch/model_ability/figures/`. The
 longer `notebooks/model_ability.py` documents the pooled specification. Both save fits and tables under
 `scratch/model_ability/fits/`, one folder per index build.
 
