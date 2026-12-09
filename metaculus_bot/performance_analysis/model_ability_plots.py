@@ -306,6 +306,43 @@ def estimator_comparison(frame: pd.DataFrame, *, title: str, panels: Mapping[str
     return fig
 
 
+def estimator_trends(
+    frame: pd.DataFrame, *, title: str, panels: Mapping[str, str], caption: str, annotate: Sequence[str] = ()
+) -> Figure:
+    """One panel per estimator: each model at its release date with a 90% interval, plus a least-squares line.
+
+    `frame` is long: model, vendor, released, estimator, estimate, low_90, high_90; `panels` maps estimator to title;
+    `annotate` names models labelled in every panel.
+    """
+    fig, axes = plt.subplots(1, len(panels), figsize=(5.0 * len(panels), 5.6), sharey=True, sharex=True)
+    for ax, (estimator, panel_title) in zip(axes, panels.items(), strict=True):
+        part = frame[frame["estimator"] == estimator]
+        days = mdates.date2num(pd.to_datetime(part["released"]).dt.tz_localize(None).dt.to_pydatetime())
+        colors = [VENDOR_COLORS[vendor] for vendor in part["vendor"]]
+        ax.vlines(days, part["low_90"], part["high_90"], color=colors, lw=2.2, alpha=0.6)
+        ax.scatter(days, part["estimate"], color=INK, edgecolors=colors, zorder=3, s=22)
+        slope, intercept = np.polyfit(days, part["estimate"], 1)
+        span = np.array([days.min(), days.max()])
+        ax.plot(span, intercept + slope * span, color=MUTED_INK, lw=1.4, ls="--", zorder=2)
+        ax.axhline(0, color=GRID, lw=1.0)
+        for model, day, estimate in zip(part["model"], days, part["estimate"], strict=True):
+            if model in annotate:
+                ax.annotate(model, (day, estimate), xytext=(5, 7), textcoords="offset points", fontsize=8.5)
+        ax.set_title(panel_title, fontsize=10, loc="left")
+        ax.xaxis_date()
+        ax.xaxis.set_major_locator(mdates.MonthLocator(bymonth=(1, 7)))
+        ax.xaxis.set_major_formatter(mdates.DateFormatter("%b %Y"))
+    axes[0].set_ylabel("Points per question, relative to the mean model")
+    axes[len(axes) // 2].set_xlabel("Model release date")
+    fig.suptitle(title, x=0.01, ha="left", fontweight="bold", fontsize=13)
+    vendors = [v for v in VENDOR_COLORS if v in set(frame["vendor"])]
+    _vendor_legend(axes[len(axes) // 2], vendors, below=-0.16)
+    fig.tight_layout(rect=(0, 0.05, 1, 1))
+    fig.subplots_adjust(wspace=0.06)
+    _caption(fig, caption)
+    return fig
+
+
 def recovery_scatter(replications: pd.DataFrame, *, title: str) -> Figure:
     """Estimated against true ability across simulation replicates, with the identity line."""
     fig, ax = plt.subplots(figsize=(7, 6))

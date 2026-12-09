@@ -263,6 +263,33 @@ def _(data, table):
 
 
 @app.cell
+def _(estimators):
+    _years = (estimators["released"] - estimators["released"].min()).dt.days / 365.25
+    _slopes = {
+        name: float(np.polyfit(_years[part.index], part["estimate"], 1)[0])
+        for name, part in estimators.groupby("estimator")
+    }
+    assert _slopes["raw"] < 0 < _slopes["fit"], "the title says raw averages trend down and the fit trends up"
+    _panels = {
+        "raw": "Raw mean score",
+        "co_member": "Relative to same-question co-members",
+        "fit": "Fitted ability",
+    }
+    _fig = plots.estimator_trends(
+        estimators,
+        title="Raw averages fall with release date; the fitted abilities rise",
+        panels={name: f"{label}\nslope {_slopes[name]:+.1f} points per year" for name, label in _panels.items()},
+        caption=(
+            "Bars: 90% intervals, from a bootstrap over each model's questions for the two averages and from the "
+            "posterior for the fit. Dashed line: least-squares line through the points. Each panel is centred on "
+            "its mean model."
+        ),
+        annotate=("claude-sonnet-4.5", "o3"),
+    )
+    plots.save_figure(_fig, FIGURES, "naive_versus_fit_by_release")
+
+
+@app.cell
 def _(data, estimators, fit_correlation, release_correlation):
     _questions = data.rows.assign(
         question_mean=lambda f: f.groupby("forecast_key")["score"].transform("mean")
