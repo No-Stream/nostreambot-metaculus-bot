@@ -1,0 +1,18 @@
+---
+id: TASK-77
+title: Test whether the research agent can count dated rows in downloaded archives
+status: To Do
+assignee: []
+created_date: '2026-12-11 23:27'
+labels:
+  - research
+dependencies: []
+priority: medium
+ordinal: 93000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+December 11, 2026. Replay the two Swiss drought captures offline through the current research tools. On question 46422 the October file parsed, but all three forecasts cited unverified visual counts of 12 and 8. The table had zero of 38 regional medians at level 5 for each of the weeks starting November 2 and 9. On question 46570 the November file still exceeds the current parser's extracted character limit. Test access to the requested table within existing time and size limits. Distinguish blank rows from zeros and regional medians from a forecast of the national count. Check other archived questions before changing production. The two cases share a source and do not estimate score gains. Private receipts are in scratch/residual_2026-12-11/dissent/swiss.csv and swiss_light.png.
+<!-- SECTION:DESCRIPTION:END -->
