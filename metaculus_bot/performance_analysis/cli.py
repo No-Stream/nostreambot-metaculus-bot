@@ -17,6 +17,7 @@ from metaculus_bot.constants import PLATFORM_MANTIC, PLATFORM_METACULUS
 from metaculus_bot.performance_analysis.analysis import generate_report
 from metaculus_bot.performance_analysis.collector import (
     COLLECTOR_PLATFORMS,
+    REQUEST_PACER,
     build_performance_dataset,
     load_dataset,
     save_dataset,
@@ -73,9 +74,9 @@ def main(argv: list[str] | None = None) -> None:
         # The live pull sends the platform's token, so confirm the host first (see api_preflight.py).
         platform = COLLECTOR_PLATFORMS[args.platform]
         if platform.name == PLATFORM_MANTIC:
-            verify_api_identity(platform.api_base_url)
+            verify_api_identity(platform.api_base_url, pacer=REQUEST_PACER)
         else:
-            verify_metaculus_api_identity()
+            verify_metaculus_api_identity(pacer=REQUEST_PACER)
         data = build_performance_dataset(tournament=args.tournament, prior_records=prior, platform=platform)
 
     # Both paths save: the cached path tags records in place and used to drop them on exit.

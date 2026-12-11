@@ -19,6 +19,7 @@ import requests
 from metaculus_bot.api_preflight import verify_metaculus_api_identity
 from metaculus_bot.performance_analysis.collector import (
     DEFAULT_BOT_USER_ID,
+    REQUEST_PACER,
     api_get,
     expand_truncated_comment,
     fetch_bot_comments,
@@ -229,7 +230,7 @@ def main():
     token = get_token()
 
     # Confirm the host is the real API before the token goes out (metaculus_bot/api_preflight.py).
-    verify_metaculus_api_identity()
+    verify_metaculus_api_identity(pacer=REQUEST_PACER)
 
     logger.info("Fetching bot comments from Metaculus API...")
     comments = fetch_all_comments(token)

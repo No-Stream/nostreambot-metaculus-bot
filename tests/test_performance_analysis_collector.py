@@ -10,6 +10,8 @@ from __future__ import annotations
 import itertools
 import json
 import logging
+import multiprocessing
+import time
 from pathlib import Path
 
 import pytest
@@ -26,10 +28,17 @@ MANTIC_PUBLIC_RESOLVED_PAGE = DATA_DIR / "mantic_series1_resolved_list_with_cp_p
 MANTIC_COMMENT_PAGE_SIZES = (100, 100, 18)
 
 
+def _wait_in_process(path, start, results, interval):
+    collector.MIN_REQUEST_INTERVAL_SECS = interval
+    start.wait()
+    collector.RequestPacer(path).wait_for_slot()
+    results.put(time.time())
+
+
 @pytest.fixture(autouse=True)
-def _fresh_request_pacing(monkeypatch):
+def _fresh_request_pacing(monkeypatch, tmp_path):
     """Each test starts as a fresh process would: no previous request to space against."""
-    monkeypatch.setattr(collector._REQUEST_PACER, "last_started_at", None)
+    monkeypatch.setattr(collector.REQUEST_PACER, "path", tmp_path / "pacer")
 
 
 class TestApiGetPacing:
@@ -38,6 +47,59 @@ class TestApiGetPacing:
     Back-to-back archived-comment expansions drew two Cloudflare 429s each on 2026-11-19,
     because only the page loops slept between requests.
     """
+
+    def test_processes_share_request_slots(self, tmp_path):
+        context = multiprocessing.get_context("spawn")
+        start = context.Barrier(3)
+        results = context.Queue()
+        workers = [
+            context.Process(target=_wait_in_process, args=(tmp_path / "shared", start, results, 0.1)) for _ in range(2)
+        ]
+        for worker in workers:
+            worker.start()
+        start.wait()
+        starts = sorted(results.get(timeout=10) for _ in workers)
+        for worker in workers:
+            worker.join(timeout=10)
+            assert worker.exitcode == 0
+        assert starts[1] - starts[0] >= 0.09
+
+    def test_separate_pacers_share_slots_and_cooldown(self, monkeypatch, tmp_path):
+        clock = [1000.0]
+        monkeypatch.setattr(collector.time, "time", lambda: clock[0])
+        monkeypatch.setattr(collector.time, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds))
+        first = collector.RequestPacer(tmp_path / "shared")
+        second = collector.RequestPacer(tmp_path / "shared")
+        first.wait_for_slot()
+        second.wait_for_slot()
+        assert clock[0] == 1000.0 + collector.MIN_REQUEST_INTERVAL_SECS
+        first.cooldown(10.0)
+        second.wait_for_slot()
+        assert clock[0] == 1012.0
+
+    def test_retry_after_delays_another_collector(self, monkeypatch, tmp_path):
+        clock = [1000.0]
+        monkeypatch.setattr(collector.time, "time", lambda: clock[0])
+        monkeypatch.setattr(collector.time, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds))
+        first = collector.RequestPacer(tmp_path / "shared")
+        second = collector.RequestPacer(tmp_path / "shared")
+        response = requests.Response()
+        response.status_code = 429
+        response.headers["Retry-After"] = "20"
+        first.wait_for_slot()
+        first.observe(response, 5)
+        second.wait_for_slot()
+        assert clock[0] == 1020.0
+
+    def test_http_date_retry_after(self, monkeypatch, tmp_path):
+        pacer = collector.RequestPacer(tmp_path / "shared")
+        response = requests.Response()
+        response.status_code = 429
+        response.headers["Retry-After"] = "Wed, 21 Oct 2099 07:28:00 GMT"
+        delays = []
+        monkeypatch.setattr(pacer, "cooldown", delays.append)
+        pacer.observe(response, 5)
+        assert delays[0] > 5
 
     def test_back_to_back_comment_expansions_are_spaced(self, monkeypatch):
         clock = [1000.0]
@@ -51,7 +113,7 @@ class TestApiGetPacing:
             comment_id = int(url.rstrip("/").rsplit("/", 1)[1])
             return _FakeResponse(200, {"id": comment_id, "text": "full comment text"})
 
-        monkeypatch.setattr(collector.time, "monotonic", lambda: clock[0])
+        monkeypatch.setattr(collector.time, "time", lambda: clock[0])
         monkeypatch.setattr(collector.time, "sleep", fake_sleep)
         monkeypatch.setattr(collector.requests, "get", fake_get)
         stub_template = json.loads((Path(__file__).parent / "data" / "truncated_comment_payloads.json").read_text())
@@ -77,7 +139,7 @@ class TestApiGetPacing:
             starts.append(clock[0])
             return outcomes.pop(0)
 
-        monkeypatch.setattr(collector.time, "monotonic", lambda: clock[0])
+        monkeypatch.setattr(collector.time, "time", lambda: clock[0])
         monkeypatch.setattr(collector.time, "sleep", fake_sleep)
         monkeypatch.setattr(collector.requests, "get", fake_get)
 
@@ -119,7 +181,7 @@ class TestApiGetRetry:
 
         monkeypatch.setattr(collector.requests, "get", fake_get)
         monkeypatch.setattr(collector.time, "sleep", fake_sleep)
-        monkeypatch.setattr(collector.time, "monotonic", lambda: clock[0])
+        monkeypatch.setattr(collector.time, "time", lambda: clock[0])
         return sleeps, calls
 
     def test_a_read_timeout_is_retried_and_the_next_attempt_wins(self, monkeypatch):

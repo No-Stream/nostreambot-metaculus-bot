@@ -473,7 +473,7 @@ def _run_main(tmp_path, monkeypatch, comments, *, extra_argv=()):
     resolved: list[int] = []
 
     monkeypatch.setattr(mod, "get_token", lambda: "token")
-    monkeypatch.setattr(mod, "verify_metaculus_api_identity", lambda: None)
+    monkeypatch.setattr(mod, "verify_metaculus_api_identity", lambda **kwargs: None)
     monkeypatch.setattr(mod, "fetch_all_comments", lambda token: comments)
 
     def _resolve(post_id: int, token: str) -> int | None:

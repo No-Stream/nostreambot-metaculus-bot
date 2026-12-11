@@ -57,16 +57,13 @@ nothing, and nine rounds carried a `diff_prior.py` to work around it.
 **One page's network blip no longer abandons the sweep.** `_api_get` retries HTTP 429 and the
 transient network failures (`requests.exceptions.Timeout`, which covers read and connect
 timeouts, and `ConnectionError`) out of ONE shared budget of `MAX_RETRIES` attempts, with
-`RETRY_BACKOFF_SECS * attempt` between them. Sharing the budget is what keeps the change safe
-in a path whose overrun costs forecasts: the worst case per page is unchanged from the 429-only
-retry it replaced, `MAX_RETRIES` reads at `REQUEST_TIMEOUT_SECS` plus the backoffs, 105 s at
-the values in `collector.py`. Nothing else is caught, so a genuine failure still crashes with
+`RETRY_BACKOFF_SECS * attempt` between them. The server may request a longer delay with `Retry-After`, and concurrent collectors can add waiting time. Nothing else is caught, so a genuine failure still crashes with
 its own traceback rather than arriving as a slow success, and an exhausted 429 raises an error
 naming the rate limit instead of reporting the whole rate-limited run as one unlucky request.
 A sustained outage still fails the pull; re-running it is free.
 
 **Every request is paced, not only the page loops.** `api_get` waits until
-`MIN_REQUEST_INTERVAL_SECS` (2 s) has passed since the process's previous Metaculus request.
+`MIN_REQUEST_INTERVAL_SECS` (2 s) has passed since the previous local collector request.
 The page loops used to sleep 0.5 s between pages while archived-comment expansion
 (`expand_truncated_comment`) ran back to back with no wait. On 2026-11-19 every expansion drew
 two Cloudflare 429s (`Retry-After: 2`, yet still limited after the 5 s backoff) before the 10 s
@@ -2012,3 +2009,5 @@ spans at least two tournaments and twenty questions it also gets the shared hier
 (`compare_paired`, questions nested in tournaments) with the strict sampler gate; a smaller cut says why it was not
 fitted. Outputs: `per_question.csv`, `summary.json` and `report.md`. `--allow-diagnostics-warnings` with small
 `--draws`/`--tune`/`--chains` is for smoke runs only.
+
+Collector and comment-backfill processes on the same machine share a request schedule in the user cache, including their unauthenticated identity checks. A 429 extends the shared wait by the greater of the retry backoff and `Retry-After`; this coordination does not cover other machines or live forecasting.
