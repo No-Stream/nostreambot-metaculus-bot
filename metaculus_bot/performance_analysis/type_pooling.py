@@ -17,7 +17,12 @@ from metaculus_bot.performance_analysis.collector import load_dataset
 from metaculus_bot.performance_analysis.era_gap import ERA_FIELD, SECONDS_PER_DAY, in_exclusion_cohort
 from metaculus_bot.performance_analysis.markdown import markdown_table
 from metaculus_bot.performance_analysis.platform_scores import spot_peer_score
-from metaculus_bot.performance_analysis.posterior_summary import DEFAULT_CHAINS, DEFAULT_DRAWS, DEFAULT_TUNE
+from metaculus_bot.performance_analysis.posterior_summary import (
+    DEFAULT_CHAINS,
+    DEFAULT_DRAWS,
+    DEFAULT_TUNE,
+    TARGET_ACCEPT,
+)
 from metaculus_bot.performance_analysis.posterior_summary import interval_summary as _interval
 from metaculus_bot.performance_analysis.posterior_summary import sampling_diagnostics as _diagnostics
 from metaculus_bot.time_utils import parse_iso_utc
@@ -122,9 +127,7 @@ def fit_model(data: PoolingData, *, draws: int, tune: int, chains: int, seed: in
     with pm.Model():
         alpha = pm.Normal("alpha", 10, 20)
         effects: dict[str, Any] = {}
-        # Type, era and interaction offsets sum to zero: with four eras, free offsets traded off against alpha and
-        # the sampler diverged where tau_era was large and alpha far from the data (2026-12-02). The reported cell
-        # means (alpha + type + era + interaction) are the same quantities either way.
+        # Zero-sum offsets keep the era effects identifiable separately from the intercept.
         for name, shape, zero_sum_axes in (
             ("type", (len(data.types),), 1),
             ("era", (len(data.eras),), 1),
@@ -154,7 +157,7 @@ def fit_model(data: PoolingData, *, draws: int, tune: int, chains: int, seed: in
             chains=chains,
             cores=chains,
             random_seed=seed,
-            target_accept=0.99,
+            target_accept=TARGET_ACCEPT,
             return_inferencedata=True,
         )
         pm.sample_posterior_predictive(inference, var_names=["score"], random_seed=seed, extend_inferencedata=True)
