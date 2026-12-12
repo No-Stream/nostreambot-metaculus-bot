@@ -19,7 +19,7 @@ pointer below was updated on 2026-10-13.
 - The numeric, date and per-bin prompts are ONE template, `_continuous_prompt`, parameterized along two axes by two frozen dataclasses. `_ContinuousAxis` (chosen by `_kind_axis` for all three prompts: `_numeric_axis` for a `NumericQuestion`, `_date_axis` for a `DateQuestion` viewed through `numeric.date_axis`, so the kind half of the template is resolved in one place) carries the four slots that differ between a QUANTITY and a DATE whatever the elicitation: the status-quo question, the reference-class rules, the tail scenarios and the forecastability bullet. `_Elicitation` (built by `_percentile_elicitation` for the thirteen-percentile ask and `_pmf_elicitation` for the per-bin ask, section "Per-bin elicitation" below) carries every line that names the elicited object: the preamble's calibration nouns, the market clause's anchor tail, the axis block (units and bounds, dates and bounds, or bins and bounds, with the bound messages rendered as dates rather than epoch floats and the bin-granularity sentence), the scoring paragraph, the multi-resolution rule, the Mantic out-of-range sentence, the step-3 timeline verb, the step-7 small-delta check and anchor-adherence clause, the two step-8 width and tails bullets, the `outcome_type` step (present only on a percentile quantity), the final-check lead, the consistency line and the STRUCTURED FORECAST example (ISO strings and `question_type: "date"` on a date question, `question_type: "pmf"` per bin). Open numeric and date questions additionally receive explicit outside-probability fields and `_OPEN_BOUND_PROBABILITY_RULE`, described below; this is an intentional change from the original percentile fill. The date parse note allows repeated dates but not for every percentile (the 0.01 and 0.99 values must differ), because on the 201-point date grid (post 500's shape) the sanitizer withholds a fully collapsed set as a unit mismatch, while on a coarse outcome-space grid the collapse is spread within its bin and publishes, and teaches the working form for a one-day concentration: increasing UTC timestamps inside that day, with the example day taken from the question's own displayed range. The template reads one handle, the `NumericQuestion` (a `DateQuestion` arrives as its epoch view, which carries `page_url`, `api_json` and every prose field verbatim). Every shared rule is stated once in the template, so a numeric rule cannot drift from its date twin. `date_prompt(question, research, lower_bound_message, upper_bound_message)` is the date entry point; it also carries `_SOFT_CLOCK_RULE`, because an announced target date in a "when will X" question is the announced-but-unbound shape that rule was measured on. `_HISTORY_DISCHARGED_RULE` was deliberately not added to it, pending the operator's say.
 - Stacking: `stacking_binary_prompt`, `stacking_multiple_choice_prompt`, `stacking_numeric_prompt`. Same block-last schema instruction as the base prompts (the stacker output flows through the same ladder). The stacker prompts also include a "Cross-model aggregation (deterministic math)" block at the top when `build_cross_model_aggregation` returns markdown.
 - Conditional-stacking support: `disagreement_crux_prompt`, `targeted_search_prompt`.
-- Agentic research driver: `research/agentic/driver_prompt.py`; its findings gates are
+- Agentic research driver: `research/agentic/driver_prompt.py`; the private forecasts and visible research are
   documented in `docs/agentic_gap_fill.md`.
 
 
@@ -653,10 +653,8 @@ pre-window warning semantics stay intact.
 
 ### Agentic driver rules
 
-The constants in `research/agentic/driver_prompt.py` define the driver's role and research discipline:
-
-- `_DRIVER_ROLE` assigns research and the subsequent forecast to the same driver.
-- `_BATCH_TOOL_CALLS_RULE` asks the driver to batch independent calls.
-- `_COMPUTE_FROM_PRIMARY_DATA_RULE` asks for calculations and historical variation from primary data.
-- `_DELIVER_COMPUTED_TABLE_RULE` requires computed answers and their underlying rows in findings.
-- `_NO_FORECAST_DURING_RESEARCH_RULE` keeps the driver's forecast out of the peer transcript, except for the private dry run.
+The system prompt in `research/agentic/driver_prompt.py` asks for a private estimate from
+the briefing before any results arrive. The researcher can investigate freely, share scenarios
+and attributed odds, and finish with ordinary prose. Peers see the full visible investigation.
+The researcher gives its final forecast in a separate continuation. The brief includes the
+question-specific forecasting template so the two estimates use the same elicitation.

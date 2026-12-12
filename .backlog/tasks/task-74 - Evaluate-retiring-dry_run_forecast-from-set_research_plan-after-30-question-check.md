@@ -32,5 +32,5 @@ The only cache-safe option is to stop asking for `dry_run_forecast` in `set_rese
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
-Superseded on December 11, 2026 by tasks 79.4 and 79.7. The design removes preliminary elicitation together with the mandatory plan. The historical comparison remains in task 61. Neither the 30-question comparison nor removal of the production dry run is claimed complete here.
+Superseded on December 11, 2026 by tasks 79.4 and 79.7. The operator confirmed on December 11 that preliminary elicitation stays private and the mandatory plan goes. The historical comparison remains in task 61. Neither the 30-question comparison nor removal of the production dry run is claimed complete here.
 <!-- SECTION:FINAL_SUMMARY:END -->

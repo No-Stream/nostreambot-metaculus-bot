@@ -922,10 +922,9 @@ including crops; duplicate pixels reuse an ID and do not consume another slot.
 Image bytes stay outside the transcript. After each batch of tool replies, the loop appends
 byte-free image references; the next ordinary request to the same driver materializes those
 references as image input. The pixels therefore add input tokens to that driver request without a
-separate image-reader call. An image finding must name an image ID delivered on a previous model
-turn, its registered source or final URL, and the driver's visual observation. Delivery provenance
-proves which pixels were shown; it does not verify the interpretation. Visual findings label
-numeric readings as transcribed or estimated. Normalized PNGs are written as content-addressed
+separate image-reader call. The other forecasters receive the same images in order alongside
+the visible research transcript. The researcher can also view locally generated plots.
+Normalized PNGs are written as content-addressed
 `research_outputs/media/<sha256>.png` sidecars. The byte-free `images` manifest has one entry per
 PNG hash with an `asset_path`, representative metadata, exact-deduplicated source/crop observations,
 and separate unions of image URLs and parent-page URLs. Both research harvest paths verify and copy

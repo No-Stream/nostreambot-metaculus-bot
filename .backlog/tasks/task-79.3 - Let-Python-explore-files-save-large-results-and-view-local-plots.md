@@ -1,10 +1,10 @@
 ---
 id: TASK-79.3
 title: 'Let Python explore files, save large results and view local plots'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-12 05:30'
-updated_date: '2026-12-12 05:32'
+updated_date: '2026-12-12 06:11'
 labels:
   - research
 dependencies:
@@ -25,8 +25,14 @@ Use one presentation of code and output. For large output save the full result w
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A calculation with no source file, a join of two inputs and a script that reuses a saved intermediate result all work. Origins remain available without claiming proof of which files were read.
-- [ ] #2 Long code, an oversized line and a table whose total comes last retain usable results. Output exhaustion never masquerades as a complete file. A failed calculation can be corrected on a later call.
-- [ ] #3 The November 29 example distinguishes three of 38 qualifying observations on November 16 from all missing on November 23 and two qualifying regional forecast medians that week. Neither a missing week nor a count of regional medians becomes a national forecast by default.
-- [ ] #4 The researcher can generate and inspect a local plot. The session records each call, error, visible result and viewed image so task 79.6 can deliver them intact.
+- [x] #1 A calculation with no source file, a join of two inputs and a script that reuses a saved intermediate result all work. Origins remain available without claiming proof of which files were read.
+- [x] #2 Long code, an oversized line and a table whose total comes last retain usable results. Output exhaustion never masquerades as a complete file. A failed calculation can be corrected on a later call.
+- [x] #3 The November 29 example distinguishes three of 38 qualifying observations on November 16 from all missing on November 23 and two qualifying regional forecast medians that week. Neither a missing week nor a count of regional medians becomes a national forecast by default.
+- [x] #4 The researcher can generate and inspect a local plot. The session records each call, error, visible result and viewed image so task 79.6 can deliver them intact.
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Local replay of the November 29 case found three qualifying observations among 38 on November 16. November 23 had zero observations and two qualifying regional forecast medians. This does not determine a national count forecast. The portable Python tests cover output reuse, error correction, isolation, plots and space exhaustion.
+<!-- SECTION:NOTES:END -->

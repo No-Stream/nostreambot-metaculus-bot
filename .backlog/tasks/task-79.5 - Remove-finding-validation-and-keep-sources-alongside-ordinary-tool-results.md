@@ -1,9 +1,10 @@
 ---
 id: TASK-79.5
 title: Remove finding validation and keep sources alongside ordinary tool results
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-12 05:31'
+updated_date: '2026-12-12 06:11'
 labels:
   - research
   - code-quality
@@ -25,7 +26,13 @@ Keep source names, URLs, available dates and actual retrieval context with resul
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Unattributed calculations, broken links, conflicting evidence, scenario names such as Most Probable and attributed odds survive without rejection, suppression, relabeling or retry.
-- [ ] #2 Useful source context, pagination and computation results survive once, including a summary printed after a long table. No code requires a caller to supply a verification tier, quote or evidence ID.
-- [ ] #3 Remove obsolete writers and their dead tests. Preserve behavioral coverage for extraction, resource controls, old archive reading and public formatting.
+- [x] #1 Unattributed calculations, broken links, conflicting evidence, scenario names such as Most Probable and attributed odds survive without rejection, suppression, relabeling or retry.
+- [x] #2 Useful source context, pagination and computation results survive once, including a summary printed after a long table. No code requires a caller to supply a verification tier, quote or evidence ID.
+- [x] #3 Remove obsolete writers and their dead tests. Preserve behavioral coverage for extraction, resource controls, old archive reading and public formatting.
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Retired test_agentic_artifact, test_agentic_gates, test_agentic_evidence_producers, test_agentic_evidence_references, test_evidence_chunks and test_known_api_provenance with the reporting protocol. test_series_file_name retains series naming coverage. test_research_session, test_peer_transcript, test_workspace_download, test_agentic_python_tool and test_continuation_pipeline_e2e replace the old filtering and plan-order assertions. The remaining tool, image, known API, comment and historical replay suites cover caller behavior.
+<!-- SECTION:NOTES:END -->

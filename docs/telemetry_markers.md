@@ -27,9 +27,11 @@ incidents behind the design.
 | `BLOCK_FALLBACK` | `value_extraction.py:_run_ladder` | Per-forecast fallback record, only when the winning value came from a candidate other than the first the best-first walk tried. |
 | `RESEARCH_LOOP_FALLBACK` | `research/agentic_gap_fill.py` | The primary loop failed and the fallback ran or was skipped for budget. |
 | `MANTIC_SOLO_FALLBACK` | `forecaster.py` | The sole Mantic member failed and the substitute was invoked. |
-| `GAP_FILL_V2` | `research/agentic/loop.py:_log_completion` | Per-question gap-fill v2 agentic loop completion counters, including image tool calls in `tool_calls`. |
+| `RESEARCH_SESSION` | `research/agentic/loop.py:_log_completion` | One research attempt including its stop reason and prior availability. |
+| `RESEARCH_DOCUMENT_UNVERIFIED` | `research/agentic/tools.py` | A remote answer arrived without confirmed retrieval. |
+| `GAP_FILL_V2` | Historical | Counters for the retired structured research loop. |
 | `RESOLUTION_IMAGE_CACHE_MISS` | `research/agentic_gap_fill.py:_resolution_image_views` | A resolution-source image could not be attached because its bytes were absent from the run cache; `url` identifies the source. |
-| `GHOST_PRE` / `GHOST_PRE_JSON` | `research/agentic/loop.py:_set_research_plan_tool` | Pre-research ghost snapshot (the counterpart to `GHOST_FORECAST` taken before research starts) and its JSON companion. |
+| `GHOST_PRE` / `GHOST_PRE_JSON` | `research/agentic/loop.py:_private_forecast` | The JSON event carries the private initial estimate. The summary event is historical. |
 | `GHOST_FORECAST` / `GHOST_FORECAST_JSON` | `research/agentic/loop.py:_run_ghost_phase` | Historical concluding ghost-forecast summary and its full-fidelity JSON companion (retired). |
 | `GHOST_FORECAST_V1` / `GHOST_FORECAST_V1_JSON` | `research/agentic/loop.py:run_ghost_v1`, issued from `research/gap_fill_stages.py` | Historical v1 ghost with the plain ghost shapes under a `_V1` token (retired). |
 | `AGENTIC_FETCH_THROTTLED` | `research/agentic/tools.py:_throttled_fetch_outcome` | Per-fetch: a host answered the gap-fill v2 ladder with a rate-limit interstitial under HTTP 200. |
@@ -212,7 +214,22 @@ prompt's block-last contract is eroding.
 unchanged. `qid_kind` is `question_id` because `value_extraction.py` emits
 `question.id_of_question`.
 
+### RESEARCH_SESSION
+
+One line per attempt. The question URL identifies the post. `pre` is recorded, missing or
+invalid. `stop` distinguishes report, briefing_only, deadline, step_limit, refusal, length,
+empty and error. Tool counts exclude the private estimate. Model, fallback configuration,
+time, cache and tool counters describe this attempt. Membership and publication have their
+own markers. A completed report alone implies neither.
+
+### RESEARCH_DOCUMENT_UNVERIFIED
+
+The URL and retrieval statuses accompany a remote answer that the reader could not confirm.
+The tool returns the answer with a caveat.
+
 ### GAP_FILL_V2
+
+Historical only.
 
 `metaculus_bot/research/agentic/loop.py:_log_completion`. The trailing counter group
 (`provenance_rejections` through `conclude_gate_rejections`, added 2026-07-21) is optional:
@@ -236,20 +253,14 @@ loop used the fallback driver selected by the revert switch or by `RESEARCH_LOOP
 
 ### GHOST_PRE
 
-Pre-research counterpart to the `GHOST_FORECAST` pair, emitted by
-`metaculus_bot/research/agentic/loop.py:_set_research_plan_tool` at plan-set time. `question=`
-comes from the same `log_prefix` leading group as `GAP_FILL_V2`, and the `GHOST_PRE:` token
-requires the colon so it can't collide with `GHOST_PRE_JSON` under the one-marker-per-line
-`break` in `parse_log_text` (the same mechanism that keeps `GHOST_FORECAST` and
-`GHOST_FORECAST_JSON` apart). The `GHOST_PRE` to `GHOST_FORECAST` delta measures whether v2's
-research moved its own view. `qid_kind` is `post_id` (`agentic_gap_fill.py`'s `log_prefix` is
-`question.page_url`).
+Historical summary of the initial estimate. The current loop emits only the JSON event.
 
 ### GHOST_PRE_JSON
 
-`metaculus_bot/research/agentic/loop.py:_set_research_plan_tool`. `qid_kind` is `post_id`
+`metaculus_bot/research/agentic/loop.py:_private_forecast`. `qid_kind` is `post_id`
 (`agentic_gap_fill.py`'s `log_prefix` is `question.page_url`).
 
+Pair the initial estimate with the raw continuing member in the same run after mapping post to question ID.
 For per-bin dry runs, `forecast_json` carries `bin_labels`, the ordered interior grid labels.
 The `bin_probs` object uses those labels and, for open bounds, `below_range` and `above_range`.
 Earlier per-bin records lack the ordering and cannot be paired reliably with a member's raw vector.

@@ -1915,8 +1915,7 @@ driver's ask.
 
 **The grounding check is literal.** A returned passage is accepted only when it is a substring of
 the page text after whitespace and quote-glyph normalisation (every run of whitespace collapsed to
-one space and every straight, curly or backtick quote deleted, on both sides; the glyph rule is the
-one `agentic/provenance.py` learned when a curly quote retyped straight hid a verbatim copy). The
+one space and every straight, curly or backtick quote deleted, on both sides; this handles quotations retyped with different glyphs). The
 passage a reader sees is the exact source slice, so citations point to text that appears verbatim in
 the read. A passage that fails is dropped and counted; a repeat of an accepted passage, or one
 already inside the opening window, is dropped but still counts as grounded. `passages_returned` minus `passages_grounded` is therefore
@@ -1959,7 +1958,7 @@ the personal fallback, on a Mantic run the personal key only, by the same rule a
 `PageDigest` carries the counters and outcome/scope fields for the callers to append to their
 `RESOLUTION_SOURCE_FETCH` line as optional tail fields (docs/telemetry_markers.md
 "RESOLUTION_SOURCE_FETCH"). Its `evidence_passages` keep exact source spans, URL and retrieval method
-together for the agentic evidence adapter.
+together for local passage selection. The researcher can use any result in its report.
 
 **One known seam.** forecasting-tools trips a bare `assert isinstance(answer, str)` when a
 completion's content is `None` (the shape a reasoning model produces when it spends its whole

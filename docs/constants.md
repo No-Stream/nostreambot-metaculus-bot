@@ -1262,13 +1262,8 @@ can be the host's policy rather than a bad id.
 
 ### GAP_FILL_V2_MAX_TOOL_CALLS
 
-The default cap is 50 calls; the loop permits 55 steps.
-
-Parallel tool calls each count against the cap. Steps are where latency lives, so batching is encouraged rather
-than rationed. Raised with the W2 ambition floor on 2026-07-21: v2 runs 41 to 60 s of the
-`GAP_FILL_V2_WALL_DEADLINE` budget, so the headroom is free. The satisficing problem was ambition rather than
-budget, and with the conclude-gate floor in place the extra slots let the driver dig deeper on the few
-decision-relevant gaps instead of stopping early.
+The research tool budget excludes the private initial forecast. Calls in a batch consume
+individual slots. The researcher receives a remaining-budget update after each batch.
 
 ### GAP_FILL_V2_WALL_DEADLINE
 
@@ -1276,17 +1271,17 @@ The loop wall is bounded further by the remaining per-question research budget.
 
 ### GAP_FILL_V2_CONCLUDE_THRESHOLD
 
-The remaining-time threshold forces conclusion; the tool list stays stable for caching.
+Below this threshold the researcher is asked to finish and further research calls are declined. The tool list stays stable for caching.
 
 ### GAP_FILL_V2_MIN_CONTENT_CHARS
 
 Below this many extracted chars, the fetch ladder escalates plain HTTP to headless-Chromium rendering. It is the
 JS-wall heuristic, consumed by `tools.py`.
 
-### GAP_FILL_V2_MAX_GAPS
+### RESEARCH_FILE_BYTES, RESEARCH_INPUT_BYTES, RESEARCH_WORK_BYTES, PYTHON_MEMORY_BYTES
 
-The maximum ranked gaps registered by `set_research_plan`. The cap drops the least
-forecast-relevant gaps.
+These bound one download, all retained inputs, scratch files and output, and the address
+space of one Python process. See [agentic research](agentic_gap_fill.md) for measurements.
 
 ## Financial Data Provider
 
@@ -1764,5 +1759,4 @@ Sol at twice Terra; `docs/roster_history.md`).
 `CONTINUATION_MAX_STEPS` (6) caps the continuation's model turns: five Python turns plus the answer. Exhausting the
 steps falls back to the single-call forecast inside the unchanged continuation wall (`docs/agentic_gap_fill.md`).
 
-`PEER_FORWARD_IMAGE_MAX` (3) caps the research images forwarded as pixels to the non-continuation forecasters,
-whether Opus picks them in `conclude` or they default to the images cited in image findings.
+All delivered research images go to peers in order, subject to the original image tool limits.

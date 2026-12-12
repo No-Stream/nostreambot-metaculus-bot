@@ -4,6 +4,7 @@ title: Specify a prospective comparison before the existing protocol retires
 status: To Do
 assignee: []
 created_date: '2026-12-12 05:31'
+updated_date: '2026-12-12 05:40'
 labels:
   - analysis
   - backtest
@@ -28,3 +29,9 @@ Choose the population before outcomes. Cover routine and difficult cases across 
 - [ ] #1 Specify assignment, common inputs, treatment differences, event clusters, score estimand, handling of missing forecasts, cost and resource limits. Identify any unavailable comparison before retiring the old path.
 - [ ] #2 Document a no-publication route and a separately approvable cost estimate. A plan or approval for one run does not authorize any other calls.
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Compare the full systems using the pre-change checkout and the candidate in two isolated, nonpublishing research and forecast invocations per eligible question. Pair all eligible events during a pre-agreed window on both platforms, randomize order within question, supply identical starting briefs and as-of times, and keep per-question wall, spend and model settings equal. Cluster paired differences in SPOT PEER by underlying event within platform and era. Report joint coverage and one-sided misses with reasons separately from the complete-pair mean and cluster interval. Compare costs and elapsed times including failures. The file change and research protocol move together. Resolve the decision-relevant effect and expected event count with the operator before prospective work. No paid calls authorized.
+<!-- SECTION:NOTES:END -->

@@ -1,9 +1,10 @@
 ---
 id: TASK-79.2
 title: Make successful downloads available independently of text extraction
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-12 05:30'
+updated_date: '2026-12-12 06:11'
 labels:
   - research
 dependencies:
@@ -26,8 +27,14 @@ Task 77 and scratch/residual_2026-12-11/dissent/harness/archives/swiss_archive_r
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The original ZIP is available to Python after ordinary fetch, a named-member fetch and a targeted document read. A preview failure leaves completed bytes usable and identifies the real failure.
-- [ ] #2 A large workbook, unknown binary and text larger than context remain inspectable. Reopening local data does not fetch again or silently trigger a paid escalation.
-- [ ] #3 Interrupted and over-budget transfers are distinguishable from complete downloads. Existing inputs survive. Access and resource limits still apply.
-- [ ] #4 Use portable offline fixtures in CI and separately replay the three available Swiss captures. Record the results without committing private sources.
+- [x] #1 The original ZIP is available to Python after ordinary fetch, a named-member fetch and a targeted document read. A preview failure leaves completed bytes usable and identifies the real failure.
+- [x] #2 A large workbook, unknown binary and text larger than context remain inspectable. Reopening local data does not fetch again or silently trigger a paid escalation.
+- [x] #3 Interrupted and over-budget transfers are distinguishable from complete downloads. Existing inputs survive. Access and resource limits still apply.
+- [x] #4 Use portable offline fixtures in CI and separately replay the three available Swiss captures. Record the results without committing private sources.
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+The nine local replays covered three Swiss ZIP captures through fetch, named-member fetch and read_document. All three routes retained the original archive. Portable tests cover a 6.3 MB table, a workbook above the preview limit, an unfamiliar binary, a broken transfer and exhausted space. Private captures remain outside git.
+<!-- SECTION:NOTES:END -->
