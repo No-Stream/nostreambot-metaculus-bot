@@ -941,11 +941,11 @@ async def _remote_document(url: str, ask: str, ctx: LadderContext | None, starte
     except Exception as exc:  # noqa: BLE001  # HARNESS-SCAN-EXEMPT-broad-except  # tool-handler soft-fail boundary: a dead reader becomes a tool result the driver can read, never a loop crash
         return _format_fetch_error(f"Document read failed: {type(exc).__name__}: {exc}", method="document")
     if n_url_success == 0:
-        logger.warning("RESEARCH_DOCUMENT_UNVERIFIED: url=%s statuses=%s", url, ",".join(statuses) or "none")
-        return ToolOutcome(
-            content_markdown=f"URL retrieval was not confirmed. Generated answer follows.\n{text}",
+        logger.warning(f"AGENTIC_DOCUMENT_UNGROUNDED_SUPPRESSED: url={url} statuses={','.join(statuses) or 'none'}")
+        return _format_fetch_error(
+            f"Document read failed: Gemini retrieved nothing from {url}, so its answer would come from memory "
+            "rather than the document. Try another source.",
             method="document",
-            status="unverified",
         )
     return ToolOutcome(
         content_markdown=text,

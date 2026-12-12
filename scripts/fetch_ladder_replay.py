@@ -121,7 +121,6 @@ LOOP_STATUS_TO_FETCH_STATUS: dict[str, LoopStatusMapping] = {
     "throttled": LoopStatusMapping(
         "throttled", "exact", "the shared 200-body detector preserves this status and the retryable refusal"
     ),
-    "unverified": LoopStatusMapping(None, "ambiguous", "the remote reader could not confirm retrieval"),
     "robots_disallowed": LoopStatusMapping(
         None,
         "ambiguous",

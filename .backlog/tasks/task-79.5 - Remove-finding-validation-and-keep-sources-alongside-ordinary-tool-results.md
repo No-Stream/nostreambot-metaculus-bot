@@ -35,4 +35,6 @@ Keep source names, URLs, available dates and actual retrieval context with resul
 
 <!-- SECTION:NOTES:BEGIN -->
 Retired test_agentic_artifact, test_agentic_gates, test_agentic_evidence_producers, test_agentic_evidence_references, test_evidence_chunks and test_known_api_provenance with the reporting protocol. test_series_file_name retains series naming coverage. test_research_session, test_peer_transcript, test_workspace_download, test_agentic_python_tool and test_continuation_pipeline_e2e replace the old filtering and plan-order assertions. The remaining tool, image, known API, comment and historical replay suites cover caller behavior.
+
+December 12, 2026, operator decision in review. A paid Gemini read with zero successful URL retrievals returns an error again and logs AGENTIC_DOCUMENT_UNGROUNDED_SUPPRESSED, as on main. Gemini's answer from memory is not passed to the researcher or peers. The paid reader stays a last resort for pages the free route cannot read.
 <!-- SECTION:NOTES:END -->

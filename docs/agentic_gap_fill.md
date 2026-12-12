@@ -36,8 +36,8 @@ date records supplied separately. See [telemetry](telemetry_markers.md).
 
 `search_news` and `search_web` find leads. `fetch` opens a source, with `start_char` for the
 next text window. `read_document` looks for passages relevant to an ask. The shared ladder
-still applies robots, host, time, size and retry policies. A remote answer whose retrieval
-could not be confirmed carries a caveat. The researcher can use it. The question platforms
+still applies robots, host, time, size and retry policies. The paid Gemini reader is the last
+resort; when it retrieves nothing, the tool returns an error instead of an answer from memory. The question platforms
 remain blocked and benchmarking and fast paths skip the loop.
 
 A workspace starts before the providers. The initial request lists available files, sizes,

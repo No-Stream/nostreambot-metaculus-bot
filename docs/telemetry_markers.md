@@ -28,7 +28,6 @@ incidents behind the design.
 | `RESEARCH_LOOP_FALLBACK` | `research/agentic_gap_fill.py` | The primary loop failed and the fallback ran or was skipped for budget. |
 | `MANTIC_SOLO_FALLBACK` | `forecaster.py` | The sole Mantic member failed and the substitute was invoked. |
 | `RESEARCH_SESSION` | `research/agentic/loop.py:_log_completion` | One research attempt including its stop reason and prior availability. |
-| `RESEARCH_DOCUMENT_UNVERIFIED` | `research/agentic/tools.py` | A remote answer arrived without confirmed retrieval. |
 | `GAP_FILL_V2` | Historical | Counters for the retired structured research loop. |
 | `RESOLUTION_IMAGE_CACHE_MISS` | `research/agentic_gap_fill.py:_resolution_image_views` | A resolution-source image could not be attached because its bytes were absent from the run cache; `url` identifies the source. |
 | `GHOST_PRE` / `GHOST_PRE_JSON` | `research/agentic/loop.py:_private_forecast` | The JSON event carries the private initial estimate. The summary event is historical. |
@@ -221,11 +220,6 @@ invalid. `stop` distinguishes report, briefing_only, deadline, step_limit, refus
 empty and error. Tool counts exclude the private estimate. Model, fallback configuration,
 time, cache and tool counters describe this attempt. Membership and publication have their
 own markers. A completed report alone implies neither.
-
-### RESEARCH_DOCUMENT_UNVERIFIED
-
-The URL and retrieval statuses accompany a remote answer that the reader could not confirm.
-The tool returns the answer with a caveat.
 
 ### GAP_FILL_V2
 

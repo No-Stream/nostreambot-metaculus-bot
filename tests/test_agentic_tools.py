@@ -1795,11 +1795,11 @@ def _document_response(text: str, *statuses: str) -> Any:
 
 
 class TestDocumentRetrievalStatus:
-    """An answer can survive without a successful URL read."""
+    """A paid read that retrieved nothing returns an error, never Gemini's recall."""
 
     @pytest.mark.asyncio
     @pytest.mark.usefixtures("_no_local_document")
-    async def test_all_retrievals_failed_preserves_the_answer(
+    async def test_all_retrievals_failed_withholds_the_answer(
         self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
     ) -> None:
         monkeypatch.setenv("GOOGLE_API_KEY", "key")
@@ -1820,12 +1820,12 @@ class TestDocumentRetrievalStatus:
         with caplog.at_level(logging.WARNING, logger=agentic_tools.__name__):
             outcome = await agentic_tools.read_document("https://example.com/file.pdf", "What is revenue?")
 
-        assert outcome.status == "unverified"
-        assert "The filing states revenue of $4.2B." in outcome.content_markdown
+        assert outcome.status == "error"
+        assert "$4.2B" not in outcome.content_markdown
 
     @pytest.mark.asyncio
     @pytest.mark.usefixtures("_no_local_document")
-    async def test_no_url_context_metadata_preserves_the_answer(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def test_no_url_context_metadata_withholds_the_answer(self, monkeypatch: pytest.MonkeyPatch) -> None:
         # url_context never reported back (tool didn't run / SDK attached nothing).
         monkeypatch.setenv("GOOGLE_API_KEY", "key")
         monkeypatch.setattr(
@@ -1839,8 +1839,8 @@ class TestDocumentRetrievalStatus:
         monkeypatch.setattr("asyncio.to_thread", AsyncMock(side_effect=lambda fn, *args, **kwargs: fn(*args, **kwargs)))
 
         outcome = await agentic_tools.read_document("https://example.com/file.pdf", "What is revenue?")
-        assert outcome.status == "unverified"
-        assert "Confident recall." in outcome.content_markdown
+        assert outcome.status == "error"
+        assert "Confident recall." not in outcome.content_markdown
 
     @pytest.mark.asyncio
     @pytest.mark.usefixtures("_no_local_document")
@@ -1898,7 +1898,7 @@ class TestDocumentRetrievalStatus:
 
         assert outcome.status != "ok"
         assert (
-            "RESEARCH_DOCUMENT_UNVERIFIED: url=https://example.com/file.pdf "
+            "AGENTIC_DOCUMENT_UNGROUNDED_SUPPRESSED: url=https://example.com/file.pdf "
             "statuses=URL_RETRIEVAL_STATUS_ERROR,URL_RETRIEVAL_STATUS_UNSAFE"
         ) in caplog.text
 

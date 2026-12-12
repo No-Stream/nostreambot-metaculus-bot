@@ -746,10 +746,6 @@ MARKER_SPECS: list[MarkerSpec] = [
         qid_kind=QID_KIND_QUESTION_ID,  # gemini_search.py passes question.id_of_question
     ),
     MarkerSpec(
-        "research_document_unverified",
-        re.compile(r"RESEARCH_DOCUMENT_UNVERIFIED:\s*url=(?P<url>\S+)\s+statuses=(?P<statuses>\S+)"),
-    ),
-    MarkerSpec(
         "agentic_document_ungrounded_suppressed",
         # Why: optional statuses= tail. Receipt: docs/telemetry_markers.md "AGENTIC_DOCUMENT_UNGROUNDED_SUPPRESSED".
         re.compile(r"AGENTIC_DOCUMENT_UNGROUNDED_SUPPRESSED:\s*url=(?P<url>\S+)(?:\s+statuses=(?P<statuses>\S+))?"),
