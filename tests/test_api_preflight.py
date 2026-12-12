@@ -20,6 +20,8 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock, patch
 from urllib.parse import urlparse
@@ -37,6 +39,9 @@ from metaculus_bot.api_preflight import (
 )
 from metaculus_bot.constants import MANTIC_API_BASE_URL
 from metaculus_bot.performance_analysis import cli as perf_cli
+from metaculus_bot.performance_analysis import collector, width_monitor
+from metaculus_bot.trace_review import sources
+from scripts import score_ghosts
 from tests.http_fakes import text_response
 
 # The live Mantic fingerprint: the posts list is public and answers the JSON shape of an authenticated Metaculus read.
@@ -94,6 +99,50 @@ def _mock_transport(
 
     with patch.object(HTTPAdapter, "send", fake_send), patch.object(requests.Session, "get", capture_get):
         yield captured
+
+
+class TestCollectorPacing:
+    def test_retries_use_pacer_and_keep_identity_requests_unauthenticated(self) -> None:
+        pacer = MagicMock()
+        with (
+            _mock_transport(attempt_responses=((429, "limited"), (401, "auth"))) as captured,
+            patch.object(api_preflight.time, "sleep"),
+        ):
+            verify_metaculus_api_identity(pacer=pacer)
+        assert pacer.wait_for_slot.call_count == 2
+        assert pacer.observe.call_count == 2
+        assert all("Authorization" not in request.headers for request in captured["requests"])
+        assert all(not session.trust_env for session in captured["sessions"])
+
+
+class TestCollectorEntryPoints:
+    def test_width_monitor_preflight_uses_collector_pacer(self) -> None:
+        with (
+            patch.object(
+                width_monitor, "verify_metaculus_api_identity", side_effect=ApiIdentityError("stop")
+            ) as verify,
+            pytest.raises(ApiIdentityError),
+        ):
+            width_monitor.main(["--tournament", "test"])
+        verify.assert_called_once_with(pacer=collector.REQUEST_PACER)
+
+    def test_ghost_score_preflight_uses_collector_pacer(self) -> None:
+        with (
+            patch.object(score_ghosts, "verify_metaculus_api_identity", side_effect=ApiIdentityError("stop")) as verify,
+            pytest.raises(ApiIdentityError),
+        ):
+            score_ghosts._load_records(None, "test")
+        verify.assert_called_once_with(pacer=collector.REQUEST_PACER)
+
+    def test_trace_pull_preflight_uses_collector_pacer(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv(collector.METACULUS_PLATFORM.token_env, "token")
+        target = sources.PullTarget(collector.METACULUS_PLATFORM, ["test"], tmp_path, "test")
+        with (
+            patch.object(api_preflight, "verify_api_identity", side_effect=ApiIdentityError("stop")) as verify,
+            pytest.raises(ApiIdentityError),
+        ):
+            sources.ensure_pulls(target, research_latest_dir=tmp_path, refresh=True, now=datetime.now(UTC))
+        verify.assert_called_once_with(collector.METACULUS_PLATFORM.api_base_url, pacer=collector.REQUEST_PACER)
 
 
 class TestPassesOnRealApiSignature:

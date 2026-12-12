@@ -126,6 +126,7 @@ def _numeric_record(
 
 class _FakeResponse:
     def __init__(self, status_code: int, payload: dict | None = None) -> None:
+        self.headers: dict[str, str] = {}
         self.status_code = status_code
         self._payload = payload if payload is not None else {}
 

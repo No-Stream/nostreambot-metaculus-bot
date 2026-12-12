@@ -4,6 +4,7 @@ Fetches resolved questions and bot comments, matches them, parses per-model
 predictions, computes scores, and returns a structured dataset.
 """
 
+import fcntl
 import json
 import logging
 import os
@@ -11,6 +12,8 @@ import re
 import time
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Any
 
@@ -71,11 +74,7 @@ COLLECTOR_PLATFORMS: dict[str, CollectorPlatform] = {
     platform.name: platform for platform in (METACULUS_PLATFORM, MANTIC_PLATFORM)
 }
 
-# Minimum gap between any two API requests this process sends, to either platform. Cloudflare's per-IP
-# limiter answers a burst with 429s that outlast the 2s Retry-After it sends: on 2026-11-19
-# back-to-back comment expansions drew two 429s each (5s and 10s backoffs) before succeeding,
-# while a comment listing paced at 2s drew none over 17 pages. Paced inside api_get so every
-# caller (page loops, comment expansion, the backfill script) shares one budget.
+# Share the per-IP request interval across local collector processes.
 MIN_REQUEST_INTERVAL_SECS: float = 2.0
 MAX_RETRIES: int = 3
 RETRY_BACKOFF_SECS: float = 5.0
@@ -102,33 +101,59 @@ def _make_headers(token: str) -> dict[str, str]:
 
 
 @dataclass
-class _RequestPacer:
-    """When this process last started an API request, so the next one can keep its distance."""
+class RequestPacer:
+    """Coordinate local collector request starts and server cooldowns."""
 
-    last_started_at: float | None = None
+    path: Path = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "metaculus-bot" / "collector-pacer"
 
     def wait_for_slot(self) -> None:
-        """Sleep until ``MIN_REQUEST_INTERVAL_SECS`` has passed since the previous request started."""
-        if self.last_started_at is not None:
-            remaining = MIN_REQUEST_INTERVAL_SECS - (time.monotonic() - self.last_started_at)
-            if remaining > 0:
-                time.sleep(remaining)
-        self.last_started_at = time.monotonic()
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        while True:
+            with self.path.open("a+") as state:
+                fcntl.flock(state, fcntl.LOCK_EX)
+                state.seek(0)
+                next_start = float(state.read() or 0)
+                remaining = next_start - time.time()
+                if remaining <= 0:
+                    state.seek(0)
+                    state.truncate()
+                    state.write(str(time.time() + MIN_REQUEST_INTERVAL_SECS))
+                    state.flush()
+                    return
+            time.sleep(remaining)
+
+    def cooldown(self, seconds: float) -> None:
+        with self.path.open("a+") as state:
+            fcntl.flock(state, fcntl.LOCK_EX)
+            state.seek(0)
+            next_start = float(state.read() or 0)
+            state.seek(0)
+            state.truncate()
+            state.write(str(max(next_start, time.time() + seconds)))
+            state.flush()
+
+    def observe(self, response: requests.Response, minimum: float = 0.0) -> None:
+        if response.status_code == 429:
+            retry_after = response.headers.get("Retry-After", "0")
+            try:
+                delay = float(retry_after)
+            except ValueError:
+                try:
+                    delay = (parsedate_to_datetime(retry_after) - datetime.now(UTC)).total_seconds()
+                except (TypeError, ValueError, OverflowError):
+                    delay = 0.0
+            self.cooldown(max(minimum, delay))
 
 
-_REQUEST_PACER = _RequestPacer()
+REQUEST_PACER = RequestPacer()
 
 
 def api_get(path: str, token: str, params: dict | None = None, *, base_url: str = BASE_URL) -> dict:
     """GET one page, retrying a 429 or a transient network failure within one shared budget.
 
-    Every attempt, retries included, waits for its slot under ``MIN_REQUEST_INTERVAL_SECS`` and records
-    its start, so the request after a quickly successful retry is still spaced. A retry itself
-    never waits on the pacer in practice, because its backoff is already longer than the interval.
-
-    Both causes draw on the same ``MAX_RETRIES`` attempts, so the worst-case wall clock is
-    unchanged from the 429-only retry this replaced: ``MAX_RETRIES`` reads at
-    ``REQUEST_TIMEOUT_SECS`` plus the backoffs between them. Exhaustion raises rather than
+    Every attempt, retries included, shares the local request schedule. The server's
+    Retry-After can extend the shared cooldown. Both causes draw on the same
+    ``MAX_RETRIES`` attempts. Exhaustion raises rather than
     returning a partial page, because a sweep that reports a slow success is worse than one
     that stops. Receipts: docs/performance_analysis.md "The round pull".
     """
@@ -137,7 +162,7 @@ def api_get(path: str, token: str, params: dict | None = None, *, base_url: str 
     for attempt in range(MAX_RETRIES):
         last_attempt = attempt == MAX_RETRIES - 1
         wait = RETRY_BACKOFF_SECS * (attempt + 1)
-        _REQUEST_PACER.wait_for_slot()
+        REQUEST_PACER.wait_for_slot()
         try:
             resp = requests.get(url, headers=headers, params=params, timeout=REQUEST_TIMEOUT_SECS)
         except _TRANSIENT_NETWORK_ERRORS as exc:
@@ -149,6 +174,7 @@ def api_get(path: str, token: str, params: dict | None = None, *, base_url: str 
             time.sleep(wait)
             continue
         if resp.status_code == 429:
+            REQUEST_PACER.observe(resp, wait)
             if last_attempt:
                 break
             logger.warning(f"Rate limited (429), retrying in {wait}s (attempt {attempt + 1}/{MAX_RETRIES})...")

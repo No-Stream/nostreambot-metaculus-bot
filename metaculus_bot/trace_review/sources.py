@@ -204,7 +204,7 @@ def ensure_pulls(target: PullTarget, *, research_latest_dir: Path, refresh: bool
     ]
     logger.info(f"{target.platform.name}: {len(target.slugs) - len(stale)} cached pull(s) reused, {len(stale)} to pull")
     if stale:
-        api_preflight.verify_api_identity(target.platform.api_base_url)
+        api_preflight.verify_api_identity(target.platform.api_base_url, pacer=collector.REQUEST_PACER)
         base_url = target.platform.api_base_url
         comments = collector.fetch_bot_comments(target.platform.bot_user_id, token, base_url=base_url)
         target.platform_dir.mkdir(parents=True, exist_ok=True)

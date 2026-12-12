@@ -99,7 +99,7 @@ def _forecaster_slot(model: str, **kwargs: Any) -> GeneralLlm:
 SOL_FORECASTER = _forecaster_slot("openrouter/openai/gpt-6.1-sol", reasoning={"effort": "high"})
 # High matches GAP_FILL_V2_DEFAULT_CONFIG, whose conversation this member continues to forecast.
 OPUS_FORECASTER = _forecaster_slot("openrouter/anthropic/claude-opus-5.5", reasoning={"effort": "high"})
-ASTRA_FORECASTER = _forecaster_slot("openrouter/openai/gpt-6.2-astra", reasoning={"effort": "high"})
+ASTRA_FORECASTER = _forecaster_slot("openrouter/openai/gpt-6.3-astra", reasoning={"effort": "high"})
 FORECASTER_LLMS: list[GeneralLlm] = [SOL_FORECASTER, OPUS_FORECASTER, ASTRA_FORECASTER]
 MANTIC_FALLBACK_FORECASTER = SOL_FORECASTER
 
@@ -119,7 +119,8 @@ FORECASTER_BACKTEST_ROUTES = {
         "batch_cache_read_usd_per_m": 0.05,
         "batch_cache_write_usd_per_m": 1.25,
     },
-    "openai/gpt-6.2-astra": {
+    # GPT-6.3 Astra pricing verified against the live OpenRouter catalog on 2026-12-11.
+    "openai/gpt-6.3-astra": {
         "provider_only": "openai",
         "upstream_provider": "OpenAI",
         "key_route": "shared",

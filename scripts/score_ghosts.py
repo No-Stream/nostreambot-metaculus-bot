@@ -33,6 +33,7 @@ from metaculus_bot.constants import PMF_ABOVE_RANGE_KEY, PMF_BELOW_RANGE_KEY
 from metaculus_bot.llm_configs import OPUS_FORECASTER
 from metaculus_bot.numeric.pmf_grid import fold_bin_label
 from metaculus_bot.performance_analysis.collector import (
+    REQUEST_PACER,
     build_performance_dataset,
     load_dataset,
     resolve_numeric_record_to_score_inputs,
@@ -825,7 +826,7 @@ def _load_records(perf_json: str | None, tournament: str | None) -> list[dict]:
         return records
     if tournament:
         # Confirm the host is the real Metaculus before the token-sending pull.
-        verify_metaculus_api_identity()
+        verify_metaculus_api_identity(pacer=REQUEST_PACER)
         logger.info(f"Building performance dataset from tournament '{tournament}' (read-only Metaculus pull)...")
         return build_performance_dataset(tournament=tournament)
     logger.warning("No --perf-json or --tournament given; reporting ghost inventory only (nothing to score against).")

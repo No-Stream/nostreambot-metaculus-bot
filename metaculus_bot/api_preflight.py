@@ -63,7 +63,7 @@ from __future__ import annotations
 import json
 import logging
 import time
-from typing import Any
+from typing import Any, Protocol
 from urllib.parse import urlparse
 
 import requests
@@ -161,7 +161,18 @@ def _parse_json_object(body: str) -> dict[str, Any] | None:
     return parsed if isinstance(parsed, dict) else None
 
 
-def verify_api_identity(base_url: str, *, timeout: float = 20.0) -> None:
+class RequestPacer(Protocol):
+    def wait_for_slot(self) -> None: ...
+
+    def observe(self, response: requests.Response, minimum: float = 0.0) -> None: ...
+
+
+def _wait_for_pacer(pacer: RequestPacer | None) -> None:
+    if pacer is not None:
+        pacer.wait_for_slot()
+
+
+def verify_api_identity(base_url: str, *, timeout: float = 20.0, pacer: RequestPacer | None = None) -> None:
     """Confirm ``base_url`` is answered by the real question-platform API before any authed call.
 
     Sends an unauthenticated GET (no token, no headers) to ``{base_url}/posts/?limit=1``
@@ -178,16 +189,23 @@ def verify_api_identity(base_url: str, *, timeout: float = 20.0) -> None:
     preflight = f"API identity preflight for {host}"
     with requests.Session() as session:
         session.trust_env = False  # do not let ~/.netrc or proxy env inject credentials
+        _wait_for_pacer(pacer)
         try:
             response = session.get(url, timeout=timeout, allow_redirects=False)
         except requests.RequestException:
             time.sleep(_RETRY_DELAY_SECONDS)
+            _wait_for_pacer(pacer)
             response = _retry_preflight_request(session, url, timeout, host)
         else:
+            if pacer is not None:
+                pacer.observe(response, _RETRY_DELAY_SECONDS)
             if _is_unreachable_status(response.status_code):
                 time.sleep(_RETRY_DELAY_SECONDS)
+                _wait_for_pacer(pacer)
                 response = _retry_preflight_request(session, url, timeout, host, first_status=response.status_code)
 
+        if pacer is not None:
+            pacer.observe(response, _RETRY_DELAY_SECONDS)
         status = response.status_code
         if _is_unreachable_status(status):
             body_preview = response.text[:BODY_PREVIEW_CHARS]
@@ -262,7 +280,10 @@ def _validate_api_identity_response(response: requests.Response, host: str, pref
     )
 
 
-def verify_metaculus_api_identity(timeout: float = 20.0) -> None:
+def verify_metaculus_api_identity(timeout: float = 20.0, *, pacer: RequestPacer | None = None) -> None:
     """The Metaculus run modes' preflight: :func:`verify_api_identity` against the API root
     the bot's own Metaculus fetches use (see :func:`_api_base_url`)."""
-    verify_api_identity(_api_base_url(), timeout=timeout)
+    if pacer is None:
+        verify_api_identity(_api_base_url(), timeout=timeout)
+    else:
+        verify_api_identity(_api_base_url(), timeout=timeout, pacer=pacer)
