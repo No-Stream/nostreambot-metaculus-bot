@@ -4,7 +4,7 @@ title: Test whether the research agent can count dated rows in downloaded archiv
 status: To Do
 assignee: []
 created_date: '2026-12-11 23:27'
-updated_date: '2026-12-12 00:57'
+updated_date: '2026-12-12 01:08'
 labels:
   - research
 dependencies: []
@@ -22,4 +22,6 @@ December 11, 2026. Replay the two Swiss drought captures offline through the cur
 
 <!-- SECTION:NOTES:BEGIN -->
 Offline replay on December 11 with the current research harness and scripted model decisions. All three routes (fetch, fetch with a member, read_document with a member) delivered the October counts and all 152 supporting values to both findings and peer transcript. All three failed on November before Python received a file. The parser exhausted its 2,000,000-character budget on weekly_current_stations.csv before reaching weekly_forecast_regions.csv, which needs only 37,444 characters. The prompt already asks for computed counts. The remaining investigation is selective archive access within existing bounds and its relevance beyond this case. Receipts and probe in scratch/residual_2026-12-11/dissent/harness/PLAN.md.
+
+December 11 follow-up. The selective parser prototype read the requested table under the existing limits. A third question (47020) had the same failure on November 29. With the original ZIP available to Python, the prototype distinguished a blank November 23 observation week from two regional forecast medians at level 4 or higher, with the last forecast on December 14 for a January 1 target. Only two of 5,357 source captures were refusals of this particular Swiss CSV archive, out of 11 extracted-character refusals overall. Keep the archive case as a regression test and consider workbook sheet selection separately. Receipts in scratch/residual_2026-12-11/dissent/harness/third.json and archives/.
 <!-- SECTION:NOTES:END -->
