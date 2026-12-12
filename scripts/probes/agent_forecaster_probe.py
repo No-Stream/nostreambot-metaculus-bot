@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import copy
 import dataclasses
 import json
 import logging
@@ -45,11 +46,12 @@ from metaculus_bot.research.agentic import llm as agentic_llm
 from metaculus_bot.research.agentic import peer_transcript as peer_transcript_renderer
 from metaculus_bot.research.agentic.loop_state import cache_token_usage
 from metaculus_bot.research.agentic.types import LoopResult, LoopTelemetry
+from metaculus_bot.research.persistence import ResearchPersistenceWriter
 from scripts.download_research import SOURCE_ARTIFACT, record_source
 
 logger = logging.getLogger(__name__)
 ARCHIVE_DIR = Path("backtests/research_archive/by_qid")
-DEFAULT_OUTPUT_DIR = Path("scratch/agent_probe")
+DEFAULT_OUTPUT_DIR = Path("scratch_agent_probe")
 APPROX_CHARS_PER_TOKEN = 4
 # The research flags run_bot_on_tournament.yaml sets; the probe defaults to them so it exercises the production loop.
 PRODUCTION_RESEARCH_FLAGS: dict[str, str] = {
@@ -117,7 +119,7 @@ def load_question_by_post_id(post_id: int) -> MetaculusQuestion:
     return question
 
 
-def build_forecaster(*, loop_only: bool) -> TemplateForecaster:
+def build_forecaster(*, loop_only: bool, research_sink: Callable[..., None] | None = None) -> TemplateForecaster:
     forecasters = [OPUS_FORECASTER] if loop_only else [OPUS_FORECASTER, ASTRA_FORECASTER, SOL_FORECASTER]
     llms: dict[str, Any] = {
         "forecasters": forecasters,
@@ -137,6 +139,7 @@ def build_forecaster(*, loop_only: bool) -> TemplateForecaster:
         is_benchmarking=False,
         max_questions_per_run=None,
         llms=llms,
+        research_sink=research_sink,
     )
 
 
@@ -169,6 +172,7 @@ class _CallCapture:
     continuation_calls: list[dict[str, Any]] = field(default_factory=list)
     member_calls: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     research_wall_seconds: list[float] = field(default_factory=list)
+    member_inputs: dict[str, list[Any]] = field(default_factory=dict)
 
     async def capture_loop(self, *args: Any, **kwargs: Any) -> LoopResult:
         result = await self.original_loop(*args, **kwargs)
@@ -197,9 +201,11 @@ class _CallCapture:
 
     async def capture_member_completion(self, **kwargs: Any) -> Any:
         started = time.monotonic()
-        response = await self.original_member_completion(**kwargs)
         model = kwargs["model"]
         roster_models = {llm.model for llm in self.bot._forecaster_llms}
+        if model in roster_models:
+            self.member_inputs.setdefault(model, []).append(copy.deepcopy(kwargs["messages"]))
+        response = await self.original_member_completion(**kwargs)
         if model in roster_models:
             usage = _usage_dict(response)
             self.member_calls.setdefault(model, []).append(
@@ -303,6 +309,7 @@ async def run_question(bot: TemplateForecaster, question: MetaculusQuestion) -> 
         "mean_prediction": report.to_json()["prediction"],
         "comment": report.explanation,
         "peer_transcript": peer_transcript,
+        "private_capture": {"research_transcript": transcript, "member_inputs": capture.member_inputs},
     }
 
 
@@ -319,6 +326,11 @@ def _persist_question_result(
     qid = result["question_id"]
     transcript_path = output_dir / f"{qid}.peer_transcript.txt"
     comment_path = output_dir / f"{qid}.comment.txt"
+    private_capture = result.pop("private_capture", None)
+    if private_capture is not None:
+        private_path = output_dir / f"{qid}.private.json"
+        private_path.write_text(json.dumps(private_capture, indent=2, ensure_ascii=False))
+        result["private_file"] = private_path.name
     transcript_path.write_text(result["peer_transcript"])
     comment_path.write_text(result["comment"])
     result["peer_transcript_file"] = transcript_path.name
@@ -339,8 +351,10 @@ async def run_questions(
     results: list[dict[str, Any]] = []
     running_total = 0.0
     for question in questions:
-        if max_usd is not None and running_total > max_usd:
-            logger.warning("SPEND_CAP: prior questions spent $%.4f above cap $%.4f; stopping", running_total, max_usd)
+        if max_usd is not None and running_total >= max_usd:
+            logger.warning(
+                "SPEND_CAP: prior questions spent $%.4f reached threshold $%.4f; stopping", running_total, max_usd
+            )
             break
         result = await question_runner(bot, question)
         results.append(result)
@@ -355,10 +369,16 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     questions = [load_question_by_qid(qid) for qid in args.qids]
     questions.extend(load_question_by_post_id(post_id) for post_id in args.post_ids)
-    bot = build_forecaster(loop_only=args.loop_only)
-    install_role_spend_tracker()
     timestamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
     output_dir = DEFAULT_OUTPUT_DIR / timestamp
+
+    def archive_research(**kwargs: Any) -> None:
+        writer = ResearchPersistenceWriter("agent_probe", "metaculus", "", timestamp)
+        writer.record(**kwargs)
+        writer.flush(str(output_dir / f"{kwargs['qid']}.research"))
+
+    bot = build_forecaster(loop_only=args.loop_only, research_sink=archive_research)
+    install_role_spend_tracker()
     result = asyncio.run(run_questions(bot, questions, output_dir=output_dir, max_usd=args.max_usd))
     print(json.dumps({**result, "output_dir": str(output_dir)}, indent=2))
 

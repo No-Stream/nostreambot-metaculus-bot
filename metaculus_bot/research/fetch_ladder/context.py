@@ -128,6 +128,7 @@ class LadderContext:
     shared: QuestionRungBudget = field(default_factory=QuestionRungBudget)
     rungs: list[RungAttempt] = field(default_factory=list)
     fast_path: bool = False
+    retain_source: bool = True
     policy: LadderPolicy = RESOLUTION_SOURCE_POLICY
     session: Any = None
     host_sems: dict[str, asyncio.Semaphore] | None = None
@@ -231,7 +232,7 @@ def _aux_ctx(ctx: LadderContext) -> LadderContext:
     URL the question never cited. Its attempts are deliberately NOT merged back: that would put
     ``pdf_local`` last again and the route would still be wrong.
     """
-    return replace(ctx, rungs=[], read_captures=[])
+    return replace(ctx, rungs=[], read_captures=[], retain_source=False)
 
 
 def _skip_for_fast_path(ctx: LadderContext, rung: FetchRoute, direct: FetchResult, url: str) -> None:

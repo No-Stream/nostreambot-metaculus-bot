@@ -1,10 +1,10 @@
 ---
 id: TASK-87
 title: Keep auxiliary requests and rejected pages out of research inputs
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-12 18:20'
-updated_date: '2026-12-12 18:24'
+updated_date: '2026-12-12 19:40'
 labels:
   - research
   - cost
@@ -26,7 +26,13 @@ An offline robots check saved robots.txt in the active workspace. fetch_ladder/c
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Drive both robots checks, derived feed and archive lookups with fake responses. Internal fetches still serve their caller and respect transport limits without creating inputs, charging retained bytes or leaking paths to either transcript.
-- [ ] #2 Follow a refresh to a real file and exercise an HTTP 200 throttle. Only the eligible final file survives. Verify byte accounting, aliases, normal escalation, cleanup on interruption and provider image handling through the orchestrator.
-- [ ] #3 Retain complete requested data even if unreadable locally. Preserve the workspace download limits, the smaller preview caps and the terminal local refusal for oversized previews.
+- [x] #1 Drive both robots checks, derived feed and archive lookups with fake responses. Internal fetches still serve their caller and respect transport limits without creating inputs, charging retained bytes or leaking paths to either transcript.
+- [x] #2 Follow a refresh to a real file and exercise an HTTP 200 throttle. Only the eligible final file survives. Verify byte accounting, aliases, normal escalation, cleanup on interruption and provider image handling through the orchestrator.
+- [x] #3 Retain complete requested data even if unreadable locally. Preserve the workspace download limits, the smaller preview caps and the terminal local refusal for oversized previews.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Direct requests stage bytes until classification. Auxiliary traffic, rejected interstitials, refresh hops and provider images stay out of the inventory. A rendered result releases aliases to the unreadable shell while keeping the downloaded bytes. tests/test_workspace_download.py exercises internal and public routes, refresh aliases and quota recovery.
+<!-- SECTION:FINAL_SUMMARY:END -->

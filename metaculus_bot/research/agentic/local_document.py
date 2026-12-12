@@ -43,14 +43,8 @@ from metaculus_bot.research.source_documents import ParsedSource
 
 logger = logging.getLogger(__name__)
 
-# ``ToolOutcome.method`` values this rung produces. Both map to the ``fetched`` verification
-# tier in ``provenance._METHOD_TO_TIER`` — we decoded the bytes the host served, which is a
-# stronger claim than a model's paraphrase of them — so both names are load-bearing and are
-# pinned by the tier tests rather than spelled inline at their call sites.
 PDF_LOCAL_METHOD = "pdf_local"
 DIGEST_LOCAL_METHOD = "digest_local"
-# NOT tiered: nothing was read. Its own name rather than a bare "error" so the driver's
-# outcome, and the archived run log, say WHY the paid reader was skipped as well.
 OVERSIZE_DOCUMENT_METHOD = "oversize_document"
 
 # chars / 4, the estimator the season's reader sizing was measured with.
@@ -78,6 +72,7 @@ class HeldDocument:
     refused_landing: PlainFetchResult | None = None
     source: ParsedSource | None = None
     local_refusal: PlainFetchResult | None = None
+    local_file: str | None = None
 
     @property
     def has_text(self) -> bool:

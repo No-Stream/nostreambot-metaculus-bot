@@ -194,6 +194,12 @@ async def _fetch_one(
     # The direct fetch's own rungs are over, and its status is what they left standing.
     ctx.close_rungs(0, direct.status)
     escalated = await _escalate_unresolved(session, url, direct, host_sems=host_sems, ctx=ctx)
+    if direct.status == "js_wall" and escalated.status == "success" and direct.local_file is not None:
+        ws = workspace.get(None)
+        if ws is not None:
+            for alias in (url, direct.url):
+                if ws.latest.get(alias) == direct.local_file:
+                    del ws.latest[alias]
     if direct.chrome_metric_withheld:
         # A fact about this URL's ladder rather than about one result (see the doc).
         escalated.chrome_metric_withheld = True
@@ -285,6 +291,6 @@ async def fetch_url(url: str, *, policy: LadderPolicy, ctx: context.LadderContex
         async with guard._get_session() as session:
             result = await _fetch_one(session, url, host_sems, replace(bound, session=session))
     _store_complete_read(url, result, bound)
-    if (ws := workspace.get(None)) is not None and result.url in ws.latest:
-        ws.latest[url] = ws.latest[result.url]
+    if (ws := workspace.get(None)) is not None and result.local_file is not None:
+        ws.latest[url] = result.local_file
     return result

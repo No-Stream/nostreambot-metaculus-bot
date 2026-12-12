@@ -248,18 +248,7 @@ async def _call_exa_search(query: str, end_published_date: str | None) -> list[A
 
 
 def _run_document_read_sync(url: str, ask: str) -> tuple[str, int, list[str]]:
-    """Read ``url`` via Gemini url_context. Returns ``(text, n_successful_retrievals, statuses)``.
-
-    A thin binding of this tool's own settings onto the shared reader
-    (``research/url_context_reader``), which the Tier-1 resolution-source ladder also calls.
-    It stays HERE, with this name, because ``tools.read_document`` resolves
-    ``_run_document_read_sync`` as a module attribute the suite monkeypatches — and because the
-    timeout arithmetic above is this tool's, not the reader's.
-
-    The retrieval count is returned, not discarded, because the text alone cannot tell a real
-    document read from a fluent answer out of parametric memory, and ``read_document`` grants
-    the highest verification tier the artifact renderer has.
-    """
+    """Return the answer and retrieval evidence so read_document can suppress ungrounded text."""
     api_key = os.getenv(GOOGLE_API_KEY_ENV)
     if not api_key:
         raise ValueError(f"Missing Google API key: {GOOGLE_API_KEY_ENV}")

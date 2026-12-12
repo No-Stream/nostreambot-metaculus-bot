@@ -60,14 +60,13 @@ from metaculus_bot.numeric.config import STANDARD_PERCENTILES, grid_step_constra
 from metaculus_bot.numeric.discrete_snap import OutcomeTypeResult
 from metaculus_bot.simple_types import OptionProbability
 from metaculus_bot.value_extraction import ExtractionOutcome, McForecast, extract_mc
-from scripts.telemetry.markers import MARKER_SPECS, parse_log_text
+from scripts.telemetry.markers import parse_log_text
 from tests.conftest import make_mock_numeric_question
 
 QID = 44874
 MODEL = "openrouter/openai/gpt-5.6-sol"
 PFX = "2026-09-02 14:23:01,123 - metaculus_bot.forecaster_runners - INFO - "
 
-_SPEC = next(spec for spec in MARKER_SPECS if spec.name == "member_forecast")
 _MC_OPTIONS = ["Option 0", "Option 1", "Option 2"]
 
 # Thirteen declared pairs on the canonical set, with the float noise sanitize leaves behind.
@@ -421,7 +420,18 @@ class TestRoundTripThroughMarkerSpec:
         )
         assert rec["raw"] == "0.005"
         assert rec["published"] == "0.02"
-        assert _SPEC.raw_fields == frozenset({"raw", "published"})
+        numeric = _harvest(
+            format_member_forecast_marker(
+                question_id=QID,
+                model=MODEL,
+                role=MEMBER_FORECAST_ROLE_MEMBER,
+                qtype="numeric",
+                raw=[[0.5, 25]],
+                published=[[0.5, 25]],
+                stated_tails={"prob_above_upper_bound": 0.04},
+            )
+        )
+        assert json.loads(numeric["stated_tails"]) == {"prob_above_upper_bound": 0.04}
 
     def test_stacker_role_and_line_timestamp_harvest(self):
         rec = _harvest(

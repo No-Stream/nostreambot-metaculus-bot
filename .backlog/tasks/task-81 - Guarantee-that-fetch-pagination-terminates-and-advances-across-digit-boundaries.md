@@ -3,9 +3,10 @@ id: TASK-81
 title: >-
   Guarantee that fetch pagination terminates and advances across digit
   boundaries
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-12 18:18'
+updated_date: '2026-12-12 19:40'
 labels:
   - research
   - timing
@@ -25,6 +26,12 @@ Reserve marker space once from an upper bound on the end offset. Compute the act
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Use an isolated, time-bounded regression so the original hang fails promptly. Exercise the two reproductions, neighboring offsets and another power of ten.
-- [ ] #2 Following every advertised offset reconstructs the original text in order with no gaps or overlaps. Every truncated page with a continuation advances and fits the rendered budget. Check the last page, past-end requests and exhausted body space.
+- [x] #1 Use an isolated, time-bounded regression so the original hang fails promptly. Exercise the two reproductions, neighboring offsets and another power of ten.
+- [x] #2 Following every advertised offset reconstructs the original text in order with no gaps or overlaps. Every truncated page with a continuation advances and fits the rendered budget. Check the last page, past-end requests and exhausted body space.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Fetch computes one conservative offset and budgets the result against the bound file path, links and image leads. The signal-bounded tests in tests/test_fetch_pagination.py reproduce both hangs, cross digit boundaries and reconstruct the supplied text.
+<!-- SECTION:FINAL_SUMMARY:END -->

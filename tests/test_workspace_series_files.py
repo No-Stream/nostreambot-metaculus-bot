@@ -12,6 +12,8 @@ from metaculus_bot.research.fetch_ladder import run_cache
 from metaculus_bot.research.known_api.tools import build_known_api_tools
 from metaculus_bot.research.orchestrator import ResearchOrchestrator
 from metaculus_bot.research.resolution_fetch_result import FetchResult
+from metaculus_bot.research.workspace import PythonWorkspace
+from metaculus_bot.research.workspace import workspace as current_workspace
 from tests.agentic_fakes import loop_config, response
 from tests.pipeline_test_helpers import make_real_binary_question
 
@@ -29,8 +31,8 @@ class TestWorkspaceSeriesFiles:
         data = pd.Series(range(450), index=pd.date_range("2000-01-01", periods=450), dtype="float64")
         monkeypatch.delenv("FRED_API_KEY", raising=False)
         monkeypatch.setattr(ts_fetch, "fetch_series", lambda *args, **kwargs: data)
-        workspace = python_tool.PythonWorkspace(tmp_path)
-        token = python_tool.workspace.set(workspace)
+        workspace = PythonWorkspace(tmp_path)
+        token = current_workspace.set(workspace)
         try:
             tool = next(tool for tool in build_known_api_tools(session=None) if tool.name == tool_name)
             outcome = await tool.handler(**arguments)
@@ -47,7 +49,7 @@ class TestWorkspaceSeriesFiles:
             assert result.content_markdown.splitlines()[-1] == str(len(data))
             assert workspace.sources[filename] == source
         finally:
-            python_tool.workspace.reset(token)
+            current_workspace.reset(token)
 
     @pytest.mark.asyncio
     async def test_yahoo_columns_keep_distinct_workspace_files(self, tmp_path, monkeypatch):
@@ -56,8 +58,8 @@ class TestWorkspaceSeriesFiles:
             return pd.Series([value], index=pd.to_datetime(["2020-01-01"]))
 
         monkeypatch.setattr(ts_fetch, "fetch_series", fetch)
-        workspace = python_tool.PythonWorkspace(tmp_path)
-        token = python_tool.workspace.set(workspace)
+        workspace = PythonWorkspace(tmp_path)
+        token = current_workspace.set(workspace)
         try:
             tool = next(tool for tool in build_known_api_tools(session=None) if tool.name == "yahoo_history")
             close = await tool.handler(ticker="TEST", column="Close")
@@ -68,15 +70,15 @@ class TestWorkspaceSeriesFiles:
             assert pd.read_csv(workspace.cwd / close.local_file).iloc[0, 1] == 3
             assert pd.read_csv(workspace.cwd / high.local_file).iloc[0, 1] == 7
         finally:
-            python_tool.workspace.reset(token)
+            current_workspace.reset(token)
 
     @pytest.mark.asyncio
     async def test_long_history_and_fred_requests_preserve_files(self, tmp_path, monkeypatch):
         data = pd.Series(range(20000), index=pd.date_range("1950-01-01", periods=20000))
         monkeypatch.delenv("FRED_API_KEY", raising=False)
         monkeypatch.setattr(ts_fetch, "fetch_series", lambda *args, **kwargs: data)
-        workspace = python_tool.PythonWorkspace(tmp_path)
-        token = python_tool.workspace.set(workspace)
+        workspace = PythonWorkspace(tmp_path)
+        token = current_workspace.set(workspace)
         try:
             tool = next(tool for tool in build_known_api_tools(session=None) if tool.name == "fred_series")
             full = await tool.handler(series_id="TEST", start="1950-01-01")
@@ -89,7 +91,7 @@ class TestWorkspaceSeriesFiles:
             assert len(pd.read_csv(workspace.cwd / full.local_file)) == len(data)
             assert len(pd.read_csv(workspace.cwd / window.local_file)) < len(data)
         finally:
-            python_tool.workspace.reset(token)
+            current_workspace.reset(token)
 
     @pytest.mark.asyncio
     async def test_cached_resolution_file_is_mounted_before_first_call(self, monkeypatch):
@@ -104,7 +106,7 @@ class TestWorkspaceSeriesFiles:
         seen = []
 
         async def llm(messages, tools):
-            workspace = python_tool.workspace.get()
+            workspace = current_workspace.get()
             assert list(workspace.sources.values()) == [url]
             filename = next(iter(workspace.sources))
             assert filename in messages[1]["content"]
@@ -155,7 +157,7 @@ class TestWorkspaceSeriesFiles:
         observed = []
 
         async def llm(messages, tools):
-            workspace = python_tool.workspace.get()
+            workspace = current_workspace.get()
             files = {name: (workspace.cwd / name).read_text() for name in workspace.sources}
             observed.append((dict(workspace.sources), messages[1]["content"], files))
             return response("Ready for forecasting.")

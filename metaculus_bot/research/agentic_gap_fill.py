@@ -97,24 +97,6 @@ def _question_ref(question: MetaculusQuestion) -> str:
     return question.page_url or str(question.id_of_post or question.id_of_question)
 
 
-def _exit_cause(telemetry: LoopTelemetry, config: LoopConfig) -> str:
-    if telemetry.stop_reason:
-        return telemetry.stop_reason
-    if telemetry.error:
-        return "error"
-    if telemetry.refusal:
-        return "refusal"
-    if telemetry.deadline_hit:
-        return "deadline"
-    if telemetry.concluded_early:
-        return "concluded"
-    if telemetry.tool_calls >= config.max_tool_calls:
-        return "tool_call_limit"
-    if telemetry.steps >= config.max_steps:
-        return "step_limit"
-    return "no_action"
-
-
 def _fallback_reason(telemetry: LoopTelemetry) -> str | None:
     if telemetry.concluded_early or telemetry.tool_calls or telemetry.deadline_hit:
         return None
@@ -277,7 +259,9 @@ async def run_gap_fill_v2(
             )
         research_result = ResearchLoopResult(
             driver_model=driver.model,
-            exit_cause=_exit_cause(result.telemetry, config),
+            exit_cause=result.telemetry.stop_reason,
+            phase_interrupted=result.telemetry.phase_interrupted
+            or (result.telemetry.deadline_hit and config.wall_deadline_s < driver.wall_deadline_s),
             findings=result.findings_markdown,
             peer_transcript=render_peer_transcript(result.transcript, result.initial_files),
             continuation_context=result.continuation_context,

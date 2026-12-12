@@ -10,7 +10,7 @@ from typing import NotRequired, TypedDict
 from metaculus_bot.constants import GAP_FILL_IMAGE_MAX_PER_CALL, GAP_FILL_IMAGE_MAX_VIEWS, RESEARCH_FILE_BYTES
 from metaculus_bot.research.agentic.fetch_outcomes import PlainFetchResult
 from metaculus_bot.research.agentic.types import ToolOutcome
-from metaculus_bot.research.fetch_ladder import run_cache
+from metaculus_bot.research.fetch_ladder import run_cache, verdict
 from metaculus_bot.research.http_fetch import pdf_parse_semaphore
 from metaculus_bot.research.image_assets import ImageReadError, ImageView, normalize_image
 from metaculus_bot.research.image_leads import ImageLead
@@ -24,13 +24,45 @@ class ImageRequest(TypedDict):
     crop: NotRequired[list[int] | None]
 
 
-async def view_images(images: list[ImageRequest], *, state: ImageViewState, acquire: ImageAcquire) -> ToolOutcome:
+async def view_images(
+    images: list[ImageRequest],
+    *,
+    state: ImageViewState,
+    acquire: ImageAcquire,
+    timeout_s: float,
+) -> ToolOutcome:
     """Return each requested view and its individual result in one tool outcome."""
+    if timeout_s < 0:
+        raise ValueError("timeout_s must be non-negative")
     if not 1 <= len(images) <= GAP_FILL_IMAGE_MAX_PER_CALL:
         return ToolOutcome(content_markdown=f"Provide 1 to {GAP_FILL_IMAGE_MAX_PER_CALL} images.", status="error")
-    outcomes = await asyncio.gather(
-        *(view_image(image["url"], image.get("crop"), state=state, acquire=acquire) for image in images)
-    )
+
+    tasks = [
+        asyncio.create_task(view_image(image["url"], image.get("crop"), state=state, acquire=acquire))
+        for image in images
+    ]
+    try:
+        done, pending = await asyncio.wait(tasks, timeout=timeout_s)
+    except asyncio.CancelledError:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        raise
+
+    for task in pending:
+        task.cancel()
+    await asyncio.gather(*pending, return_exceptions=True)
+
+    outcomes = [
+        task.result()
+        if task in done
+        else ToolOutcome(
+            content_markdown=f"Image view did not finish within {timeout_s:.2f} seconds.",
+            method="image_local",
+            status="timeout",
+        )
+        for task in tasks
+    ]
     return ToolOutcome(
         content_markdown="\n\n".join(
             f"{image['url']} (status={outcome.status}):\n{outcome.content_markdown}"
@@ -68,9 +100,9 @@ class ImageViewState:
     ) -> ImageView:
         """Normalize off-loop without freeing a cancelled worker's slot early."""
         worker_gate = self._worker_gate or pdf_parse_semaphore()
-        await worker_gate.acquire()
         async with self._view_lock:
             parent_page_urls = tuple(sorted(self._parent_pages_by_image_url.get(source_url, ())))
+        await worker_gate.acquire()
         worker = asyncio.create_task(
             asyncio.to_thread(
                 normalize_image,
@@ -123,17 +155,46 @@ async def view_image(
     if ws is not None and "://" not in url:
         async with ws.lock:
             path = (ws.cwd / url).resolve()
-            if not path.is_relative_to(ws.path) or not path.is_file() or path.stat().st_size > RESEARCH_FILE_BYTES:
+            workspace_path = ws.path.resolve()
+            if (
+                not path.is_relative_to(workspace_path)
+                or not path.is_file()
+                or path.stat().st_size > RESEARCH_FILE_BYTES
+            ):
                 return ToolOutcome(
                     content_markdown="Choose an existing image in the question directory.", status="error"
                 )
-            return await _view_bytes(
-                url, run_cache.ImageSource(url=url, body=path.read_bytes(), content_type=None), crop, state
-            )
+            source = run_cache.ImageSource(url=url, body=path.read_bytes(), content_type=None)
+        return await view_image_bytes(url, source, crop, state)
+    if ws is not None and url in ws.latest:
+        return await view_saved_image(url, ws.latest[url], state=state, crop=crop)
     plain = await acquire(url)
     if plain.status != "ok":
         return ToolOutcome(content_markdown=plain.text, method=plain.method, status=plain.status)
     return await view_acquired_image(url, plain, crop, state=state)
+
+
+async def view_saved_image(
+    url: str,
+    name: str,
+    *,
+    state: ImageViewState,
+    crop: list[int] | tuple[int, ...] | None = None,
+) -> ToolOutcome:
+    """Read a retained raster source from the question workspace after cache eviction."""
+    ws = workspace.get()
+    path = (ws.cwd / name).resolve()
+    if (
+        name not in ws.sources
+        or not path.is_relative_to(ws.path.resolve())
+        or path.stat().st_size > RESEARCH_FILE_BYTES
+    ):
+        return ToolOutcome(content_markdown="Choose a saved image in the question directory.", status="error")
+    body = await asyncio.to_thread(path.read_bytes)
+    if not verdict._is_raster_body(body):
+        return ToolOutcome(content_markdown="Saved file does not contain a supported raster image.", status="error")
+    source = run_cache.ImageSource(url=ws.sources[name], body=body, content_type=ws.content_types[name])
+    return await view_image_bytes(url, source, crop, state)
 
 
 async def view_acquired_image(
@@ -162,10 +223,10 @@ async def view_acquired_image(
             status="error",
         )
 
-    return await _view_bytes(url, source, crop, state)
+    return await view_image_bytes(url, source, crop, state)
 
 
-async def _view_bytes(
+async def view_image_bytes(
     url: str, source: run_cache.ImageSource, crop: list[int] | tuple[int, ...] | None, state: ImageViewState
 ) -> ToolOutcome:
     try:

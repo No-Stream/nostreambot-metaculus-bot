@@ -36,6 +36,8 @@ def _tool_schemas(tools: list[ToolSpec]) -> list[dict[str, Any]]:
                 "posterior_prob": {"type": "number"},
                 "option_probs": {"type": "object"},
                 "declared_percentiles": {"type": "object"},
+                "prob_below_lower_bound": {"type": "number"},
+                "prob_above_upper_bound": {"type": "number"},
                 "bin_probs": {"type": "object"},
             },
             "required": ["question_type"],

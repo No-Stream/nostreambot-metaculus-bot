@@ -1,10 +1,10 @@
 ---
 id: TASK-89
 title: Report download failures for the correct request across redirects and retries
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-12 18:20'
-updated_date: '2026-12-12 18:23'
+updated_date: '2026-12-12 19:40'
 labels:
   - research
 dependencies: []
@@ -25,6 +25,12 @@ Mocked redirect and retry checks reproduced both failures. An error stored at th
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Redirect to a response that crosses the per-file cap and separately the remaining workspace quota after at least one chunk. The public tool reports the actual limit, no partial bytes remain and prior inputs and reservations are intact.
-- [ ] #2 After a successful download and interrupted revision, request an invalid member or sheet. Preserve its own selection error and the earlier bytes. Check subsequent success and independent same-URL requests do not inherit errors.
+- [x] #1 Redirect to a response that crosses the per-file cap and separately the remaining workspace quota after at least one chunk. The public tool reports the actual limit, no partial bytes remain and prior inputs and reservations are intact.
+- [x] #2 After a successful download and interrupted revision, request an invalid member or sheet. Preserve its own selection error and the earlier bytes. Check subsequent success and independent same-URL requests do not inherit errors.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Download failures travel with the request result through the adapter. tests/test_workspace_download.py checks both byte limits through redirects after partial writes, interrupted revisions, selector errors and successful retries.
+<!-- SECTION:FINAL_SUMMARY:END -->

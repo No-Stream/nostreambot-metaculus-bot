@@ -548,6 +548,8 @@ class FetchResult:
     local_kind: LocalKind | None = None
     navigation_only: bool = False
     local_read_refused: bool = False
+    download_error: str | None = None
+    local_file: str | None = None
     image_leads: tuple[ImageLead, ...] = ()
 
     def __post_init__(self) -> None:

@@ -1,23 +1,7 @@
-"""One ``FetchResult``, read as this ladder's own ``PlainFetchResult``: the loop's half of the ladder.
+"""Translate shared fetch results into the statuses and methods seen by research tools.
 
-The gap-fill v2 tools run on the shared fetch ladder (``research/fetch_ladder/``), which speaks the
-resolution-source vocabulary: twelve ``FetchStatus`` values, eight ``FetchRoute`` values, and a
-``status_reason`` where a status has more than one rule behind it. The driver reads six statuses and
-a ``method`` the verification-tier map keys on. This module is the ONE place those two vocabularies
-meet, so a status the ladder gains cannot silently become an ``ok`` the loop stamps ``fetched``.
-
-Five facts of the tool contract it exists to preserve, each of which a test pins:
-
-* ``ok`` means content was read and nothing else, because ``provenance._harvest_verification_tiers``
-  grants the ``fetched`` tier on status alone.
-* ``method`` is a ``provenance._METHOD_TO_TIER`` token for a real read and one the map does not
-  carry for a non-read (``empty``, ``document_needed``, ``oversize_document``, ``throttled``).
-* ``http_status`` is set only by a host's response, never by a refusal the ladder made itself.
-* ``escalate_rendered`` is the caller's thin-content signal, with a chart block pinning it off.
-* Links resolve against the DOCUMENT url, after a client-side redirect.
-
-The mapping table itself, and which cell each of the loop's messages comes from:
-``docs/agentic_gap_fill.md`` "The shared fetch ladder, and the adapter over it".
+The method identifies the successful route or signals a document that needs a reader.
+Only host responses supply HTTP status. Links resolve against the final document URL.
 """
 
 from __future__ import annotations
@@ -44,14 +28,13 @@ _LOOP_STATUS: dict[FetchStatus, str] = {
     "js_wall": "empty",
     "empty_body": "empty",
     "no_resolving_content": "empty",
-    # `ok` with a method the tier map does not carry: nothing was read, and `fetch` escalates on it.
+    # The document-needed method sends this result to the reader before returning to the researcher.
     "unreadable_document": "ok",
     # Neither is reachable under the gap-fill presets; the table is what makes that a fact.
     "stale_data": "error",
     "ungrounded": "error",
 }
 
-# Which rung produced a success, as the method the tier map reads (`_failure_method` for the rest).
 _LOOP_METHOD: dict[FetchRoute, str] = {
     "direct": "plain",
     "known_api": "known_api",
@@ -106,6 +89,7 @@ def as_plain_result(
             local_kind=result.local_kind,
             navigation_only=result.navigation_only,
             local_read_refused=result.local_read_refused,
+            local_file=result.local_file,
             image_leads=result.image_leads,
             source_text=source_text,
         )
@@ -136,6 +120,7 @@ def as_plain_result(
         local_kind=result.local_kind,
         navigation_only=result.navigation_only,
         local_read_refused=result.local_read_refused,
+        local_file=result.local_file,
         image_leads=result.image_leads,
     )
 
@@ -166,7 +151,7 @@ def _needs_a_reader(result: FetchResult) -> bool:
 
 
 def _failure_method(result: FetchResult) -> str:
-    """The method a non-read carries: never one the verification-tier map knows."""
+    """Identify size refusals separately from other fetch errors."""
     if result.status_reason == "oversize_document":
         return OVERSIZE_DOCUMENT_METHOD
     return "plain"
@@ -188,6 +173,8 @@ def _failure_text(result: FetchResult, *, requested_url: str) -> str:
         return f"Fetch blocked with HTTP {result.http_status}."
     if result.status in ("js_wall", "empty_body", "no_resolving_content"):
         return _NO_TEXT_MSG
+    if result.download_error:
+        return result.download_error
     if result.status == "unsupported_type":
         if result.status_reason == "undecodable_body":
             return _UNDECODABLE_MSG

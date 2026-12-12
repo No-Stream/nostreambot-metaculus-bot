@@ -10,15 +10,19 @@ from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
-from forecasting_tools import BinaryQuestion, MetaculusQuestion
+from forecasting_tools import BinaryQuestion, GeneralLlm, MetaculusQuestion
+from forecasting_tools.ai_models import general_llm
 from litellm.types.utils import Choices, Message, ModelResponse, Usage
 
 from metaculus_bot import forecaster
+from metaculus_bot.aggregation_strategies import AggregationStrategy
 from metaculus_bot.constants import CONTINUATION_MAX_PYTHON_CALLS
 from metaculus_bot.llm_configs import ASTRA_FORECASTER, OPUS_FORECASTER, SOL_FORECASTER
 from metaculus_bot.research import agentic_gap_fill
 from metaculus_bot.research.agentic import llm as agentic_llm
+from metaculus_bot.research.agentic.tool_schemas import PRIVATE_FORECAST
 from metaculus_bot.research.agentic.types import CallUsage, ContinuationContext, LoopConfig, LoopResult, LoopTelemetry
+from metaculus_bot.research.persistence import ResearchPersistenceWriter
 from scripts.probes.agent_forecaster_probe import (
     PRODUCTION_RESEARCH_FLAGS,
     _CallCapture,
@@ -30,6 +34,9 @@ from scripts.probes.agent_forecaster_probe import (
     run_question,
     run_questions,
 )
+from tests.agentic_fakes import prior_call, response, tool_call
+from tests.pipeline_test_helpers import CANNED_BINARY_REASONING, make_e2e_bot, make_real_binary_question
+from tests.test_agentic_gap_fill import _fake_tools
 
 
 class TestAgentForecasterProbe:
@@ -87,7 +94,8 @@ class TestAgentForecasterProbe:
 
         monkeypatch.setattr("scripts.probes.agent_forecaster_probe.TemplateForecaster", FakeForecaster)
 
-        build_forecaster(loop_only=True)
+        build_forecaster(loop_only=True, research_sink=lambda **kwargs: None)
+        assert callable(calls[-1]["research_sink"])
         assert calls[-1]["publish_reports_to_metaculus"] is False
         assert calls[-1]["is_benchmarking"] is False
         assert calls[-1]["llms"]["forecasters"] == [OPUS_FORECASTER]
@@ -118,7 +126,8 @@ class TestAgentForecasterProbe:
         assert load_question_by_qid(12, tmp_path) == question
         assert load_question_by_post_id(34) == question
 
-    async def test_question_cap_stops_before_second_question(self, tmp_path: Path) -> None:
+    @pytest.mark.parametrize("threshold", [0.5, 0.6])
+    async def test_question_cap_stops_before_second_question(self, tmp_path: Path, threshold: float) -> None:
         questions = [
             BinaryQuestion(
                 question_text=f"Question {index}", page_url=f"https://example.com/{index}", id_of_question=index
@@ -144,7 +153,7 @@ class TestAgentForecasterProbe:
             FakeBot(),
             questions,
             output_dir=tmp_path,
-            max_usd=0.5,
+            max_usd=threshold,
             question_runner=fake_question_runner,
         )
 
@@ -152,6 +161,28 @@ class TestAgentForecasterProbe:
         assert len(result["questions"]) == 1
         assert (tmp_path / "1.comment.txt").read_text() == "# Comment"
         assert json.loads((tmp_path / "probe.json").read_text())["total_spend_usd"] == 0.6
+
+    async def test_first_result_survives_failure_of_next_question(self, tmp_path: Path) -> None:
+        questions = [
+            BinaryQuestion(question_text="Question", page_url="https://example.com", id_of_question=index)
+            for index in (1, 2)
+        ]
+
+        async def runner(bot: Any, question: MetaculusQuestion) -> dict[str, Any]:
+            if question.id_of_question == 2:
+                raise RuntimeError("failed")
+            return {
+                "question_id": 1,
+                "total_spend_usd": 0.4,
+                "comment": "comment",
+                "peer_transcript": "peer",
+                "private_capture": {"research_transcript": [{"role": "assistant", "content": "private"}]},
+            }
+
+        with pytest.raises(RuntimeError):
+            await run_questions(None, questions, output_dir=tmp_path, max_usd=None, question_runner=runner)
+        assert json.loads((tmp_path / "probe.json").read_text())["total_spend_usd"] == 0.4
+        assert json.loads((tmp_path / "1.private.json").read_text())["research_transcript"][0]["content"] == "private"
 
     async def test_question_metrics_capture_loop_continuation_and_role_spend(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -178,7 +209,26 @@ class TestAgentForecasterProbe:
         loop_result = LoopResult(
             findings_markdown="findings",
             telemetry=telemetry,
-            transcript=[{"role": "assistant", "content": "Research evidence"}],
+            transcript=[
+                {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [
+                        {"id": "private", "function": {"name": PRIVATE_FORECAST, "arguments": '{"probability": 0.2}'}}
+                    ],
+                },
+                {"role": "tool", "name": PRIVATE_FORECAST, "tool_call_id": "private", "content": "saved"},
+                {
+                    "role": "assistant",
+                    "content": "Research evidence revised estimate to 0.6",
+                    "tool_calls": [
+                        {"id": "ok", "function": {"name": "search", "arguments": "{}"}},
+                        {"id": "failed", "function": {"name": "calculate", "arguments": "{}"}},
+                    ],
+                },
+                {"role": "tool", "name": "search", "tool_call_id": "ok", "content": "evidence"},
+                {"role": "tool", "name": "calculate", "tool_call_id": "failed", "content": "error"},
+            ],
             continuation_context=ContinuationContext(
                 messages=[], tools_json=[], llm_call=unused_call, driver_model="opus"
             ),
@@ -219,6 +269,8 @@ class TestAgentForecasterProbe:
                         }
                     ],
                 )
+                from_peer = [{"role": "user", "content": "Public research evidence"}]
+                await general_llm.acompletion(model=OPUS_FORECASTER.model, messages=from_peer)
                 return [SimpleNamespace(explanation="# Comment", to_json=lambda: {"prediction": 0.6})]
 
         async def no_callback_drain(factory: Any) -> Any:
@@ -226,6 +278,7 @@ class TestAgentForecasterProbe:
 
         monkeypatch.setattr("metaculus_bot.research.agentic_gap_fill.run_agentic_loop", fake_loop)
         monkeypatch.setattr("metaculus_bot.research.agentic.llm.acompletion", fake_completion)
+        monkeypatch.setattr("forecasting_tools.ai_models.general_llm.acompletion", fake_completion)
         monkeypatch.setattr("scripts.probes.agent_forecaster_probe._forecast_with_callback_drain", no_callback_drain)
         monkeypatch.setattr("scripts.probes.agent_forecaster_probe.reset_role_spend", lambda: None)
         monkeypatch.setattr("scripts.probes.agent_forecaster_probe.log_role_spend", lambda: None)
@@ -235,6 +288,7 @@ class TestAgentForecasterProbe:
         )
 
         result = await run_question(FakeBot(), question)  # type: ignore[arg-type]
+        assert result["private_capture"]["research_transcript"] == loop_result.transcript
 
         assert result["loop_telemetry"]["per_call_usage"][0]["prompt_tokens"] == 100
         assert result["loop_telemetry"]["steps"] == 2
@@ -257,12 +311,102 @@ class TestAgentForecasterProbe:
             question_runner=fixed_result,
         )
         saved = json.loads((tmp_path / "probe.json").read_text())["questions"][0]
+        private = json.loads((tmp_path / "1.private.json").read_text())
+        assert private["member_inputs"][OPUS_FORECASTER.model] == [
+            [{"role": "user", "content": "Public research evidence"}]
+        ]
+        assert "0.2" in json.dumps(private["research_transcript"])
+        assert "error" in json.dumps(private["research_transcript"])
+        assert "0.2" not in (tmp_path / "1.peer_transcript.txt").read_text()
+        assert "0.2" not in (tmp_path / "1.comment.txt").read_text()
         assert saved["loop_telemetry"]["per_call_usage"][0]["tool_calls"] == 2
         assert saved["loop_telemetry"]["steps"] == 2
         assert saved["continuation_forecast"]["cache_read_tokens"] == 10
         assert saved["peer_transcript_file"] == "1.peer_transcript.txt"
         assert saved["comment_file"] == "1.comment.txt"
+        assert "private_capture" not in saved
+        assert json.loads((tmp_path / "1.private.json").read_text())["research_transcript"] == loop_result.transcript
         assert (tmp_path / "1.peer_transcript.txt").read_text() == result["peer_transcript"]
+
+
+class TestProbePipeline:
+    async def test_real_loop_and_forecasts_persist_private_and_peer_evidence(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        monkeypatch.setenv("GAP_FILL_V2_ENABLED", "true")
+        monkeypatch.delenv("GAP_FILL_V2_REVERT_TO_TERRA", raising=False)
+        question = make_real_binary_question()
+        bot = make_e2e_bot(AggregationStrategy.MEAN, is_benchmarking=False, min_forecasters_to_publish=1)
+        bot._forecaster_llms = [GeneralLlm(model=OPUS_FORECASTER.model), GeneralLlm(model="peer-one")]
+        archive = ResearchPersistenceWriter("probe", "metaculus", "", "test")
+        bot._research._research_sink = archive.record
+        scripted = [
+            response(tool_calls=[prior_call(), tool_call("fetch", "fetch", {"url": "https://example.com/data"})]),
+            response("The evidence changes my assessment.", [tool_call("bad", "unknown_tool", {})]),
+            response("Final research findings."),
+            response(CANNED_BINARY_REASONING),
+        ]
+        loop_requests: list[Any] = []
+        peer_requests: list[Any] = []
+
+        async def loop_completion(**kwargs: Any) -> ModelResponse:
+            loop_requests.append(kwargs["messages"])
+            item = scripted.pop(0)
+            return ModelResponse(
+                choices=[{"index": 0, "finish_reason": "stop", "message": item.choices[0].message.model_dump()}],
+                usage=Usage(
+                    prompt_tokens=100,
+                    completion_tokens=10,
+                    total_tokens=110,
+                    prompt_tokens_details={"cached_tokens": 20},
+                ),
+            )
+
+        async def peer_completion(**kwargs: Any) -> ModelResponse:
+            peer_requests.append(kwargs["messages"])
+            return ModelResponse(
+                choices=[
+                    {
+                        "index": 0,
+                        "finish_reason": "stop",
+                        "message": {"role": "assistant", "content": CANNED_BINARY_REASONING},
+                    }
+                ],
+                usage=Usage(prompt_tokens=50, completion_tokens=10, total_tokens=60),
+            )
+
+        monkeypatch.setattr(agentic_llm, "acompletion", loop_completion)
+        monkeypatch.setattr(general_llm, "acompletion", peer_completion)
+        monkeypatch.setattr(
+            "metaculus_bot.research.agentic_gap_fill.build_gap_fill_tools", lambda *args, **kwargs: _fake_tools()
+        )
+        monkeypatch.setattr(bot._research, "_select_research_providers", lambda **kwargs: [])
+
+        async def providers(*args: Any, **kwargs: Any) -> tuple[str, list[Any], None]:
+            return "Research briefing.", [], None
+
+        monkeypatch.setattr(bot._research, "_run_providers_parallel", providers)
+        await run_questions(bot, [question], output_dir=tmp_path, max_usd=None)
+        archive_path = archive.flush(str(tmp_path))
+        assert archive_path is not None
+        archive_record = json.loads(archive_path.read_text())
+        assert archive_record["gap_fill_v2"]["transcript"]
+        saved = json.loads((tmp_path / "probe.json").read_text())["questions"][0]
+        private = json.loads((tmp_path / f"{question.id_of_question}.private.json").read_text())
+        transcript = private["research_transcript"]
+        assert transcript == archive_record["gap_fill_v2"]["transcript"]
+        calls = {call["id"]: call["function"] for turn in transcript for call in turn.get("tool_calls") or []}
+        assert json.loads(calls["pre"]["arguments"])["posterior_prob"] == 0.375
+        results = {turn["tool_call_id"]: turn for turn in transcript if turn["role"] == "tool"}
+        assert results["fetch"]["name"] == "fetch"
+        assert results["bad"]["name"] == "unknown_tool"
+        assert all(turn in loop_requests[-1] for turn in results.values())
+        assert private["member_inputs"]["peer-one"] == peer_requests
+        assert "0.375" not in json.dumps(peer_requests)
+        assert "0.375" not in (tmp_path / saved["peer_transcript_file"]).read_text()
+        assert "0.375" not in (tmp_path / saved["comment_file"]).read_text()
+        assert saved["continuation_forecast"]["cache_read_tokens"] == 20
+        assert len(loop_requests) == 4
 
 
 class TestCallCapture:

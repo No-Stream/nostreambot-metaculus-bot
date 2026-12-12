@@ -15,9 +15,9 @@ from metaculus_bot.llm_configs import OPUS_FORECASTER
 from metaculus_bot.numeric.config import STANDARD_PERCENTILES, elicit_per_bin
 from metaculus_bot.numeric.date_axis import as_epoch_question
 from metaculus_bot.numeric.pmf_grid import pmf_grid
-from metaculus_bot.research.agentic import python_tool
 from metaculus_bot.research.agentic.types import ContinuationContext, ResearchLoopResult
 from metaculus_bot.research.fetch_ladder import run_cache
+from metaculus_bot.research.workspace import workspace as current_workspace
 from scripts.score_ghosts import join_and_score
 from scripts.telemetry.markers import parse_log_text
 from tests.agentic_fakes import FakeLlm, prior_call, response, tool_call
@@ -167,7 +167,7 @@ class TestForecastPipeline:
         files = []
 
         async def provider(question):
-            workspace = python_tool.workspace.get()
+            workspace = current_workspace.get()
             paths.append(workspace.path)
             body = "\n".join(map(str, input_values)).encode() + b"\n"
             filename = workspace.save("https://example.com/provider.csv", body, "text/csv", filename="data.csv")

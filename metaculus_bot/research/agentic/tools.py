@@ -5,7 +5,9 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+from collections.abc import Callable
 from dataclasses import replace
+from pathlib import Path
 from time import monotonic
 from typing import Any
 from urllib.parse import urlparse
@@ -20,6 +22,8 @@ from metaculus_bot.constants import (
     ASKNEWS_SECRET_ENV,
     DOCUMENT_DIGEST_TOP_K,
     EXA_API_KEY_ENV,
+    GAP_FILL_IMAGE_RESULT_RESERVE_S,
+    GAP_FILL_IMAGE_TIMEOUT_S,
     GOOGLE_API_KEY_ENV,
     RESOLUTION_SOURCE_URL_CONTEXT_MAX_ATTEMPTS,
 )
@@ -32,7 +36,7 @@ from metaculus_bot.research import (
 from metaculus_bot.research import (
     providers as research_providers,
 )
-from metaculus_bot.research.agentic import ladder_adapter, local_document, python_tool
+from metaculus_bot.research.agentic import image_tools, ladder_adapter, local_document, python_tool
 from metaculus_bot.research.agentic.dispatch import tool_content_body_budget
 from metaculus_bot.research.agentic.fetch_outcomes import (
     DOCUMENT_NEEDED_METHOD,
@@ -62,7 +66,7 @@ from metaculus_bot.research.agentic.tool_descriptions import (
 )
 from metaculus_bot.research.agentic.tool_schemas import RUN_PYTHON_PARAMETERS
 from metaculus_bot.research.agentic.types import ToolOutcome, ToolSpec
-from metaculus_bot.research.fetch_ladder import run_cache
+from metaculus_bot.research.fetch_ladder import classify, run_cache
 from metaculus_bot.research.fetch_ladder.context import LadderContext, LocalReadReceipt, QuestionRungBudget
 from metaculus_bot.research.fetch_ladder.digest import bm25_digest
 from metaculus_bot.research.fetch_ladder.ladder import fetch_url
@@ -77,7 +81,14 @@ from metaculus_bot.research.http_fetch import pdf_parse_semaphore
 from metaculus_bot.research.image_leads import render_image_leads
 from metaculus_bot.research.resolution_fetch_result import FetchResult
 from metaculus_bot.research.robots_policy import ROBOTS_FETCH_TIMEOUT_S, google_extended_blocks_url, robots_host
-from metaculus_bot.research.source_documents import ParsedSource, SourceReadError, archive_preview
+from metaculus_bot.research.source_documents import (
+    ParsedSource,
+    SourceReadError,
+    archive_preview,
+    local_source_kind,
+    parse_source,
+)
+from metaculus_bot.research.workspace import PythonWorkspace, workspace
 
 logger = logging.getLogger(__name__)
 
@@ -101,13 +112,16 @@ def _slice_fetch_window(
     if end >= len(text):
         source_text = text[start:end]
         return source_text, False, source_text
-    while True:
-        marker = f"\n[truncated at {end} of {len(text)} chars — call again with start_char={end}]"
-        adjusted_end = min(len(text), start + max(0, max_chars - len(marker)))
-        if adjusted_end == end:
-            source_text = text[start:end]
-            return source_text + marker, True, source_text
-        end = adjusted_end
+
+    def marker(offset: int) -> str:
+        return f"\n[truncated at {offset} of {len(text)} chars — call again with start_char={offset}]"
+
+    # The unsliced end bounds the marker width even when the offset crosses a power of ten.
+    end -= len(marker(end))
+    if end <= start:
+        return "", True, ""
+    source_text = text[start:end]
+    return source_text + marker(end), True, source_text
 
 
 def _format_fetch_error(message: str, *, status: str = "error", method: str = "plain") -> ToolOutcome:
@@ -122,11 +136,10 @@ def _render_fetch_outcome(
     method: str,
     start_char: int,
     image_leads: str = "",
+    local_file: str | None = None,
 ) -> ToolOutcome:
-    prototype = ToolOutcome(content_markdown="", links=links, method=method)
-    ws = python_tool.workspace.get(None)
-    if ws is not None:
-        prototype.local_file = ws.latest.get(url, "unavailable (source may have been read remotely)")
+    prototype = _attach_local_file(ToolOutcome(content_markdown="", links=links, method=method, local_file=local_file))
+    ws = workspace.get(None)
     body_budget = tool_content_body_budget("fetch", prototype, ws.max_result_chars if ws else _FETCH_WINDOW_CHARS)
     lead_block = f"\n\n{image_leads}" if image_leads and start_char == 0 else ""
     window, truncated, _ = _slice_fetch_window(
@@ -134,11 +147,14 @@ def _render_fetch_outcome(
         start_char,
         max_chars=max(0, body_budget - len(lead_block)),
     )
+    if truncated and not window:
+        return _format_fetch_error("No room for a page and its continuation offset.", method=method)
     return ToolOutcome(
         content_markdown=window + lead_block,
         links=links,
         method=method,
         truncated=truncated,
+        local_file=prototype.local_file,
     )
 
 
@@ -169,26 +185,6 @@ def _throttled_fetch_outcome(url: str, text: str, phrase: str, *, method: str, c
         content_markdown=_THROTTLED_FETCH_MSG.format(url=url, phrase=phrase),
         method="throttled",
         status="throttled",
-    )
-
-
-def _read_content_outcome(
-    url: str,
-    text: str,
-    links: list[str],
-    *,
-    method: str,
-    start_char: int,
-    image_leads: str = "",
-) -> ToolOutcome:
-    """Render a successful body the shared ladder has already classified."""
-    return _render_fetch_outcome(
-        url,
-        text,
-        links,
-        method=method,
-        start_char=start_char,
-        image_leads=image_leads,
     )
 
 
@@ -231,6 +227,8 @@ async def _fetch_via_ladder(
     if blocked is not None:
         return blocked
     request_context = _per_call_ctx(ctx, query=query)
+    if pol is GAP_FILL_DIRECT_POLICY:
+        request_context.retain_source = False
     if local_read_receipt is not None:
         request_context.local_read_receipt = local_read_receipt
     if request_context.policy.known_api is not None:
@@ -325,7 +323,9 @@ def _pdf_local_outcome(url: str, plain: PlainFetchResult, *, start_char: int) ->
         pages=None if pdf is None else pdf.pages_read,
         passages=None,
     )
-    return _read_content_outcome(plain.url, plain.text, plain.links, method=plain.method, start_char=start_char)
+    return _render_fetch_outcome(
+        plain.url, plain.text, plain.links, method=plain.method, start_char=start_char, local_file=plain.local_file
+    )
 
 
 def _blocked_outcome(blocked: PlainFetchResult) -> ToolOutcome:
@@ -343,14 +343,16 @@ def _held_from_result(url: str, result: PlainFetchResult) -> local_document.Held
     """
     if result.method == local_document.OVERSIZE_DOCUMENT_METHOD:
         return local_document.HeldDocument(oversize=True)
+    if result.local_file and result.local_kind in {"archive", "word", "workbook"}:
+        return local_document.HeldDocument(local_file=result.local_file)
     if result.local_read_refused or result.local_kind == "image":
-        return local_document.HeldDocument(local_refusal=result)
+        return local_document.HeldDocument(local_refusal=result, local_file=result.local_file)
     if result.status == "blocked" and _fetch_plain_url_block(result.url) is not None:
         # A 3xx onto a question platform, held so the paid reader (Google's address) declines the same hop.
         return local_document.HeldDocument(refused_landing=result)
     source = run_cache.local_source_for(url) or run_cache.local_source_for(result.url)
     if source is not None:
-        return local_document.HeldDocument(source=source)
+        return local_document.HeldDocument(source=source, local_file=result.local_file)
     pdf = document_cache.cached_document(result.url)
     if pdf is not None:
         held = local_document.held_pdf(pdf)
@@ -360,7 +362,7 @@ def _held_from_result(url: str, result: PlainFetchResult) -> local_document.Held
     else:
         # Reading the use-read_document placeholder as the page would digest our own instruction.
         return local_document.HeldDocument()
-    return held
+    return replace(held, local_file=result.local_file)
 
 
 async def _run_local_document_ladder(
@@ -570,6 +572,7 @@ def _source_window(
                 source_presentation.source_inventory(source, member=member),
                 plain.links,
                 method=ladder_adapter.LOCAL_NAVIGATION_METHOD,
+                local_file=plain.local_file,
                 start_char=start_char,
             )
         text = source_presentation.source_text(sections)
@@ -580,6 +583,7 @@ def _source_window(
         text,
         plain.links,
         method=ladder_adapter.LOCAL_SOURCE_METHOD,
+        local_file=plain.local_file,
         start_char=start_char,
     )
 
@@ -594,28 +598,18 @@ async def _local_source_digest_outcome(
     budget_seconds: float,
 ) -> ToolOutcome:
     deadline = monotonic() + max(0.0, budget_seconds)
-    worker_gate = pdf_parse_semaphore()
     try:
-        await asyncio.wait_for(worker_gate.acquire(), timeout=max(0.0, deadline - monotonic()))
-    except TimeoutError:
-        return _format_fetch_error(
-            "Local source digest timed out; no model fallback was attempted.", method="local_selection"
+        digest = await _bounded_local_worker(
+            deadline,
+            lambda: source_presentation.digest_source(
+                source,
+                query=ask,
+                source_url=url,
+                max_chars=_FETCH_WINDOW_CHARS,
+                member=member,
+                sheet=sheet,
+            ),
         )
-
-    worker = asyncio.create_task(
-        asyncio.to_thread(
-            source_presentation.digest_source,
-            source,
-            query=ask,
-            source_url=url,
-            max_chars=_FETCH_WINDOW_CHARS,
-            member=member,
-            sheet=sheet,
-        )
-    )
-    worker.add_done_callback(lambda finished: _finish_local_digest_worker(finished, worker_gate))
-    try:
-        digest = await asyncio.wait_for(asyncio.shield(worker), timeout=max(0.0, deadline - monotonic()))
     except TimeoutError:
         return _format_fetch_error(
             "Local source digest timed out; no model fallback was attempted.", method="local_selection"
@@ -628,43 +622,143 @@ async def _local_source_digest_outcome(
     )
 
 
-def _finish_local_digest_worker(worker: asyncio.Task[Any], worker_gate: asyncio.Semaphore) -> None:
+async def _bounded_local_worker[T](deadline: float, operation: Callable[[], T]) -> T:
+    """Hold the slot until the thread exits, even if its caller stops waiting."""
+    gate = pdf_parse_semaphore()
+    await asyncio.wait_for(gate.acquire(), timeout=max(0.0, deadline - monotonic()))
+    if monotonic() >= deadline:
+        gate.release()
+        raise TimeoutError
+    worker = asyncio.create_task(asyncio.to_thread(operation))
+    worker.add_done_callback(lambda done: _finish_local_worker(done, gate))
+    result = await asyncio.wait_for(asyncio.shield(worker), timeout=max(0.0, deadline - monotonic()))
+    if monotonic() >= deadline:
+        raise TimeoutError
+    return result
+
+
+def _finish_local_worker(worker: asyncio.Task[Any], worker_gate: asyncio.Semaphore) -> None:
     worker_gate.release()
     if worker.cancelled():
         return
     worker.exception()
 
 
+def _read_workspace_source(path: Path, content_type: str, member: str | None) -> ParsedSource | bytes:
+    kind = local_source_kind(path, content_type)
+    if kind == "archive":
+        return archive_preview(path, member)
+    if kind is not None:
+        return parse_source(path.read_bytes(), content_type)
+    return path.read_bytes()
+
+
 async def _workspace_outcome(
-    url: str, member: str | None, sheet: str | None, *, start_char: int = 0, ask: str = ""
+    url: str,
+    member: str | None,
+    sheet: str | None,
+    *,
+    start_char: int = 0,
+    ask: str = "",
+    deadline: float,
+    filename: str | None = None,
+    image_state: ImageViewState | None = None,
 ) -> ToolOutcome | None:
-    ws = python_tool.workspace.get(None)
-    if ws is None or url not in ws.latest:
+    ws = workspace.get(None)
+    if ws is None or (filename is None and url not in ws.latest):
         return None
-    name = ws.latest[url]
+    name = filename or ws.latest[url]
     path = ws.cwd / name
-    if name in ws.preview_errors and path.suffix.lower() != ".zip":
+    content_type = ws.content_types[name].partition(";")[0].strip().lower()
+    if name in ws.preview_errors:
         return ToolOutcome(
             method="download",
+            status="error" if ask else "ok",
+            local_file=name,
             content_markdown=f"Downloaded {path.stat().st_size} bytes. {ws.preview_errors[name]}. Inspect with run_python.",
         )
-    if path.suffix.lower() != ".zip" and ws.content_types[name].partition(";")[0] != "application/zip":
-        return None
-    gate = pdf_parse_semaphore()
-    await gate.acquire()
-    worker = asyncio.create_task(asyncio.to_thread(archive_preview, path, member))
-    worker.add_done_callback(lambda done: _finish_local_digest_worker(done, gate))
     try:
-        source = await asyncio.shield(worker)
-    except SourceReadError as exc:
-        return _format_fetch_error(f"Archive preview failed: {exc.reason}. Inspect {name} in Python.")
-    if ask and member:
-        return await _local_source_digest_outcome(
-            url, ask, source, member=member, sheet=sheet, budget_seconds=_READ_DOCUMENT_TIMEOUT_S
+        source = await _bounded_local_worker(deadline, lambda: _read_workspace_source(path, content_type, member))
+    except TimeoutError:
+        return ToolOutcome(
+            status="error",
+            method="local_selection",
+            local_file=name,
+            content_markdown="Local source read timed out; no model fallback was attempted.",
         )
-    return _source_window(
-        PlainFetchResult("ok", "local", "", [], url), source, start_char=start_char, member=member, sheet=sheet
-    )
+    except (SourceReadError, UnicodeDecodeError) as exc:
+        outcome = _format_fetch_error(
+            f"Local preview failed: {exc}. Inspect {name} in Python.", method="local_selection"
+        )
+        outcome.local_file = name
+        return outcome
+    if isinstance(source, bytes):
+        if member is not None or sheet is not None:
+            outcome = _format_fetch_error("Selectors require an archive or workbook.", method="local_selection")
+        elif GAP_FILL_FETCH_POLICY.verdict.body_route(content_type, source, ws.sources[name]) == "image":
+            image = run_cache.ImageSource(url=ws.sources[name], body=source, content_type=content_type)
+            outcome = await image_tools.view_image_bytes(url, image, None, image_state or ImageViewState())
+        else:
+            outcome = await _retained_page_outcome(
+                ws.sources[name], source, content_type, name, start_char=start_char, ask=ask, deadline=deadline
+            )
+    elif ask and not (source.kind == "archive" and member is None):
+        outcome = await _local_source_digest_outcome(
+            url, ask, source, member=member, sheet=sheet, budget_seconds=deadline - monotonic()
+        )
+    else:
+        outcome = _source_window(
+            PlainFetchResult("ok", "local", "", [], url, local_file=name),
+            source,
+            start_char=start_char,
+            member=member,
+            sheet=sheet,
+        )
+    outcome.local_file = name
+    return outcome
+
+
+async def _retained_page_outcome(
+    url: str, body: bytes, content_type: str, name: str, *, start_char: int, ask: str, deadline: float
+) -> ToolOutcome:
+    ctx = replace(_per_call_ctx(None, query=ask), policy=GAP_FILL_FETCH_POLICY, retain_source=False)
+    try:
+        async with asyncio.timeout(max(0.0, deadline - monotonic())):
+            result = await classify.read_retained(body, url, content_type, ctx)
+            plain = ladder_adapter.as_plain_result(result, requested_url=url)
+            if plain.status != "ok" or not plain.text or plain.method == DOCUMENT_NEEDED_METHOD:
+                return _format_fetch_error(
+                    "The retained file has no readable preview. Inspect it with run_python.", method="local_selection"
+                )
+            if not ask:
+                return _render_fetch_outcome(
+                    url,
+                    plain.text,
+                    plain.links,
+                    method=plain.method,
+                    start_char=start_char,
+                    local_file=name,
+                    image_leads=render_image_leads(plain.image_leads),
+                )
+            digest = await _bounded_local_worker(
+                deadline,
+                lambda: document_text.digest_text(
+                    plain.text,
+                    query=ask,
+                    top_k=DOCUMENT_DIGEST_TOP_K,
+                    max_chars=_FETCH_WINDOW_CHARS,
+                    source_url=url,
+                ),
+            )
+            return ToolOutcome(
+                content_markdown=digest.block,
+                method=local_document.DIGEST_LOCAL_METHOD,
+                status="ok" if digest.passages else "empty",
+            )
+    except TimeoutError:
+        return _format_fetch_error(
+            "Local source read timed out; no model fallback was attempted.", method="local_selection"
+        )
 
 
 def _special_fetch_outcome(
@@ -724,11 +818,30 @@ async def fetch(
     paginate a locally read document, hand a document with no text layer to ``read_document``, and
     otherwise window and cache what was read. A page the browser could not rescue returns ``empty``.
     """
-    archived = await _workspace_outcome(url, member, sheet, start_char=start_char)
+    deadline = monotonic() + GAP_FILL_FETCH_POLICY.total_wall_s
+    blocked = _fetch_plain_url_block(url)
+    if blocked is not None:
+        return _blocked_outcome(blocked)
+    archived = await _workspace_outcome(
+        url, member, sheet, start_char=start_char, deadline=deadline, image_state=image_state
+    )
     if archived is not None:
         return archived
     plain = await _fetch_via_ladder(url, query=question_topic, pol=GAP_FILL_FETCH_POLICY, ctx=ctx)
-    archived = await _workspace_outcome(url, member, sheet, start_char=start_char)
+    archived = (
+        await _workspace_outcome(
+            url,
+            member,
+            sheet,
+            start_char=start_char,
+            deadline=deadline,
+            filename=plain.local_file,
+            image_state=image_state,
+        )
+        if plain.local_file is not None
+        and (plain.local_kind in {"archive", "workbook", "word", "image"} or plain.local_read_refused)
+        else None
+    )
     if archived is not None:
         return archived
     if image_state is not None and plain.image_leads:
@@ -737,18 +850,20 @@ async def fetch(
         return await view_acquired_image(url, plain, state=image_state or ImageViewState())
     special = _special_fetch_outcome(url, plain, start_char=start_char, member=member, sheet=sheet)
     if special is not None:
+        special.local_file = plain.local_file
         return special
     if plain.method == DOCUMENT_NEEDED_METHOD:
         # `ladder_exhausted` says the free rungs just ran, so the reader does not re-request.
         return await read_document(plain.url, _generic_document_ask(question_topic), ladder_exhausted=True, ctx=ctx)
     if plain.status == "ok":
-        return _read_content_outcome(
+        return _render_fetch_outcome(
             plain.url,
             plain.text,
             plain.links,
             method=plain.method,
             start_char=start_char,
             image_leads=render_image_leads(plain.image_leads),
+            local_file=plain.local_file,
         )
     if plain.status == "empty":
         return _empty_fetch_outcome(plain.url)
@@ -862,15 +977,35 @@ async def _free_route_outcome(
 
 
 async def _document_input(
-    url: str, member: str | None, sheet: str | None, *, ask: str, ctx: LadderContext | None, ladder_exhausted: bool
+    url: str,
+    member: str | None,
+    sheet: str | None,
+    *,
+    ask: str,
+    ctx: LadderContext | None,
+    ladder_exhausted: bool,
+    deadline: float,
+    image_state: ImageViewState | None,
 ) -> ToolOutcome | local_document.HeldDocument:
     if ladder_exhausted:
         return local_document.HeldDocument()
-    archived = await _workspace_outcome(url, member, sheet, ask=ask)
+    archived = await _workspace_outcome(url, member, sheet, ask=ask, deadline=deadline, image_state=image_state)
     if archived is not None:
         return archived
-    held = await _acquire_local_document(url, ctx=ctx)
-    return await _workspace_outcome(url, member, sheet, ask=ask) or held
+    try:
+        held = await asyncio.wait_for(_acquire_local_document(url, ctx=ctx), timeout=max(0.0, deadline - monotonic()))
+    except TimeoutError:
+        return _format_fetch_error(
+            "Local source read timed out; no model fallback was attempted.", method="local_selection"
+        )
+    if held.local_file is not None and not held.has_text:
+        return (
+            await _workspace_outcome(
+                url, member, sheet, ask=ask, deadline=deadline, filename=held.local_file, image_state=image_state
+            )
+            or held
+        )
+    return held
 
 
 async def read_document(
@@ -898,7 +1033,16 @@ async def read_document(
     if blocked is not None:
         return _blocked_outcome(blocked)
     started = monotonic()
-    acquired = await _document_input(url, member, sheet, ask=ask, ctx=ctx, ladder_exhausted=ladder_exhausted)
+    acquired = await _document_input(
+        url,
+        member,
+        sheet,
+        ask=ask,
+        ctx=ctx,
+        ladder_exhausted=ladder_exhausted,
+        image_state=image_state,
+        deadline=started + _READ_DOCUMENT_TOTAL_BUDGET_S,
+    )
     if isinstance(acquired, ToolOutcome):
         return acquired
     held = acquired
@@ -914,6 +1058,7 @@ async def read_document(
         sheet=sheet,
     )
     if settled is not None:
+        settled.local_file = held.local_file
         return settled
     return await _remote_document(url, ask, ctx, started)
 
@@ -965,9 +1110,7 @@ def question_ladder_context(*, session: object | None = None) -> LadderContext:
     return LadderContext(shared=QuestionRungBudget(), host_sems=_FETCH_HOST_SEMAPHORES, session=session)
 
 
-def materialize_cached_file(
-    url: str, workspace: python_tool.PythonWorkspace, *, include_images: bool = True
-) -> str | None:
+def materialize_cached_file(url: str, workspace: PythonWorkspace, *, include_images: bool = True) -> str | None:
     """Write a retained source into the workspace and preserve its citation URL."""
     if url in workspace.latest:
         return workspace.latest[url]
@@ -981,15 +1124,10 @@ def materialize_cached_file(
     return workspace.save(url, body, content_type or "")
 
 
-def _attach_local_file(url: str, outcome: ToolOutcome) -> ToolOutcome:
-    workspace = python_tool.workspace.get(None)
-    if workspace is not None:
-        filename = materialize_cached_file(url, workspace)
-        outcome.local_file = filename or "unavailable (source may have been read remotely)"
-        if url in workspace.failures and outcome.status == "error":
-            outcome.content_markdown = workspace.failures[url]
-        elif filename and outcome.status == "error":
-            outcome.content_markdown += "\nThe download is complete. Use run_python to inspect the file."
+def _attach_local_file(outcome: ToolOutcome) -> ToolOutcome:
+    ws = workspace.get(None)
+    if ws is not None and outcome.local_file is None:
+        outcome.local_file = "unavailable (source may have been read remotely)"
     return outcome
 
 
@@ -1019,10 +1157,10 @@ def build_gap_fill_tools(question_topic: str, *, ctx: LadderContext | None = Non
             ctx=ctx,
             image_state=image_state,
         )
-        return _attach_local_file(url, outcome)
+        return _attach_local_file(outcome)
 
     async def _run_python(code: str) -> ToolOutcome:
-        return await python_tool.run_python(code, python_tool.workspace.get())
+        return await python_tool.run_python(code, workspace.get())
 
     async def _read_document_public(
         url: str,
@@ -1037,13 +1175,18 @@ def build_gap_fill_tools(question_topic: str, *, ctx: LadderContext | None = Non
         ``read_document`` as a module attribute at call time, so the suite's patches still land.
         """
         outcome = await read_document(url, ask, member, sheet, ctx=ctx, image_state=image_state)
-        return _attach_local_file(url, outcome)
+        return _attach_local_file(outcome)
 
     async def _acquire_image(url: str) -> PlainFetchResult:
         return await _fetch_via_ladder(url, query=question_topic, pol=GAP_FILL_FETCH_POLICY, ctx=ctx)
 
     async def _view_image_public(images: list[ImageRequest]) -> ToolOutcome:
-        return await view_images(images, state=image_state, acquire=_acquire_image)
+        return await view_images(
+            images,
+            state=image_state,
+            acquire=_acquire_image,
+            timeout_s=GAP_FILL_IMAGE_TIMEOUT_S - GAP_FILL_IMAGE_RESULT_RESERVE_S,
+        )
 
     tools = [
         ToolSpec(
@@ -1051,7 +1194,7 @@ def build_gap_fill_tools(question_topic: str, *, ctx: LadderContext | None = Non
             description=RUN_PYTHON_DESCRIPTION,
             parameters=RUN_PYTHON_PARAMETERS,
             handler=_run_python,
-            timeout_s=python_tool.PYTHON_TIMEOUT_S + 5,
+            timeout_s=None,
         ),
         ToolSpec(
             name="search_news",
@@ -1087,7 +1230,7 @@ def build_gap_fill_tools(question_topic: str, *, ctx: LadderContext | None = Non
             description=VIEW_IMAGE_DESCRIPTION,
             parameters=_VIEW_IMAGE_PARAMETERS,
             handler=_view_image_public,
-            timeout_s=70,
+            timeout_s=GAP_FILL_IMAGE_TIMEOUT_S,
         ),
     ]
 

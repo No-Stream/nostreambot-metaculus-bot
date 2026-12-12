@@ -17,7 +17,6 @@ from pydantic import ValidationError
 
 from metaculus_bot.numeric.date_axis import to_epoch
 from metaculus_bot.question_types import QuestionType
-from metaculus_bot.research.agentic import python_tool
 from metaculus_bot.research.agentic.dispatch import (
     _admit_tool_calls,
     _append_tool_messages,
@@ -55,6 +54,8 @@ from metaculus_bot.research.agentic.types import (
     ToolSpec,
 )
 from metaculus_bot.research.image_assets import ImageView
+from metaculus_bot.research.workspace import PythonWorkspace, new_workspace
+from metaculus_bot.research.workspace import workspace as workspace_context
 from metaculus_bot.structured_output_schema import (
     BinaryStructured,
     BlockType,
@@ -99,7 +100,7 @@ def _private_forecast(state: _LoopState, call: _ToolCall, config: LoopConfig) ->
 async def _run_tool_handler(
     tool_call: _ToolCall,
     arguments: dict[str, Any],
-    timeout_s: float,
+    timeout_s: float | None,
     *,
     tools_by_name: dict[str, ToolSpec],
 ) -> ToolOutcome:
@@ -109,7 +110,7 @@ async def _run_tool_handler(
         return ToolOutcome.model_validate(raw_outcome)
     except TimeoutError:
         return ToolOutcome(
-            content_markdown=f"Tool timed out after {timeout_s:.2f}s.",
+            content_markdown="Tool timed out." if timeout_s is None else f"Tool timed out after {timeout_s:.2f}s.",
             method="internal",
             status="timeout",
         )
@@ -270,10 +271,22 @@ def _parse_dry_run_forecast(raw_text: str) -> dict[str, Any] | None:
             }
         if isinstance(block, NumericStructured) and block.declared_percentiles:
             declared = {float(pct): float(value) for pct, value in block.declared_percentiles.items()}
-            return {"qtype": "numeric", "declared_percentiles": declared, "median": declared.get(0.5)}
+            return {
+                "qtype": "numeric",
+                "declared_percentiles": declared,
+                "median": declared.get(0.5),
+                "prob_below_lower_bound": block.prob_below_lower_bound,
+                "prob_above_upper_bound": block.prob_above_upper_bound,
+            }
         if isinstance(block, DateStructured):
             declared = {float(pct): to_epoch(moment) for pct, moment in block.declared_percentiles.items()}
-            return {"qtype": "date", "declared_percentiles": declared, "median": declared.get(0.5)}
+            return {
+                "qtype": "date",
+                "declared_percentiles": declared,
+                "median": declared.get(0.5),
+                "prob_below_lower_bound": block.prob_below_lower_bound,
+                "prob_above_upper_bound": block.prob_above_upper_bound,
+            }
         if isinstance(block, PmfStructured):
             return {"qtype": "pmf", "bin_probs": {name: float(prob) for name, prob in block.bin_probs.items()}}
     return None
@@ -312,7 +325,10 @@ async def _run_loop_body(
         must_conclude = _must_conclude(state, config, now)
         replay = replay_response_message(response)
         assistant_message = parse_replay_message(replay)
-        state.messages.append(replay)
+        content = replay.get("content")
+        has_content = bool(content.strip()) if isinstance(content, str) else bool(content)
+        if has_content or any(replay.get(key) for key in ("tool_calls", "reasoning_details", "thinking_blocks")):
+            state.messages.append(replay)
         _accumulate_cache_usage(state.telemetry, response, len(_extract_tool_calls(assistant_message)))
         state.telemetry.steps += 1
 
@@ -386,12 +402,11 @@ def _finalize_loop_exit(
 
 def _finish_workspace(
     result: LoopResult | None,
-    workspace: python_tool.PythonWorkspace,
+    workspace: PythonWorkspace,
     temporary_directory: tempfile.TemporaryDirectory[str] | None,
 ) -> None:
     if result is not None and result.continuation_context is not None:
-        result.continuation_context.workspace = workspace
-        result.continuation_context._temp_dir = temporary_directory
+        result.continuation_context.take_workspace(workspace, temporary_directory)
     elif temporary_directory is not None:
         temporary_directory.cleanup()
 
@@ -409,8 +424,8 @@ async def run_agentic_loop(
     initial_images: list[ImageView] | None = None,
     resolution_source_urls: list[str] | None = None,
 ) -> LoopResult:
-    workspace = python_tool.workspace.get(None)
-    temporary_directory, workspace = (None, workspace) if workspace is not None else python_tool.new_workspace()
+    workspace = workspace_context.get(None)
+    temporary_directory, workspace = (None, workspace) if workspace is not None else new_workspace()
     workspace.max_result_chars = config.max_result_chars
     for url in resolution_source_urls or []:
         materialize_cached_file(url, workspace, include_images=False)
@@ -443,7 +458,7 @@ async def run_agentic_loop(
     continuation_call = bind_image_materialization(
         continuation_base, state.image_views_by_id, state.image_sources_by_id
     )
-    workspace_token = python_tool.workspace.set(workspace)
+    workspace_token = workspace_context.set(workspace)
     result = None
     try:
         offered = _tool_schemas(tools)
@@ -457,6 +472,7 @@ async def run_agentic_loop(
             if config.remaining_research_s is None or config.remaining_research_s() > 0:
                 raise
             state.telemetry.deadline_hit = True
+            state.telemetry.phase_interrupted = True
         except (ValueError, TypeError, KeyError, RuntimeError, OSError, ExceptionGroup, OpenAIError, HTTPError) as exc:
             if wall.expired():
                 state.telemetry.deadline_hit = True
@@ -467,7 +483,7 @@ async def run_agentic_loop(
             state, now_fn, log_prefix, tools=offered, llm_call=continuation_call, config=config
         )
     finally:
-        python_tool.workspace.reset(workspace_token)
+        workspace_context.reset(workspace_token)
         _finish_workspace(result, workspace, temporary_directory)
     assert result is not None
     result.initial_files = initial_files

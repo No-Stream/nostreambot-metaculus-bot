@@ -559,7 +559,9 @@ def _numeric_ghost_comparison(record: dict, ghost: dict) -> GhostComparison:
     published = record["our_forecast_values"]
     if percentiles is None or inputs is None or not published:
         return GhostComparison("missing_or_incomplete_vector")
-    alternative = ghost_cdf_on_published_grid(percentiles, record)
+    payload = ghost.get("payload", {})
+    tails = {key: payload[key] for key in ("prob_below_lower_bound", "prob_above_upper_bound") if key in payload}
+    alternative = ghost_cdf_on_published_grid(percentiles, record, stated_tails=tails or None)
     if alternative is None:
         return GhostComparison("cdf_build_failed")
     resolution, lower, upper, zero = inputs

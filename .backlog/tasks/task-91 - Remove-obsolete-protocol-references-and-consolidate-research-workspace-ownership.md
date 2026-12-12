@@ -3,9 +3,10 @@ id: TASK-91
 title: >-
   Remove obsolete protocol references and consolidate research workspace
   ownership
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-12 18:20'
+updated_date: '2026-12-12 19:40'
 labels:
   - research
   - code-quality
@@ -25,6 +26,12 @@ Use research/workspace.py directly instead of python_tool.py:16–18 re-exports.
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Historical comments trim correctly and marker spellings and stop meanings remain unchanged. Check normal, interrupted, failed and no-work sessions with the existing telemetry parser.
-- [ ] #2 Exercise standalone and orchestrator-owned workspaces with fallback, continuation and cancellation. The directory remains usable until its last owner releases it and cleanup is safe. Run import checks and type checks.
+- [x] #1 Historical comments trim correctly and marker spellings and stop meanings remain unchanged. Check normal, interrupted, failed and no-work sessions with the existing telemetry parser.
+- [x] #2 Exercise standalone and orchestrator-owned workspaces with fallback, continuation and cancellation. The directory remains usable until its last owner releases it and cleanup is safe. Run import checks and type checks.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Workspace ownership transfers through ContinuationContext.take_workspace. Consumers use research.workspace directly. The loop supplies the stop reason and comment trimming owns the historical delimiters. Session, fallback, continuation and historical comment tests cover these paths.
+<!-- SECTION:FINAL_SUMMARY:END -->

@@ -506,12 +506,13 @@ MARKER_SPECS: list[MarkerSpec] = [
             r"\s+qtype=(?P<qtype>\S+)\s+raw=(?P<raw>\S+)\s+published=(?P<published>\S+)"
             r"(?:\s+oor_low=(?P<oor_low>\S+)\s+oor_high=(?P<oor_high>\S+))?"
             r"(?:\s+elicitation=(?P<elicitation>\S+))?"
+            r"(?:\s+stated_tails=(?P<stated_tails>\S+))?"
             r"(?:\s+forecast_method=(?P<forecast_method>\S+))?"
             r"(?:\s+cache_read_tokens=(?P<cache_read_tokens>\S+)"
             r"\s+cache_write_tokens=(?P<cache_write_tokens>\S+))?"
         ),
         qid_kind=QID_KIND_QUESTION_ID,  # every emitter passes question.id_of_question
-        raw_fields=frozenset({"raw", "published"}),
+        raw_fields=frozenset({"raw", "published", "stated_tails"}),
     ),
     MarkerSpec(
         "percentile_roundtrip",

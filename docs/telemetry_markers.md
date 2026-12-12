@@ -258,6 +258,10 @@ Pair the initial estimate with the raw continuing member in the same run after m
 For per-bin dry runs, `forecast_json` carries `bin_labels`, the ordered interior grid labels.
 The `bin_probs` object uses those labels and, for open bounds, `below_range` and `above_range`.
 Earlier per-bin records lack the ordering and cannot be paired reliably with a member's raw vector.
+Numeric and date private estimates include `prob_below_lower_bound` and `prob_above_upper_bound`,
+including null for absent or invalid declarations. The numeric member marker carries its own
+`stated_tails` JSON object, separate from constructed `oor_low` and `oor_high` masses. Older
+records lack these fields; the paired scoring report counts their incomplete tail coverage.
 
 ### GHOST_FORECAST
 

@@ -1,9 +1,10 @@
 ---
 id: TASK-84
 title: Keep empty assistant turns out of forecast continuation after research
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-12 18:18'
+updated_date: '2026-12-12 19:40'
 labels:
   - research
 dependencies: []
@@ -22,6 +23,12 @@ At the replay boundary omit genuinely empty assistant turns before continuing. K
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Script a successful tool exchange followed by null, empty and whitespace-only replies. Inspect the outbound continuation request offline. It contains the completed exchange and interruption context with no contentless assistant message and no unnecessary fallback.
-- [ ] #2 Exercise tool-only and thinking-bearing messages, a first-turn empty reply and an ordinary report. Preserve valid blocks and existing fallback behavior.
+- [x] #1 Script a successful tool exchange followed by null, empty and whitespace-only replies. Inspect the outbound continuation request offline. It contains the completed exchange and interruption context with no contentless assistant message and no unnecessary fallback.
+- [x] #2 Exercise tool-only and thinking-bearing messages, a first-turn empty reply and an ordinary report. Preserve valid blocks and existing fallback behavior.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+The loop omits empty assistant turns and preserves tool and thinking blocks. tests/test_research_session.py inspects the outbound forecast messages after null, empty and whitespace replies. tests/test_research_loop_fallback.py exercises an empty first turn.
+<!-- SECTION:FINAL_SUMMARY:END -->

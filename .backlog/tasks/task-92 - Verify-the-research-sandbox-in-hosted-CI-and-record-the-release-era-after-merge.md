@@ -3,9 +3,10 @@ id: TASK-92
 title: >-
   Verify the research sandbox in hosted CI and record the release era after
   merge
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-12 18:20'
+updated_date: '2026-12-12 19:42'
 labels:
   - research
   - ops
@@ -28,3 +29,11 @@ Before merge, inspect CI on the reviewed pull request revision once authorized. 
 - [ ] #1 Record hosted run links and results, including the real Python, download, session and continuation suites. Resolve actual runner failures without skipping isolation or weakening access controls. Review outstanding audit and slow-test results.
 - [ ] #2 After merge add the research release boundary to metaculus_bot/performance_analysis/eras.py and its git boundary test. Verify the preceding roster boundary for PR #93 stays distinct and records on each side are assigned correctly.
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-12 local verification on Linux with Python 3.12.11. The CI pytest command passed 10,207 tests with 31 skips and 91% coverage. The separate slow suite reported 39 passes. The real sandbox, download, session, continuation and mocked probe tests ran. Source and wheel builds, Ruff lint and format, basedpyright, deptry and all five import contracts passed. Advisory ty reported 279 diagnostics compared with 287 on the parent tree.
+
+The dependency audit still reports PYSEC-2026-4403 through PYSEC-2026-4406 for orjson 3.12.0 via AskNews, with no fixed version listed. Check for a patched release and rerun the audit before merge. No suppression was added. The hosted branch run list is empty. Record the pull request checks when available and add the era boundary only from the actual main merge. No publication, paid probe or merge was performed.
+<!-- SECTION:NOTES:END -->

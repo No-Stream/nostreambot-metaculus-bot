@@ -9,10 +9,10 @@ from __future__ import annotations
 
 from typing import cast
 
-from metaculus_bot.research.agentic import python_tool
 from metaculus_bot.research.agentic.types import ToolOutcome
 from metaculus_bot.research.known_api.result import KnownApiResult
 from metaculus_bot.research.resolution_fetch_result import FetchResult, FetchRoute, FetchStatus
+from metaculus_bot.research.workspace import workspace as current_workspace
 
 KNOWN_API_METHOD = "known_api"
 KNOWN_API_ROUTE = "known_api"
@@ -34,7 +34,7 @@ def to_tool_outcome(result: KnownApiResult) -> ToolOutcome:
         method=KNOWN_API_METHOD,
         status=result.status,
     )
-    workspace = python_tool.workspace.get(None)
+    workspace = current_workspace.get(None)
     if workspace is not None and result.local_payload is not None:
         name, body = result.local_payload
         outcome.local_file = workspace.save(result.source_url, body, filename=name)
@@ -48,7 +48,7 @@ def to_fetch_result(result: KnownApiResult, *, url: str, route: FetchRoute = KNO
     default is the registered ``known_api`` route.
     """
     status = cast(FetchStatus, _STATUS_TO_FETCH_STATUS[result.status])
-    workspace = python_tool.workspace.get(None)
+    workspace = current_workspace.get(None)
     if workspace is not None and result.local_payload is not None:
         name, body = result.local_payload
         workspace.save(url, body, filename=name)

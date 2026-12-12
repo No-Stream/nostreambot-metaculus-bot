@@ -44,7 +44,6 @@ from metaculus_bot.constants import (
 from metaculus_bot.fallback_openrouter import _record_deprecation_if_matched
 from metaculus_bot.llm_retry import llm_error_fields
 from metaculus_bot.research import degradation_views
-from metaculus_bot.research.agentic import python_tool
 from metaculus_bot.research.agentic.types import ResearchLoopResult
 from metaculus_bot.research.asknews_summarization import summarize_asknews
 from metaculus_bot.research.gap_fill_stages import run_gap_fill_passes
@@ -62,6 +61,8 @@ from metaculus_bot.research.providers import (
     native_search_provider,
 )
 from metaculus_bot.research.section_format import _demote_inner_headings, assemble_provider_sections
+from metaculus_bot.research.workspace import new_workspace
+from metaculus_bot.research.workspace import workspace as workspace_context
 from metaculus_bot.run_status import RUN_STATUS
 from metaculus_bot.time_budget import QuestionTimeBudget
 
@@ -153,17 +154,17 @@ class ResearchOrchestrator:
             fast_path = time_budget is not None and time_budget.fast_path
             if fast_path or self._is_benchmarking or not env_flag_enabled(GAP_FILL_V2_ENABLED_ENV):
                 return await self._gather_research(question, time_budget, cache_key, fast_path=fast_path)
-            directory, workspace = python_tool.new_workspace()
-            token = python_tool.workspace.set(workspace)
+            directory, workspace = new_workspace()
+            token = workspace_context.set(workspace)
             transferred = False
             try:
                 research, v2_result = await self._gather_research(question, time_budget, cache_key, fast_path=fast_path)
                 if v2_result is not None and v2_result.continuation_context is not None:
-                    v2_result.continuation_context._temp_dir = directory
+                    v2_result.continuation_context.take_workspace(workspace, directory)
                     transferred = True
                 return research, v2_result
             finally:
-                python_tool.workspace.reset(token)
+                workspace_context.reset(token)
                 if not transferred:
                     directory.cleanup()
 

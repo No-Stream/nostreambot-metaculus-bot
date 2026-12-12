@@ -18,7 +18,7 @@ from metaculus_bot.research.image_assets import ImageView
 
 if TYPE_CHECKING:
     from metaculus_bot.research.agentic.llm import LlmCall
-    from metaculus_bot.research.agentic.python_tool import PythonWorkspace
+    from metaculus_bot.research.workspace import PythonWorkspace
 
 
 class ToolOutcome(BaseModel):
@@ -39,7 +39,7 @@ class ToolSpec:
     description: str
     parameters: dict[str, Any]
     handler: Callable[..., Awaitable[ToolOutcome]]
-    timeout_s: float
+    timeout_s: float | None
 
 
 @dataclass(slots=True)
@@ -84,6 +84,7 @@ class LoopTelemetry:
     rendered_fetches: int = 0
     dup_tool_calls: int = 0
     deadline_hit: bool = False
+    phase_interrupted: bool = False
     refusal: bool = False
     concluded_early: bool = False
     wall_s: float = 0.0
@@ -102,6 +103,13 @@ class ContinuationContext:
     workspace: PythonWorkspace | None = None
     _temp_dir: TemporaryDirectory[str] | None = None
 
+    def take_workspace(self, workspace: PythonWorkspace, directory: TemporaryDirectory[str] | None) -> None:
+        self.workspace = workspace
+        if directory is not None:
+            if self._temp_dir is not None:
+                raise ValueError("Continuation already owns a workspace directory")
+            self._temp_dir = directory
+
     def cleanup(self) -> None:
         if self._temp_dir is not None:
             self._temp_dir.cleanup()
@@ -117,6 +125,7 @@ class ResearchLoopResult:
     continuation_context: ContinuationContext | None
     peer_images: list[ImageView] = field(default_factory=list)
     briefing: str | None = None
+    phase_interrupted: bool = False
 
 
 @dataclass(slots=True)

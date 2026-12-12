@@ -52,9 +52,9 @@ class PythonWorkspace:
         self, url: str, data: bytes | Path, content_type: str, *, date: str = "", filename: str | None = None
     ) -> str:
         stem = re.sub(r"[^\w.-]", "_", filename or Path(urlparse(url).path).name)[-72:] or "source"
-        if not Path(stem).suffix:
-            stem += mimetypes.guess_extension(content_type.partition(";")[0]) or ".bin"
         name = f"../inputs/{len(self.sources) + 1}-{stem}"
+        if not Path(name).suffix:
+            name += mimetypes.guess_extension(content_type.partition(";")[0].strip().lower()) or ".bin"
         target = self.cwd / name
         if isinstance(data, bytes):
             target.write_bytes(data)
@@ -68,32 +68,46 @@ class PythonWorkspace:
         self.failures.pop(url, None)
         return name
 
-    async def download(self, resp: Any, url: str, content_type: str) -> Path | None:
-        """Reserve each decompressed chunk before writing. Only publish a complete transfer."""
+    async def stage(self, resp: Any, url: str) -> Path | None:
+        """Reserve streamed bytes until the caller publishes or discards them."""
+        self.failures.pop(url, None)
         with NamedTemporaryFile(dir=self.path, delete=False) as stream:
             partial = Path(stream.name)
             reserved = 0
+            complete = False
             try:
                 async for chunk in resp.content.iter_chunked(LOCAL_SOURCE_READ_CHUNK_BYTES):
-                    if reserved + len(chunk) > RESEARCH_FILE_BYTES or self.used + len(chunk) > RESEARCH_INPUT_BYTES:
-                        self.failures[url] = "Download exceeded the file or workspace limit. No partial file saved."
+                    if reserved + len(chunk) > RESEARCH_FILE_BYTES:
+                        self.failures[url] = f"Download exceeded the file limit of {RESEARCH_FILE_BYTES} bytes."
+                        return None
+                    if self.used + len(chunk) > RESEARCH_INPUT_BYTES:
+                        self.failures[url] = f"Download exceeded the workspace limit of {RESEARCH_INPUT_BYTES} bytes."
                         return None
                     reserved += len(chunk)
                     self.used += len(chunk)
                     stream.write(chunk)
                 stream.flush()
-                self.used -= reserved
-                reserved = 0
-                name = self.publish(url, partial, content_type, date=resp.headers.get("Last-Modified", ""))
-                return self.cwd / name
+                complete = True
+                return partial
             finally:
-                self.used -= reserved
-                self._discard_partial(partial, url)
+                if not complete:
+                    self.failures.setdefault(url, "Download interrupted. No partial file saved.")
+                    self.discard(partial, reserved)
 
-    def _discard_partial(self, partial: Path, url: str) -> None:
-        if partial.exists():
-            self.failures.setdefault(url, "Download interrupted. No partial file saved.")
-            partial.unlink()
+    def discard(self, path: Path, reserved: int | None = None) -> None:
+        self.used -= path.stat().st_size if reserved is None else reserved
+        path.unlink()
+
+    def publish_staged(self, url: str, path: Path, content_type: str, *, date: str = "") -> str:
+        self.used -= path.stat().st_size
+        return self.publish(url, path, content_type, date=date)
+
+    async def download(self, resp: Any, url: str, content_type: str) -> Path | None:
+        path = await self.stage(resp, url)
+        if path is None:
+            return None
+        name = self.publish_staged(url, path, content_type, date=resp.headers.get("Last-Modified", ""))
+        return self.cwd / name
 
     def inventory(self) -> str:
         if not self.sources:

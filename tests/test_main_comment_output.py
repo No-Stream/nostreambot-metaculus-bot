@@ -65,6 +65,7 @@ from metaculus_bot.comment.markers import (
     STACKER_OUTCOME_SKIPPED,
     STACKER_OUTCOME_SKIPPED_CONFIG_OFF,
 )
+from metaculus_bot.comment.trimming import PENDING_LEADS_END_MARKER, PENDING_LEADS_START_MARKER
 from metaculus_bot.constants import COMMENT_CHAR_LIMIT
 from metaculus_bot.performance_analysis.collector import _process_post, _process_single_question
 from metaculus_bot.performance_analysis.parsing import (
@@ -77,7 +78,6 @@ from metaculus_bot.performance_analysis.parsing import (
     parse_stacker_skip_reason_marker,
 )
 from metaculus_bot.prompts import SUMMARIZER_SOFT_FAIL_BANNER
-from metaculus_bot.research.agentic.artifact import PENDING_LEADS_END_MARKER, PENDING_LEADS_START_MARKER
 from metaculus_bot.research.provider_diagnostics import ProviderResult, format_provider_diagnostics_block
 from metaculus_bot.stacking import combine_stacker_and_base_reasoning
 from tests.conftest import gather_predictions_stub

@@ -163,13 +163,33 @@ def _normalized_mime(content_type: str) -> str:
 
 
 def is_local_source(body: bytes, content_type: str) -> bool:
-    """Recognize a supported local container from a short signature or MIME value."""
-    mime = _normalized_mime(content_type)
-    if mime in _ZIP_MIMES or mime in {_XLSX_MIME, _XLSM_MIME, _DOCX_MIME, _XLS_MIME}:
-        return True
-    if mime == "application/msword":
-        return True
+    """Recognize a container by its bytes even when the declared media type is misleading."""
+    del content_type
     return body.startswith(_OLE_MAGIC) or _has_zip_signature(body)
+
+
+def local_source_kind(path: Path, content_type: str) -> Literal["archive", "workbook", "word"] | None:
+    """Identify a local container by signature and bounded ZIP directory metadata."""
+    with path.open("rb") as stream:
+        signature = stream.read(8)
+    mime = _normalized_mime(content_type)
+    if signature.startswith(_OLE_MAGIC):
+        return "word" if mime == "application/msword" else "workbook"
+    if not _has_zip_signature(signature):
+        return None
+    try:
+        with ZipFile(path) as archive:
+            infos = archive.infolist()
+            if len(infos) > LOCAL_SOURCE_MAX_ENTRIES:
+                return "archive"  # The bounded preview reports the limit after publication.
+            names = {info.filename for info in infos}
+    except (BadZipFile, LargeZipFile, EOFError):
+        return "archive"
+    if "[Content_Types].xml" in names and "xl/workbook.xml" in names:
+        return "workbook"
+    if "[Content_Types].xml" in names and "word/document.xml" in names:
+        return "word"
+    return "archive"
 
 
 def parse_source(body: bytes, content_type: str) -> ParsedSource:

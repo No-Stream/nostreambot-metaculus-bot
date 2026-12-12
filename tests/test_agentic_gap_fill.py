@@ -13,12 +13,16 @@ import logging
 import sys
 from datetime import UTC, datetime
 from typing import Any
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from forecasting_tools import GeneralLlm
 
-from metaculus_bot.constants import GAP_FILL_V2_DEFAULT_CONFIG, GAP_FILL_V2_FALLBACK_CONFIG
+from metaculus_bot.constants import (
+    GAP_FILL_V2_DEFAULT_CONFIG,
+    GAP_FILL_V2_FALLBACK_CONFIG,
+    GAP_FILL_V2_RESEARCH_MARGIN_S,
+)
 from metaculus_bot.numeric.pmf_grid import pmf_grid
 from metaculus_bot.research.agentic import run_agentic_loop as _real_run_agentic_loop
 from metaculus_bot.research.agentic.types import LoopTelemetry, ToolOutcome, ToolSpec
@@ -649,6 +653,7 @@ class TestGapFillV2CrashCounter:
         assert telemetry.deadline_hit is True
         assert telemetry.error is None
         assert orch.gap_fill_v2_error_count == 0
+        assert orch.research_budget_cut_count == 0
 
     @pytest.mark.asyncio
     async def test_spurious_inner_timeout_bumps_counter_and_is_not_a_deadline(
@@ -701,3 +706,37 @@ class TestLoopConfiguration:
         config = loop.call_args.args[3]
         expected = GAP_FILL_V2_FALLBACK_CONFIG if revert else GAP_FILL_V2_DEFAULT_CONFIG
         assert (config.model, config.reasoning_effort, config.max_tool_calls, config.wall_deadline_s) == expected
+
+
+@pytest.mark.parametrize("mode", ["exhausted", "shortened", "cancelled"])
+async def test_phase_limits_count_one_cut_through_orchestrator(mode, monkeypatch, mock_llm):
+    monkeypatch.setenv("GAP_FILL_V2_ENABLED", "true")
+    monkeypatch.delenv("GAP_FILL_V2_REVERT_TO_TERRA", raising=False)
+    orch = ResearchOrchestrator(default_llm=mock_llm, summarizer_llm=mock_llm)
+    budget = MagicMock()
+    remaining = {
+        "shortened": GAP_FILL_V2_RESEARCH_MARGIN_S + 0.05,
+        "exhausted": 0,
+        "cancelled": GAP_FILL_V2_DEFAULT_CONFIG.wall_deadline_s + GAP_FILL_V2_RESEARCH_MARGIN_S + 1,
+    }
+    budget.research_phase_deadline_s.return_value = remaining[mode]
+
+    async def driver(messages, tools):
+        if mode == "cancelled":
+            budget.research_phase_deadline_s.return_value = 0
+            raise asyncio.CancelledError
+        await asyncio.Event().wait()
+
+    with patch("metaculus_bot.research.agentic.loop.build_default_llm_call", return_value=driver) as create:
+        _, _, result = await orch._run_gap_fill_passes(
+            make_real_binary_question(), "brief", fast_path=False, time_budget=budget
+        )
+    assert orch.research_budget_cut_count == 1
+    assert orch.gap_fill_v2_error_count == 0
+    if mode == "exhausted":
+        create.assert_not_called()
+        assert result is None
+    else:
+        assert result is not None
+        assert result.exit_cause == "deadline"
+        assert result.phase_interrupted

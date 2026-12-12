@@ -27,7 +27,6 @@ from PIL import Image
 
 from metaculus_bot.constants import GAP_FILL_V2_DRIVER_MODEL
 from metaculus_bot.research.agentic import llm as agentic_llm
-from metaculus_bot.research.agentic import python_tool
 from metaculus_bot.research.agentic import tools as agentic_tools
 from metaculus_bot.research.agentic.image_messages import bind_image_materialization, image_reference_message
 from metaculus_bot.research.agentic.loop import run_agentic_loop
@@ -39,6 +38,7 @@ from metaculus_bot.research.fetch_ladder.policy import RESOLUTION_SOURCE_POLICY
 from metaculus_bot.research.image_assets import ImageView
 from metaculus_bot.research.source_documents import parse_source
 from metaculus_bot.research.source_presentation import select_source_sections, source_text
+from metaculus_bot.research.workspace import workspace as current_workspace
 from tests.agentic_fakes import FakeLlm
 from tests.agentic_fakes import loop_config as _config
 from tests.agentic_fakes import prior_call as _prior_call
@@ -192,14 +192,14 @@ async def test_archive_inventory_then_late_member_query_banks_grounded_finding_w
 
         assert result.continuation_context is not None
         assert result.continuation_context.workspace is not None
-        token = python_tool.workspace.set(result.continuation_context.workspace)
+        token = current_workspace.set(result.continuation_context.workspace)
         refusal = await _tool("read_document", tools).handler(
             url=urls["/data.zip"], ask="anything", member="missing.csv"
         )
         malformed = await _tool("read_document", tools).handler(url=urls["/broken.zip"], ask="anything")
         cached_inventory = await _tool("fetch", tools).handler(url=urls["/data.zip"])
 
-        python_tool.workspace.reset(token)
+        current_workspace.reset(token)
 
     assert not result.telemetry.deadline_hit
     inventory = _tool_content(result, "inventory")

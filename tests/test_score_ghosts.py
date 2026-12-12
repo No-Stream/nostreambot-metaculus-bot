@@ -20,11 +20,16 @@ import pytest
 import metaculus_bot.numeric.pchip_cdf as pchip_mod
 from metaculus_bot.constants import GAP_FILL_V2_FALLBACK_CONFIG
 from metaculus_bot.llm_configs import OPUS_FORECASTER
+from metaculus_bot.member_forecast import forecast_method, format_member_forecast_marker
 from metaculus_bot.numeric.config import grid_step_constraints
 from metaculus_bot.numeric.pchip_cdf import generate_pchip_cdf
 from metaculus_bot.performance_analysis.ghosts import parse_ghost_summary
+from metaculus_bot.research.agentic.loop import run_agentic_loop
+from metaculus_bot.research.agentic.peer_transcript import render_peer_transcript
 from metaculus_bot.scoring_common import binary_log_score
 from scripts.score_ghosts import _raw_forecast_log_score, join_and_score, main
+from scripts.telemetry.markers import parse_log_text
+from tests.agentic_fakes import FakeLlm, loop_config, response, tool_call
 
 
 def _legacy_ghost(qid: int, qtype: str, summary: str, run_date: str = "2026-07-17T00:00:00Z") -> dict:
@@ -1014,3 +1019,174 @@ class TestPmfDryRunPairing:
         summary = join_and_score([], [], [record], pre_ghosts=[pre], member_forecasts=[member])["opus_continuation"]
         assert summary["n_paired"] == 0
         assert summary["unmatched"] == 1
+
+
+def test_continuation_declared_tails_change_raw_numeric_score():
+    record = _numeric_record(42, 110.0, [i / 200 for i in range(201)])
+    record["open_upper_bound"] = True
+    values = {"0.1": 10, "0.5": 50, "0.9": 90}
+    pre = _pre_ghost(42, {"qtype": "numeric", "declared_percentiles": values, "prob_above_upper_bound": 0.01})
+    member = {
+        "qid": 100042,
+        "qid_kind": "question_id",
+        "run_id": "run-1",
+        "model": OPUS_FORECASTER.model,
+        "role": "member",
+        "qtype": "numeric",
+        "raw": json.dumps(list(values.items())),
+        "forecast_method": "continuation",
+        "stated_tails": json.dumps({"prob_above_upper_bound": 0.04}),
+    }
+    result = join_and_score([], [], [record], pre_ghosts=[pre], member_forecasts=[member])["opus_continuation"]
+    assert result["n_paired"] == 1
+    assert result["mean_delta"] > 0
+
+
+@pytest.fixture
+def continuation_method():
+    token = forecast_method.set("continuation")
+    try:
+        yield
+    finally:
+        forecast_method.reset(token)
+
+
+@pytest.mark.usefixtures("continuation_method")
+@pytest.mark.parametrize(("qtype", "bound", "resolution"), [("numeric", "upper", 110.0), ("date", "lower", -10.0)])
+def test_harvested_member_tail_pair_has_expected_direction(qtype, bound, resolution):
+    record = _numeric_record(42, resolution, [i / 200 for i in range(201)])
+    record["type"] = qtype
+    record[f"open_{bound}_bound"] = True
+    key = f"prob_{'above_upper' if bound == 'upper' else 'below_lower'}_bound"
+    values = {"0.1": 10, "0.5": 50, "0.9": 90}
+    pre_payload = {
+        "qtype": qtype,
+        "declared_percentiles": values,
+        "prob_below_lower_bound": None,
+        "prob_above_upper_bound": None,
+    }
+    pre_payload[key] = 0.01
+    member_line = format_member_forecast_marker(
+        question_id=100042,
+        model=OPUS_FORECASTER.model,
+        role="member",
+        qtype=qtype,
+        raw=[[float(p), v] for p, v in values.items()],
+        published=[[float(p), v] for p, v in values.items()],
+        stated_tails={key: 0.04},
+    )
+    pre_line = f"question=https://www.metaculus.com/questions/42/ GHOST_PRE_JSON: {json.dumps(pre_payload)}"
+    parsed = parse_log_text(
+        pre_line + "\n" + member_line,
+        run_id="run-1",
+        workflow="test",
+        artifact="test",
+        run_date="2026-12-12",
+        log_file="test",
+    )
+    result = join_and_score(
+        [], [], [record], pre_ghosts=parsed["ghost_pre_json"], member_forecasts=parsed["member_forecast"]
+    )["opus_continuation"]
+    assert result["n_paired"] == 1
+    assert result["incomplete_tail_coverage"] == 0
+    assert result["mean_delta"] == pytest.approx(50 * math.log(4))
+    pre_payload[key] = 0.04
+    parsed["ghost_pre_json"][0]["forecast_json"] = json.dumps(pre_payload)
+    parsed["member_forecast"][0]["stated_tails"] = json.dumps({key: 0.01})
+    reverse = join_and_score(
+        [], [], [record], pre_ghosts=parsed["ghost_pre_json"], member_forecasts=parsed["member_forecast"]
+    )["opus_continuation"]
+    assert reverse["mean_delta"] == pytest.approx(-result["mean_delta"])
+    parsed["member_forecast"][0]["stated_tails"] = json.dumps({key: 0.04})
+    unchanged = join_and_score(
+        [], [], [record], pre_ghosts=parsed["ghost_pre_json"], member_forecasts=parsed["member_forecast"]
+    )["opus_continuation"]
+    assert unchanged["mean_delta"] == pytest.approx(0)
+
+
+@pytest.mark.parametrize("tail", [None, -0.2, 1.1])
+def test_invalid_or_missing_tail_matches_unspecified_distribution(tail):
+    record = _numeric_record(42, 50, [i / 200 for i in range(201)])
+    record["open_upper_bound"] = True
+    values = [[0.1, 10], [0.5, 50], [0.9, 90]]
+    baseline = _raw_forecast_log_score("numeric", values, record)
+    actual = _raw_forecast_log_score("numeric", values, record, stated_tails={"prob_above_upper_bound": tail})
+    assert actual == pytest.approx(baseline)
+
+
+def test_closed_bound_ignores_declared_tail():
+    record = _numeric_record(42, 50, [i / 200 for i in range(201)])
+    record["open_upper_bound"] = False
+    values = [[0.1, 10], [0.5, 50], [0.9, 90]]
+    baseline = _raw_forecast_log_score("numeric", values, record)
+    actual = _raw_forecast_log_score("numeric", values, record, stated_tails={"prob_above_upper_bound": 0.9})
+    assert actual == pytest.approx(baseline)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("continuation_method")
+async def test_private_loop_marker_pairs_with_harvested_member(caplog):
+    values = {"0.1": 10, "0.5": 50, "0.9": 90}
+    prior = {"question_type": "numeric", "declared_percentiles": values, "prob_above_upper_bound": 0.01}
+    llm = FakeLlm(
+        [response(tool_calls=[tool_call("private", "private_forecast", prior)]), response("Research complete.")]
+    )
+    with caplog.at_level("INFO"):
+        loop = await run_agentic_loop(
+            "sys",
+            "brief",
+            [],
+            loop_config(),
+            llm_call=llm,
+            log_prefix="question=https://www.metaculus.com/questions/42/ ",
+        )
+    assert "0.01" not in render_peer_transcript(loop.transcript)
+    assert loop.continuation_context is not None
+    loop.continuation_context.cleanup()
+    line = format_member_forecast_marker(
+        question_id=100042,
+        model=OPUS_FORECASTER.model,
+        role="member",
+        qtype="numeric",
+        raw=[[float(p), v] for p, v in values.items()],
+        published=[[float(p), v] for p, v in values.items()],
+        stated_tails={"prob_above_upper_bound": 0.04},
+    )
+    parsed = parse_log_text(
+        caplog.text + "\n" + line,
+        run_id="run-1",
+        workflow="test",
+        artifact="test",
+        run_date="2026-12-12",
+        log_file="test",
+    )
+    record = _numeric_record(42, 110, [i / 200 for i in range(201)], open_upper=True)
+    stats = join_and_score(
+        [], [], [record], pre_ghosts=parsed["ghost_pre_json"], member_forecasts=parsed["member_forecast"]
+    )["opus_continuation"]
+    assert stats["n_paired"] == 1
+    assert stats["mean_delta"] == pytest.approx(50 * math.log(4))
+
+
+def test_historical_open_bound_pair_is_counted_separately():
+    values = {"0.1": 10, "0.5": 50, "0.9": 90}
+    pre = _pre_ghost(42, {"qtype": "numeric", "declared_percentiles": values})
+    member = {
+        "qid": 100042,
+        "qid_kind": "question_id",
+        "run_id": "run-1",
+        "model": OPUS_FORECASTER.model,
+        "role": "member",
+        "qtype": "numeric",
+        "raw": json.dumps(list(values.items())),
+        "forecast_method": "continuation",
+    }
+    record = _numeric_record(42, 110, [i / 200 for i in range(201)], open_upper=True)
+    stats = join_and_score([], [], [record], pre_ghosts=[pre], member_forecasts=[member])["opus_continuation"]
+    assert stats["n_paired"] == 0
+    assert stats["mean_delta"] is None
+    assert stats["incomplete_tail_coverage"] == 1
+    record["open_upper_bound"] = False
+    stats = join_and_score([], [], [record], pre_ghosts=[pre], member_forecasts=[member])["opus_continuation"]
+    assert stats["n_paired"] == 1
+    assert stats["incomplete_tail_coverage"] == 0

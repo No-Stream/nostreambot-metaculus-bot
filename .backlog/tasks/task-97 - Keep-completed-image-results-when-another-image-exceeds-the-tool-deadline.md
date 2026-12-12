@@ -1,9 +1,10 @@
 ---
 id: TASK-97
 title: Keep completed image results when another image exceeds the tool deadline
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-12 18:23'
+updated_date: '2026-12-12 19:40'
 labels:
   - research
   - timing
@@ -23,6 +24,12 @@ Keep the current outer time limits. Pass the available time to image work, colle
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Use controlled asynchronous work with one completed image and one pending acquisition. Verify the successful view and its source reach the caller exactly once and the pending request is bounded. Cover all timed out and all successful cases.
-- [ ] #2 Exercise cancellation during normalization and confirm no slot is released before its worker ends. Keep the question deadline, tool limit and image count and pixel budgets intact.
+- [x] #1 Use controlled asynchronous work with one completed image and one pending acquisition. Verify the successful view and its source reach the caller exactly once and the pending request is bounded. Cover all timed out and all successful cases.
+- [x] #2 Exercise cancellation during normalization and confirm no slot is released before its worker ends. Keep the question deadline, tool limit and image count and pixel budgets intact.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+The image batch reserves time within the dispatch limit to cancel outstanding work and returns completed views in request order. tests/test_image_tools.py covers partial, total and absent timeouts, per-image attribution, cancellation during normalization and the shared view budget.
+<!-- SECTION:FINAL_SUMMARY:END -->

@@ -133,7 +133,7 @@ def percentile_pairs(percentiles: Sequence[Percentile]) -> list[list[float]]:
     return [[float(p.percentile), float(p.value)] for p in percentiles]
 
 
-def _compact_json(value: MemberValue) -> str:
+def _compact_json(value: object) -> str:
     text = json.dumps(value, separators=(",", ":"), allow_nan=False)
     assert " " not in text, text  # whitespace would split the field under the harvester's \S+ capture
     return text
@@ -160,6 +160,7 @@ def format_member_forecast_marker(
     published: MemberValue,
     out_of_range: OutOfRangeMass | None = None,
     elicitation: str | None = None,
+    stated_tails: dict | None = None,
 ) -> str:
     """Build one MEMBER_FORECAST line. Pure: reads values, returns the string.
 
@@ -175,6 +176,8 @@ def format_member_forecast_marker(
         line += _out_of_range_suffix(out_of_range)
     if elicitation is not None:
         line += f" elicitation={elicitation}"
+    if stated_tails is not None:
+        line += f" stated_tails={_compact_json(stated_tails)}"
     if role == MEMBER_FORECAST_ROLE_MEMBER:
         line += f" forecast_method={forecast_method.get()}"
         cache_usage = continuation_cache_usage.get()

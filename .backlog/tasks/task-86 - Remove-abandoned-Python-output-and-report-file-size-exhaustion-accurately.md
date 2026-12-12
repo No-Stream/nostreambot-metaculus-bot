@@ -1,10 +1,10 @@
 ---
 id: TASK-86
 title: Remove abandoned Python output and report file size exhaustion accurately
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-12 18:18'
-updated_date: '2026-12-12 18:23'
+updated_date: '2026-12-12 19:40'
 labels:
   - research
 dependencies: []
@@ -25,6 +25,12 @@ A cancelled real child left outputs/1.txt behind. The kernel still enforced a 65
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Cancel after output is written. The child is reaped, the lock is free, abandoned output no longer counts and a subsequent call can still read earlier saved files.
-- [ ] #2 Cover a work-file limit failure with no stdout, stdout exhaustion, an unrelated nonzero exit and a successful exact fit. Verify the failure category and file availability without pinning prose.
+- [x] #1 Cancel after output is written. The child is reaped, the lock is free, abandoned output no longer counts and a subsequent call can still read earlier saved files.
+- [x] #2 Cover a work-file limit failure with no stdout, stdout exhaustion, an unrelated nonzero exit and a successful exact fit. Verify the failure category and file availability without pinning prose.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Cancelled runs remove undisclosed output after the child exits. Signal and remaining-space evidence identify file size failures while successful exact fits remain valid. tests/test_agentic_python_tool.py covers both output paths, cancellation and recovery. The existing quota polling interval is unchanged.
+<!-- SECTION:FINAL_SUMMARY:END -->

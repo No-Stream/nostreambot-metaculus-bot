@@ -1207,6 +1207,16 @@ The download still uses the shared 5 MiB response cap. An explicit crop can redu
 limits, provided its full source fits the download and decode limits. The normalizer never crops automatically
 or enlarges a small image.
 
+### PYTHON_TIMEOUT_S, PYTHON_DISPATCH_GRACE_S
+
+The child gets its execution time after acquiring the workspace lock. The parent allows
+additional time for process setup and cleanup within the enclosing phase deadline.
+
+### GAP_FILL_IMAGE_TIMEOUT_S, GAP_FILL_IMAGE_RESULT_RESERVE_S
+
+The batch stops waiting for images shortly before the dispatch deadline so it can cancel
+unfinished requests and return completed views in request order.
+
 ### GAP_FILL_IMAGE_MAX_PER_CALL, GAP_FILL_INITIAL_RESOLUTION_IMAGE_MAX
 
 Each image-reading tool call accepts at most four images. The initial resolution-source pass can attach up to

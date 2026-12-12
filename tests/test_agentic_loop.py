@@ -35,6 +35,8 @@ class TestParseDryRunForecast:
             "qtype": "numeric",
             "declared_percentiles": {0.1: 10.0, 0.5: 20.5, 0.9: 30.0},
             "median": 20.5,
+            "prob_below_lower_bound": None,
+            "prob_above_upper_bound": None,
         }
 
     def test_unparseable_text_reports_no_forecast(self) -> None:

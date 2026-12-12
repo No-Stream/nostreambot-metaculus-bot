@@ -17,8 +17,8 @@ from metaculus_bot.llm_configs import OPUS_FORECASTER
 from metaculus_bot.llm_retry import invoke_with_broad_retry
 from metaculus_bot.member_forecast import continuation_cache_usage
 from metaculus_bot.research.agentic import python_tool
-from metaculus_bot.research.agentic.python_tool import PythonWorkspace
 from metaculus_bot.research.agentic.types import ContinuationContext, ToolOutcome
+from metaculus_bot.research.workspace import PythonWorkspace
 from metaculus_bot.time_budget import QuestionTimeBudget
 from tests.agentic_fakes import FakeLlm, response, tool_call
 from tests.pipeline_test_helpers import make_e2e_bot, make_real_binary_question

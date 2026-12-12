@@ -5,11 +5,15 @@ from typing import Any
 
 import pytest
 
+from metaculus_bot.forecaster import ContinuationForecaster
+from metaculus_bot.research.agentic import python_tool
 from metaculus_bot.research.agentic.loop import run_agentic_loop
 from metaculus_bot.research.agentic.peer_transcript import render_peer_transcript
-from metaculus_bot.research.agentic.python_tool import PythonWorkspace, run_python
+from metaculus_bot.research.agentic.python_tool import run_python
+from metaculus_bot.research.agentic.tools import build_gap_fill_tools
 from metaculus_bot.research.agentic.types import ToolOutcome
 from metaculus_bot.research.agentic_gap_fill import run_gap_fill_v2
+from metaculus_bot.research.workspace import PythonWorkspace
 from scripts.telemetry.markers import parse_log_text
 from tests.agentic_fakes import FakeLlm, loop_config, response, tool_call, tool_spec
 from tests.pipeline_test_helpers import make_real_binary_question
@@ -17,6 +21,33 @@ from tests.pipeline_test_helpers import make_real_binary_question
 
 @pytest.mark.asyncio
 class TestResearchSession:
+    async def _run_real_gap_fill(self, monkeypatch, responses):
+        monkeypatch.setenv("GAP_FILL_V2_ENABLED", "true")
+        monkeypatch.delenv("GAP_FILL_V2_REVERT_TO_TERRA", raising=False)
+
+        async def fetch():
+            return ToolOutcome(content_markdown="usable evidence")
+
+        monkeypatch.setattr(
+            "metaculus_bot.research.agentic_gap_fill.build_gap_fill_tools",
+            lambda *_args, **_kwargs: [tool_spec("fetch", fetch)],
+        )
+        transport = FakeLlm(responses)
+        models: list[str] = []
+
+        def build_driver(config):
+            models.append(config.model)
+            return transport
+
+        monkeypatch.setattr("metaculus_bot.research.agentic.loop.build_default_llm_call", build_driver)
+        result = await run_gap_fill_v2(
+            make_real_binary_question(),
+            "brief",
+            is_benchmarking=False,
+            remaining_research_s=lambda: 1000.0,
+        )
+        return result, transport, models
+
     async def test_private_prior_and_shared_revisions(self, caplog):
         async def fetch():
             return ToolOutcome(content_markdown="Most Probable | 30% | 2026-11-23")
@@ -110,7 +141,7 @@ class TestResearchSession:
             started.append(i)
             if len(started) == 2:
                 ready.set()
-            await ready.wait()
+            await asyncio.wait_for(ready.wait(), timeout=0.08)
             return ToolOutcome(content_markdown=f"measurement {i}")
 
         calls = [tool_call(str(i), "fetch", {"i": i}) for i in range(3)]
@@ -124,6 +155,7 @@ class TestResearchSession:
                 llm_call=llm,
                 log_prefix="question=123 ",
             )
+        assert ready.is_set()
         assert started == [0, 1]
         assert [m["tool_call_id"] for m in result.transcript if m["role"] == "tool"] == ["0", "1", "2"]
         assert "measurement 1" in render_peer_transcript(result.transcript)
@@ -214,4 +246,210 @@ class TestResearchSession:
         assert result.continuation_context
         (tool,) = [m for m in result.continuation_context.messages if m["role"] == "tool"]
         assert tool["tool_call_id"] == "unfinished"
+        result.continuation_context.cleanup()
+
+    @pytest.mark.parametrize("content", [None, "", "   "])
+    async def test_empty_turn_after_tool_is_omitted_from_continuation(self, content):
+        async def fetch():
+            return ToolOutcome(content_markdown="evidence")
+
+        llm = FakeLlm([response(tool_calls=[tool_call("a", "fetch")]), response(content)])
+        result = await run_agentic_loop("sys", "brief", [tool_spec("fetch", fetch)], loop_config(), llm_call=llm)
+        assert result.continuation_context is not None
+        messages = result.continuation_context.messages
+        assert any(message.get("tool_call_id") == "a" for message in messages)
+        assert all(
+            (message.get("content") or "").strip() or message.get("tool_calls")
+            for message in messages
+            if message["role"] == "assistant"
+        )
+        result.continuation_context.cleanup()
+
+    @pytest.mark.parametrize("content", [None, "", " \t "])
+    async def test_outbound_forecast_continuation_keeps_tool_exchange_without_empty_turn(self, monkeypatch, content):
+        result, transport, models = await self._run_real_gap_fill(
+            monkeypatch,
+            [
+                response(tool_calls=[tool_call("fetch-id", "fetch")]),
+                response(content),
+                response("The forecast is ready."),
+            ],
+        )
+        assert result.research_loop_result is not None
+        context = result.research_loop_result.continuation_context
+        assert context is not None
+        assert result.research_loop_result.exit_cause == "empty"
+        assert len(transport.calls) == 2
+        assert models == [context.driver_model]
+
+        try:
+            assert (
+                await ContinuationForecaster(context.driver_model, context).invoke("forecast")
+                == "The forecast is ready."
+            )
+            outbound = transport.calls[-1]["messages"]
+            assert any(call["id"] == "fetch-id" for message in outbound for call in message.get("tool_calls", []))
+            tool_result_index = next(
+                index for index, message in enumerate(outbound) if message.get("tool_call_id") == "fetch-id"
+            )
+            assert any(
+                message.get("role") == "user" and message.get("content")
+                for message in outbound[tool_result_index + 1 : -1]
+            )
+            assert not any(
+                message.get("role") == "assistant"
+                and not (message.get("content") or "").strip()
+                and not message.get("tool_calls")
+                and not message.get("thinking_blocks")
+                and not message.get("reasoning_details")
+                for message in outbound
+            )
+        finally:
+            context.cleanup()
+
+    async def test_outbound_forecast_continuation_keeps_empty_text_thinking_block(self, monkeypatch):
+        thinking = [{"type": "thinking", "thinking": "The tool result changed my estimate."}]
+        result, transport, models = await self._run_real_gap_fill(
+            monkeypatch,
+            [
+                response(tool_calls=[tool_call("fetch-id", "fetch")]),
+                {"choices": [{"message": {"content": "", "thinking_blocks": thinking}, "finish_reason": "stop"}]},
+                response("The forecast is ready."),
+            ],
+        )
+        assert result.research_loop_result is not None
+        context = result.research_loop_result.continuation_context
+        assert context is not None
+        assert len(transport.calls) == 2
+        assert models == [context.driver_model]
+
+        try:
+            assert (
+                await ContinuationForecaster(context.driver_model, context).invoke("forecast")
+                == "The forecast is ready."
+            )
+            outbound = transport.calls[-1]["messages"]
+            assert any(message.get("thinking_blocks") == thinking for message in outbound)
+            assert any(message.get("tool_call_id") == "fetch-id" for message in outbound)
+        finally:
+            context.cleanup()
+
+    async def test_dispatch_failures_complete_all_calls_and_continue(self):
+        async def slow():
+            await asyncio.Event().wait()
+
+        async def good():
+            return ToolOutcome(content_markdown="usable evidence")
+
+        malformed = tool_call("malformed", "good")
+        malformed.function.arguments = "{"
+        calls = [tool_call("slow", "slow"), tool_call("bad", "good", {"extra": 1}), malformed, tool_call("ok", "good")]
+        result = await run_agentic_loop(
+            "sys",
+            "brief",
+            [tool_spec("slow", slow), tool_spec("good", good)],
+            loop_config(),
+            llm_call=FakeLlm([response(tool_calls=calls), response("report")]),
+        )
+        replies = {
+            message["tool_call_id"]: message["content"] for message in result.transcript if message["role"] == "tool"
+        }
+        assert set(replies) == {"slow", "bad", "malformed", "ok"}
+        statuses = {
+            key: dict(line.split(": ", 1) for line in value.partition("\n\n")[0].splitlines() if ": " in line)["status"]
+            for key, value in replies.items()
+        }
+        assert statuses == {"slow": "timeout", "bad": "error", "malformed": "error", "ok": "ok"}
+        assert result.findings_markdown.endswith("report")
+        assert result.continuation_context is not None
+        result.continuation_context.cleanup()
+
+    @pytest.mark.parametrize(("remaining", "starts"), [(0.05, False), (0.2, True)])
+    async def test_write_up_time_refuses_new_research(self, remaining, starts):
+        clock = [0.0]
+        started = []
+
+        async def fetch():
+            started.append(True)
+            return ToolOutcome(content_markdown="evidence")
+
+        async def llm(messages, tools):
+            if len(messages) == 2:
+                clock[0] = 1.0 - remaining
+                return response(tool_calls=[tool_call("a", "fetch")])
+            return response("report")
+
+        result = await run_agentic_loop(
+            "sys", "brief", [tool_spec("fetch", fetch)], loop_config(), llm_call=llm, now=lambda: clock[0]
+        )
+        assert bool(started) is starts
+        assert any(message.get("tool_call_id") == "a" for message in result.transcript)
+        assert result.findings_markdown.endswith("report")
+        assert result.continuation_context is not None
+        result.continuation_context.cleanup()
+
+    async def test_driver_error_after_tool_preserves_exchange(self):
+        async def fetch():
+            return ToolOutcome(content_markdown="evidence")
+
+        result = await run_agentic_loop(
+            "sys",
+            "brief",
+            [tool_spec("fetch", fetch)],
+            loop_config(),
+            llm_call=FakeLlm([response(tool_calls=[tool_call("a", "fetch")]), RuntimeError("connection")]),
+        )
+        assert result.telemetry.stop_reason == "error"
+        assert result.telemetry.error is not None
+        assert result.continuation_context is not None
+        assert any(message.get("tool_call_id") == "a" for message in result.continuation_context.messages)
+        result.continuation_context.cleanup()
+
+    @pytest.mark.parametrize("finish_reason", ["stop", "length", "refusal"])
+    async def test_thinking_block_survives_empty_text(self, finish_reason):
+        reply = {
+            "choices": [
+                {
+                    "message": {"content": "", "thinking_blocks": [{"type": "thinking", "thinking": "analysis"}]},
+                    "finish_reason": finish_reason,
+                }
+            ]
+        }
+        result = await run_agentic_loop("sys", "brief", [], loop_config(), llm_call=FakeLlm([reply]))
+        assert result.continuation_context is not None
+        assert any(message.get("thinking_blocks") for message in result.continuation_context.messages)
+        result.continuation_context.cleanup()
+
+    async def test_real_python_queue_finishes_before_phase_deadline(self, monkeypatch):
+        monkeypatch.setattr(python_tool, "PYTHON_TIMEOUT_S", 1.0)
+        monkeypatch.setattr(python_tool, "PYTHON_DISPATCH_GRACE_S", 0.1)
+        calls = [
+            tool_call(str(index), "run_python", {"code": f"import time; time.sleep(0.6); print({index})"})
+            for index in range(2)
+        ]
+        result = await run_agentic_loop(
+            "sys",
+            "brief",
+            build_gap_fill_tools("test"),
+            loop_config(wall_deadline_s=5),
+            llm_call=FakeLlm([response(tool_calls=calls), response("report")]),
+        )
+        replies = [message["content"] for message in result.transcript if message["role"] == "tool"]
+        assert [int(reply.partition("\n\n")[2]) for reply in replies] == [0, 1]
+        assert result.continuation_context is not None
+        result.continuation_context.cleanup()
+
+    async def test_phase_deadline_cancels_queued_python_without_starting_it(self):
+        calls = [tool_call(str(index), "run_python", {"code": "import time; time.sleep(5)"}) for index in range(2)]
+        result = await run_agentic_loop(
+            "sys",
+            "brief",
+            build_gap_fill_tools("test"),
+            loop_config(wall_deadline_s=0.3, conclude_threshold_s=0.01),
+            llm_call=FakeLlm([response(tool_calls=calls)]),
+        )
+        assert result.telemetry.deadline_hit
+        assert result.continuation_context is not None
+        assert result.continuation_context.workspace is not None
+        assert result.continuation_context.workspace.output_count == 1
         result.continuation_context.cleanup()

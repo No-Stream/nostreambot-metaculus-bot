@@ -1,10 +1,10 @@
 ---
 id: TASK-83
 title: Count only research phase interruptions as budget cuts
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-12 18:18'
-updated_date: '2026-12-12 18:23'
+updated_date: '2026-12-12 19:40'
 labels:
   - research
   - timing
@@ -27,6 +27,12 @@ Extend tests/test_agentic_gap_fill.py:623 to inspect research_budget_cut_count a
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Test an absent, longer and equal phase allowance against the driver wall after accounting for margin. A normal driver timeout keeps completed work and records zero phase cuts.
-- [ ] #2 Test a shortened wall, exhausted phase before launch, actual outer timeout and consumed phase cancellation. Each records one cut in orchestrator accounting. Exercise the fallback driver's own limits and propagate unrelated cancellation.
+- [x] #1 Test an absent, longer and equal phase allowance against the driver wall after accounting for margin. A normal driver timeout keeps completed work and records zero phase cuts.
+- [x] #2 Test a shortened wall, exhausted phase before launch, actual outer timeout and consumed phase cancellation. Each records one cut in orchestrator accounting. Exercise the fallback driver's own limits and propagate unrelated cancellation.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+The selected driver reports phase interruption independently of its exit reason. tests/test_agentic_gap_fill.py and tests/test_research_loop_fallback.py cover driver and phase limits, consumed cancellation and the budget-cut counter. tests/test_time_budget.py covers the outer cut.
+<!-- SECTION:FINAL_SUMMARY:END -->

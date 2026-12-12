@@ -3,9 +3,10 @@ id: TASK-90
 title: >-
   Cover research dispatch failures, write-up time and interrupted sessions
   offline
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-12 18:20'
+updated_date: '2026-12-12 19:40'
 labels:
   - research
   - code-quality
@@ -25,7 +26,13 @@ Use scripted responses, an injected clock and bounded synchronization. The exist
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Trigger a handler timeout, invalid keyword arguments and malformed arguments. Verify completion of each tool call ID, failure status, successful siblings and ability to continue.
-- [ ] #2 With steps and calls left, cross only the write-up time threshold. Verify no new research starts, rejected calls receive results and a report is still accepted. Exercise the other side of the threshold.
-- [ ] #3 Raise a driver error after a completed tool exchange and verify transcript, continuation, error telemetry and no fallback driver. Contrast with a first-call failure that is eligible for fallback.
+- [x] #1 Trigger a handler timeout, invalid keyword arguments and malformed arguments. Verify completion of each tool call ID, failure status, successful siblings and ability to continue.
+- [x] #2 With steps and calls left, cross only the write-up time threshold. Verify no new research starts, rejected calls receive results and a report is still accepted. Exercise the other side of the threshold.
+- [x] #3 Raise a driver error after a completed tool exchange and verify transcript, continuation, error telemetry and no fallback driver. Contrast with a first-call failure that is eligible for fallback.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Scripted sessions now check each call ID after timeout or invalid arguments, both sides of the write-up reservation and driver failure before and after tool work. The parallel test bounds its rendezvous. See tests/test_research_session.py and tests/test_research_loop_fallback.py.
+<!-- SECTION:FINAL_SUMMARY:END -->

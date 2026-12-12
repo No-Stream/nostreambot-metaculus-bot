@@ -55,7 +55,7 @@ class FakeToolCall:
 
 @dataclass
 class FakeMessage:
-    content: str
+    content: str | None
     tool_calls: list[FakeToolCall] | None = None
 
     def model_dump(self, *, exclude_none: bool = False) -> dict[str, Any]:
@@ -83,7 +83,7 @@ def prior_call(tool_id: str = "pre") -> FakeToolCall:
 
 
 def response(
-    content: str = "", tool_calls: list[FakeToolCall] | None = None, usage: dict[str, Any] | None = None
+    content: str | None = "", tool_calls: list[FakeToolCall] | None = None, usage: dict[str, Any] | None = None
 ) -> FakeResponse:
     return FakeResponse(choices=[FakeChoice(message=FakeMessage(content=content, tool_calls=tool_calls))], usage=usage)
 

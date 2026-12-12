@@ -1,9 +1,10 @@
 ---
 id: TASK-82
 title: 'Share the document deadline across download, archive preview and digest'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-12 18:18'
+updated_date: '2026-12-12 19:40'
 labels:
   - research
   - timing
@@ -23,6 +24,12 @@ Carry one monotonic deadline through both workspace lookups and acquisition. Bou
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 With controlled time, a delayed acquisition reduces time left for preview and digest. Exhaustion before acquiring a slot starts no worker. Exhaustion after preview starts no digest or paid read.
-- [ ] #2 Exercise queued and running timeouts and cancellation. Return a local timeout when appropriate, release the slot exactly once when the worker finishes and prove another preview can proceed. Successful member and sheet selection still work.
+- [x] #1 With controlled time, a delayed acquisition reduces time left for preview and digest. Exhaustion before acquiring a slot starts no worker. Exhaustion after preview starts no digest or paid read.
+- [x] #2 Exercise queued and running timeouts and cancellation. Return a local timeout when appropriate, release the slot exactly once when the worker finishes and prove another preview can proceed. Successful member and sheet selection still work.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+One monotonic allowance covers acquisition, parser admission, preview and digest. A cancelled or timed-out worker keeps its slot until its thread exits. tests/test_local_source_tools.py covers the remaining allowance after a simulated download and the queued, running and cancelled paths.
+<!-- SECTION:FINAL_SUMMARY:END -->

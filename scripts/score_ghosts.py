@@ -176,7 +176,9 @@ def _score_numeric(ghost: dict, record: dict) -> dict:
     if score_inputs is None:
         return {"qid": qid, "scoreable": False, "reason": "no_score_inputs"}
 
-    ghost_cdf = ghost_cdf_on_published_grid(percentiles, record)
+    payload = ghost.get("payload", {})
+    tails = {key: payload[key] for key in ("prob_below_lower_bound", "prob_above_upper_bound") if key in payload}
+    ghost_cdf = ghost_cdf_on_published_grid(percentiles, record, stated_tails=tails or None)
     if ghost_cdf is None:
         return {"qid": qid, "scoreable": False, "reason": "cdf_build_failed"}
 
@@ -254,7 +256,9 @@ def _ghost_and_published_log_scores(ghost: dict, record: dict) -> tuple[float, f
     return None if row is None else (row["ghost_log_score"], row["published_log_score"])
 
 
-def _raw_forecast_log_score(qtype: str, raw: object, record: dict, *, elicitation: str | None = None) -> float | None:
+def _raw_forecast_log_score(
+    qtype: str, raw: object, record: dict, *, elicitation: str | None = None, stated_tails: dict | None = None
+) -> float | None:
     """Score one unmodified declared value against its resolution."""
     resolution = record.get("resolution_parsed")
     if qtype == "binary" and isinstance(resolution, bool) and isinstance(raw, (int, float)):
@@ -293,7 +297,7 @@ def _raw_forecast_log_score(qtype: str, raw: object, record: dict, *, elicitatio
             "qid": record.get("post_id"),
             "qtype": "numeric",
             "source": "json",
-            "payload": {"declared_percentiles": declared},
+            "payload": {"declared_percentiles": declared, **(stated_tails or {})},
         }
         scored = _score_numeric(ghost, record)
         return scored["ghost_log_score"] if scored["scoreable"] else None
@@ -335,17 +339,14 @@ def _select_opus_member(candidates: list[dict]) -> tuple[dict | None, str | None
         for member in candidates
     ):
         return None, "single_call"
-    continuation = next(
-        (
-            member
-            for member in candidates
-            if member.get("model") == OPUS_FORECASTER_MODEL
-            and member.get("role") == "member"
-            and member.get("forecast_method") == "continuation"
-        ),
-        None,
-    )
-    return (continuation, None) if continuation is not None else (None, "unmatched")
+    continuations = [
+        member
+        for member in candidates
+        if member.get("model") == OPUS_FORECASTER_MODEL
+        and member.get("role") == "member"
+        and member.get("forecast_method") == "continuation"
+    ]
+    return (continuations[0], None) if len(continuations) == 1 else (None, "unmatched")
 
 
 def _score_opus_pair(pre: dict, member: dict, record: dict) -> tuple[str, float] | None:
@@ -362,8 +363,24 @@ def _score_opus_pair(pre: dict, member: dict, record: dict) -> tuple[str, float]
         qtype = member["qtype"]
         if not isinstance(pre_value, list) or not isinstance(opus_value, list) or len(pre_value) != len(opus_value):
             return None
-    pre_score = _raw_forecast_log_score(qtype, pre_value, record, elicitation="pmf" if pmf else None)
-    opus_score = _raw_forecast_log_score(qtype, opus_value, record, elicitation=member.get("elicitation"))
+    try:
+        tails = json.loads(member["stated_tails"]) if member.get("stated_tails") is not None else None
+    except (TypeError, ValueError):
+        return None
+    pre_score = _raw_forecast_log_score(
+        qtype,
+        pre_value,
+        record,
+        elicitation="pmf" if pmf else None,
+        stated_tails={
+            key: pre["payload"][key]
+            for key in ("prob_below_lower_bound", "prob_above_upper_bound")
+            if key in pre["payload"]
+        },
+    )
+    opus_score = _raw_forecast_log_score(
+        qtype, opus_value, record, elicitation=member.get("elicitation"), stated_tails=tails
+    )
     if pre_score is None or opus_score is None:
         return None
     return qtype, opus_score - pre_score
@@ -408,6 +425,7 @@ def _summarize_opus_tally(tally: dict) -> dict:
         "unmatched": tally["unmatched"],
         "fallback": tally["fallback"],
         "single_call": tally["single_call"],
+        "incomplete_tail_coverage": tally["incomplete_tail_coverage"],
     }
 
 
@@ -415,7 +433,7 @@ def _score_opus_continuations(pre_ghosts: list[dict], member_forecasts: list[dic
     """Pair pre-research values with same-run Opus continuation values in raw form."""
     resolved_records_by_post_id = records_by_post_id(records)
     members_by_pair = _members_by_post_run(member_forecasts, records)
-    tally = {"unmatched": 0, "fallback": 0, "single_call": 0, "by_type": {}}
+    tally = {"unmatched": 0, "fallback": 0, "single_call": 0, "incomplete_tail_coverage": 0, "by_type": {}}
     for pre_record in pre_ghosts:
         pre = normalize_json_ghost(pre_record)
         if pre is None or not isinstance(pre.get("run_id"), str):
@@ -433,9 +451,23 @@ def _score_opus_continuations(pre_ghosts: list[dict], member_forecasts: list[dic
             tally["unmatched"] += 1
             continue
         record = resolved_records_by_post_id.get(pre["qid"])
+        incomplete = (
+            record is not None
+            and (record.get("open_lower_bound") or record.get("open_upper_bound"))
+            and continuation.get("qtype") in ("numeric", "date")
+            and continuation.get("elicitation") != "pmf"
+            and (
+                continuation.get("stated_tails") is None
+                or (record.get("open_lower_bound") and "prob_below_lower_bound" not in pre["payload"])
+                or (record.get("open_upper_bound") and "prob_above_upper_bound" not in pre["payload"])
+            )
+        )
         scored_pair = _score_opus_pair(pre, continuation, record) if record is not None else None
         if scored_pair is None:
             tally["unmatched"] += 1
+            continue
+        if incomplete:
+            tally["incomplete_tail_coverage"] += 1
             continue
         qtype, delta = scored_pair
         tally["by_type"].setdefault(qtype, []).append(delta)
@@ -809,7 +841,7 @@ def render_report(summary: dict) -> str:
     lines.append(
         "Pre-research forecast vs Opus continuation (same question and run; both raw, pre-clamp values): "
         f"paired={opus['n_paired']} unmatched={opus['unmatched']} fallback={opus['fallback']} "
-        f"single_call={opus['single_call']}"
+        f"single_call={opus['single_call']} incomplete_tail_coverage={opus['incomplete_tail_coverage']}"
     )
     if opus["n_paired"]:
         lines.append(

@@ -47,6 +47,13 @@ the original bytes. For ZIPs use an exact member name, then a sheet for a workbo
 read the archive directly with Python. A transfer that stops early never publishes its prefix.
 The financial series tools also provide local files when available.
 
+Robots checks, internal feed and archive lookups, throttle pages and refresh redirects do
+not consume input space. The researcher receives resolution images separately. A file path
+on an answer identifies the downloaded revision used for that answer. Later calls can
+reopen the file after cache eviction without repeating the request or spending a document
+read. A ZIP signature and its directory distinguish archives from Office packages. A ZIP
+inventory reads directory entries before the researcher selects a member.
+
 `run_python` starts a fresh interpreter in the same writable directory each time. Save a
 script, join data, print a result or save a plot and open it with `view_image`. Long output
 shows both ends and gives a read-only path under `../outputs`. A tool result is bounded
@@ -64,6 +71,13 @@ of work and output, 2 GiB of virtual address space and 120 seconds per Python ca
 has a kernel limit. Aggregate work usage is checked periodically and at exit, so a burst
 across multiple files can temporarily exceed the allowance.
 
+Python calls sharing a directory run in order. Each execution allowance starts after the
+workspace lock is acquired. The question deadline also covers the wait. Local image reads
+release the lock after taking a snapshot, before decoding. A batch returns completed views
+and reports individual timeouts. Polars receives the sandbox memory limit explicitly because
+it cannot query the host through `/proc`. Its temporary directory counts against work space
+and is removed when the process exits.
+
 For an offline runner check, run
 `uv run pytest tests/test_agentic_python_tool.py tests/test_workspace_download.py tests/test_research_session.py tests/test_continuation_pipeline_e2e.py`.
 On the development Linux host, four simultaneous calls in separate workspaces each imported
@@ -75,11 +89,21 @@ to 486,776 KiB via `resource.getrusage`. Actual runner usage depends on the inpu
 
 The driver uses the smaller of its wall limit and remaining research time with a publication
 margin. Tool and step limits reserve time to finish. Parallel results return in call order.
+Only a cut imposed by the research phase counts toward degradation. Reaching the driver's
+own time limit still ends the loop. Document acquisition, archive preview and digest share
+one deadline. A parser that outlives its caller retains its slot until the thread finishes.
+
 A normal answer with no calls is complete. When interrupted, completed exchanges survive,
 outstanding calls get interruption replies and peers see the reason. An unfinished draft
 stays out of the public report. A failed start can use the existing fallback within budget.
 The continuing member has a separate bounded Python allowance and the usual single-call
 fallback. No new provider, paid verification step or scheduled run is required.
+
+The nonpublishing agent probe requires separate approval for each live run. It writes
+per-question research records and private JSON containing the conversation and member
+requests under the ignored `scratch_agent_probe/` directory. Compare those with the peer
+transcript, comment and `probe.json` costs, timings and continuation cache usage. The
+spending check runs between questions. The last question can exceed the threshold.
 
 At merge, record the main-branch committer time in `performance_analysis/eras.py` separately
 from the earlier roster change in PR #93. Historical structured research remains readable

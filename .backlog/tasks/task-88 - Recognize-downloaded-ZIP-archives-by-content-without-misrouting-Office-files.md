@@ -1,10 +1,10 @@
 ---
 id: TASK-88
 title: Recognize downloaded ZIP archives by content without misrouting Office files
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-12 18:20'
-updated_date: '2026-12-12 18:24'
+updated_date: '2026-12-12 19:40'
 labels:
   - research
 dependencies: []
@@ -25,7 +25,13 @@ With mocked responses, a 200 HTML throttle page at /download.zip returned succes
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Exercise throttled HTML, a login page and a renderable shell at .zip URLs through real dispatch with mocked transports. They follow the ordinary HTML routes on first access and reopen.
-- [ ] #2 Test extensionless ZIPs served as application/x-zip-compressed and application/octet-stream below and above the preview cap. Inventory reads no member bodies. Selecting one member reads just that member without another request.
-- [ ] #3 Include XLSX and DOCX packages, a damaged archive, mixed-case or padded media types and long names. Preserve sheet selection, extraction limits and access to the original bytes.
+- [x] #1 Exercise throttled HTML, a login page and a renderable shell at .zip URLs through real dispatch with mocked transports. They follow the ordinary HTML routes on first access and reopen.
+- [x] #2 Test extensionless ZIPs served as application/x-zip-compressed and application/octet-stream below and above the preview cap. Inventory reads no member bodies. Selecting one member reads just that member without another request.
+- [x] #3 Include XLSX and DOCX packages, a damaged archive, mixed-case or padded media types and long names. Preserve sheet selection, extraction limits and access to the original bytes.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Container detection uses signatures and ZIP directory entries. tests/test_workspace_download.py covers both generic ZIP media types and sizes, selected-member reads, Office packages, damaged bytes, shell rendering, login and throttle pages. The original file remains available after a preview refusal.
+<!-- SECTION:FINAL_SUMMARY:END -->

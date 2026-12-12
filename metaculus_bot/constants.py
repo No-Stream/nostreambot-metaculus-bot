@@ -563,6 +563,8 @@ GAP_FILL_IMAGE_MAX_PIXELS: int = 2_000_000
 GAP_FILL_IMAGE_MAX_BYTES: int = 2 * 1024 * 1024
 GAP_FILL_IMAGE_MAX_VIEWS: int = 8
 GAP_FILL_IMAGE_MAX_PER_CALL: int = 4
+GAP_FILL_IMAGE_TIMEOUT_S: float = 70.0
+GAP_FILL_IMAGE_RESULT_RESERVE_S: float = 1.0
 GAP_FILL_INITIAL_RESOLUTION_IMAGE_MAX: int = 3
 GAP_FILL_IMAGE_MAX_LEADS: int = 8
 GAP_FILL_IMAGE_LEADS_MAX_CHARS: int = 8007
@@ -591,7 +593,7 @@ GAP_FILL_V2_DRIVER_EFFORT = GAP_FILL_V2_DEFAULT_CONFIG.effort
 GAP_FILL_V2_MAX_TOOL_CALLS = GAP_FILL_V2_DEFAULT_CONFIG.max_tool_calls
 GAP_FILL_V2_WALL_DEADLINE = GAP_FILL_V2_DEFAULT_CONFIG.wall_deadline_s
 GAP_FILL_V2_READER_MODEL: str = os.getenv("GAP_FILL_V2_READER_MODEL") or "gemini-4-hydrogen"
-# Under this, only the conclude tool is accepted, forcing a wrap-up inside the wall deadline.
+# Reserve the last part of the research window for writing the report.
 GAP_FILL_V2_CONCLUDE_THRESHOLD: float = _float_env("GAP_FILL_V2_CONCLUDE_THRESHOLD", 90.0)
 # The JS-wall heuristic that escalates plain HTTP to headless Chromium; tools.py consumes it.
 GAP_FILL_V2_MIN_CONTENT_CHARS: int = _int_env("GAP_FILL_V2_MIN_CONTENT_CHARS", 500)
@@ -639,6 +641,7 @@ FORECASTER_SOFT_DEADLINE: int = 600
 # Sol's single numeric forecast took 72.5 s in the probe in docs/roster_history.md.
 MANTIC_FALLBACK_RESERVE_S: float = 150.0
 PYTHON_TIMEOUT_S: float = 120.0
+PYTHON_DISPATCH_GRACE_S: float = 5.0
 CONTINUATION_MAX_PYTHON_CALLS: int = 5
 CONTINUATION_MAX_STEPS: int = 6
 PYTHON_OUTPUT_LIMIT: int = 8000

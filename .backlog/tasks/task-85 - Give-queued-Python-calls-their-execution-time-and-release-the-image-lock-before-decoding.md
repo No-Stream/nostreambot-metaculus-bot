@@ -3,9 +3,10 @@ id: TASK-85
 title: >-
   Give queued Python calls their execution time and release the image lock
   before decoding
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-12 18:18'
+updated_date: '2026-12-12 19:40'
 labels:
   - research
   - timing
@@ -25,6 +26,12 @@ Keep exclusive access for writers sharing a directory and quota. Separate queue 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Use coordinated short calls that each fit individually but exceed one dispatch window together. Both finish in order when the phase allows. A hung child still times out, and an expired phase cancels waiters without starting more children.
-- [ ] #2 With normalization deliberately blocked, Python can proceed after the snapshot. A plot under a symlinked temporary root opens, an escaping path is refused and concurrent writes cannot change the captured bytes.
+- [x] #1 Use coordinated short calls that each fit individually but exceed one dispatch window together. Both finish in order when the phase allows. A hung child still times out, and an expired phase cancels waiters without starting more children.
+- [x] #2 With normalization deliberately blocked, Python can proceed after the snapshot. A plot under a symlinked temporary root opens, an escaping path is refused and concurrent writes cannot change the captured bytes.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Python retains exclusive workspace access and starts its execution limit after admission. Local plots are snapshotted under the lock and normalized after release. tests/test_research_session.py runs queued children and cancels waiters. tests/test_image_tools.py covers symlinks, containment and simultaneous work.
+<!-- SECTION:FINAL_SUMMARY:END -->

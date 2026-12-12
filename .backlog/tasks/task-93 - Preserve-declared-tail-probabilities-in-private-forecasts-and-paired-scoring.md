@@ -1,10 +1,10 @@
 ---
 id: TASK-93
 title: Preserve declared tail probabilities in private forecasts and paired scoring
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-12 18:20'
-updated_date: '2026-12-12 18:23'
+updated_date: '2026-12-12 19:40'
 labels:
   - analysis
   - numeric
@@ -27,7 +27,13 @@ The synthetic pair also reached join_and_score with one matched question and mea
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Pass a scripted private forecast and continuation through real marker emission, harvesting, pairing and summary. Recover the independently scored gain, reverse its sign when swapped and get zero for unchanged declarations. Keep private estimates out of peer inputs.
-- [ ] #2 Cover both bounds, in-range outcomes, dates on the epoch axis, closed bounds, invalid or missing declarations, and values that require clamping. Match by question, run, member and bound without crossing attempts. Avoid silently attributing another member's tails.
-- [ ] #3 Keep historical percentile-only records readable and distinguish incomplete historical coverage from measured zero change. Preserve per-bin, binary and multiple-choice scoring, unmatched and fallback counts, and check any other numeric scorer that consumes the same payload. No rerun of paid forecasts is needed.
+- [x] #1 Pass a scripted private forecast and continuation through real marker emission, harvesting, pairing and summary. Recover the independently scored gain, reverse its sign when swapped and get zero for unchanged declarations. Keep private estimates out of peer inputs.
+- [x] #2 Cover both bounds, in-range outcomes, dates on the epoch axis, closed bounds, invalid or missing declarations, and values that require clamping. Match by question, run, member and bound without crossing attempts. Avoid silently attributing another member's tails.
+- [x] #3 Keep historical percentile-only records readable and distinguish incomplete historical coverage from measured zero change. Preserve per-bin, binary and multiple-choice scoring, unmatched and fallback counts, and check any other numeric scorer that consumes the same payload. No rerun of paid forecasts is needed.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Private estimates and continuation markers carry raw numeric and date tails. Replay uses production validation and distribution building. Missing historical coverage is reported separately. tests/test_score_ghosts.py recovers the synthetic gain of 69.31472 points, its negative on reversal and zero on unchanged declarations, through the telemetry parser.
+<!-- SECTION:FINAL_SUMMARY:END -->

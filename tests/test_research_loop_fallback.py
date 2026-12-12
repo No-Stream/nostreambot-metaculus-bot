@@ -11,17 +11,28 @@ import pytest
 from forecasting_tools import ReasonedPrediction
 
 from metaculus_bot.aggregation_strategies import AggregationStrategy
-from metaculus_bot.constants import GAP_FILL_V2_FALLBACK_CONFIG
+from metaculus_bot.constants import (
+    GAP_FILL_V2_DEFAULT_CONFIG,
+    GAP_FILL_V2_FALLBACK_CONFIG,
+    GAP_FILL_V2_RESEARCH_MARGIN_S,
+)
 from metaculus_bot.forecaster import ContinuationForecaster, TemplateForecaster
 from metaculus_bot.llm_configs import FORECASTER_LLMS, MANTIC_FALLBACK_FORECASTER, OPUS_FORECASTER
-from metaculus_bot.research.agentic import python_tool, run_agentic_loop
-from metaculus_bot.research.agentic.types import ContinuationContext, LoopResult, LoopTelemetry, ResearchLoopResult
-from metaculus_bot.research.agentic_gap_fill import _exit_cause, run_gap_fill_v2
+from metaculus_bot.research.agentic import run_agentic_loop
+from metaculus_bot.research.agentic.types import (
+    ContinuationContext,
+    LoopResult,
+    LoopTelemetry,
+    ResearchLoopResult,
+    ToolOutcome,
+)
+from metaculus_bot.research.agentic_gap_fill import run_gap_fill_v2
 from metaculus_bot.research.gap_fill_stages import run_gap_fill_passes
+from metaculus_bot.research.workspace import workspace
 from metaculus_bot.time_budget import QuestionTimeBudget
 from scripts.telemetry.markers import MARKER_SPECS
 from tests import mantic_e2e_harness
-from tests.agentic_fakes import FakeLlm, loop_config
+from tests.agentic_fakes import FakeLlm, loop_config, response, tool_call, tool_spec
 from tests.mantic_fakes import BINARY_POST_ID
 from tests.pipeline_test_helpers import CANNED_BINARY_REASONING, make_e2e_bot, make_real_binary_question
 
@@ -89,8 +100,8 @@ class TestResearchLoopFallback:
         temporary = tempfile.TemporaryDirectory()
         directory = Path(temporary.name)
         context = ContinuationContext([], [], FakeLlm([]), OPUS_FORECASTER.model, _temp_dir=temporary)
-        primary = LoopResult("", LoopTelemetry(error="failure"), [], continuation_context=context)
-        fallback = LoopResult("", LoopTelemetry(tool_calls=1), [])
+        primary = LoopResult("", LoopTelemetry(error="failure", stop_reason="error"), [], continuation_context=context)
+        fallback = LoopResult("", LoopTelemetry(tool_calls=1, stop_reason="report"), [])
         with patch(
             "metaculus_bot.research.agentic_gap_fill.run_agentic_loop", AsyncMock(side_effect=[primary, fallback])
         ):
@@ -104,7 +115,7 @@ class TestResearchLoopFallback:
         paths = []
 
         async def fail(_messages, _tools):
-            paths.append(python_tool.workspace.get().path)
+            paths.append(workspace.get().path)
             raise ValueError("transport failed")
 
         result = await run_agentic_loop("system", "user", [], loop_config(), llm_call=fail)
@@ -116,12 +127,18 @@ class TestResearchLoopFallback:
     @pytest.mark.parametrize("reason", ["error", "zero_tool_calls", "refusal"])
     async def test_failed_loop_runs_fallback(self, reason, monkeypatch, caplog):
         monkeypatch.setenv("GAP_FILL_V2_ENABLED", "true")
-        first = LoopTelemetry(error="failure" if reason == "error" else None)
+        first = LoopTelemetry(
+            error="failure" if reason == "error" else None,
+            stop_reason={"error": "error", "refusal": "refusal", "zero_tool_calls": "step_limit"}[reason],
+        )
         if reason == "zero_tool_calls":
             first.tool_calls = 0
         if reason == "refusal":
             first.refusal = True
-        results = [LoopResult("", first, []), LoopResult("terra findings", LoopTelemetry(tool_calls=1), [])]
+        results = [
+            LoopResult("", first, []),
+            LoopResult("terra findings", LoopTelemetry(tool_calls=1, stop_reason="report"), []),
+        ]
         runner = AsyncMock(side_effect=results)
         with (
             patch("metaculus_bot.research.agentic_gap_fill.run_agentic_loop", runner),
@@ -142,7 +159,7 @@ class TestResearchLoopFallback:
     @pytest.mark.asyncio
     async def test_insufficient_budget_skips_fallback(self, monkeypatch, caplog):
         monkeypatch.setenv("GAP_FILL_V2_ENABLED", "true")
-        runner = AsyncMock(return_value=LoopResult("", LoopTelemetry(error="failure"), []))
+        runner = AsyncMock(return_value=LoopResult("", LoopTelemetry(error="failure", stop_reason="error"), []))
         with (
             patch("metaculus_bot.research.agentic_gap_fill.run_agentic_loop", runner),
             caplog.at_level(logging.WARNING),
@@ -161,7 +178,7 @@ class TestResearchLoopFallback:
         response = {"choices": [{"finish_reason": finish_reason, "message": {"content": content}}]}
         result = await run_agentic_loop("system", "user", [], loop_config(), llm_call=FakeLlm([response]))
         assert result.telemetry.refusal is (finish_reason == "refusal")
-        assert _exit_cause(result.telemetry, loop_config()) == ("refusal" if finish_reason == "refusal" else "empty")
+        assert result.telemetry.stop_reason == ("refusal" if finish_reason == "refusal" else "empty")
 
 
 class TestManticSubstitute:
@@ -301,7 +318,7 @@ class TestCloseLimitedResearch:
         monkeypatch.delenv("GAP_FILL_ENABLED", raising=False)
         monkeypatch.setattr("metaculus_bot.time_budget.time.monotonic", lambda: 1100.0)
         budget = QuestionTimeBudget(total_s=2200, started_at=100, close_time=None, close_limited=True)
-        runner = AsyncMock(return_value=LoopResult("", LoopTelemetry(error="failure"), []))
+        runner = AsyncMock(return_value=LoopResult("", LoopTelemetry(error="failure", stop_reason="error"), []))
         with (
             patch("metaculus_bot.research.agentic_gap_fill.run_agentic_loop", runner),
             caplog.at_level(logging.WARNING),
@@ -325,7 +342,10 @@ class TestCloseLimitedResearch:
         clock = [100.0]
         monkeypatch.setattr("metaculus_bot.time_budget.time.monotonic", lambda: clock[0])
         budget = QuestionTimeBudget(total_s=3000, started_at=0, close_time=None, close_limited=True)
-        first = LoopTelemetry(error="failed" if reason == "error" else None)
+        first = LoopTelemetry(
+            error="failed" if reason == "error" else None,
+            stop_reason={"error": "error", "refusal": "refusal", "zero_tool_calls": "step_limit"}[reason],
+        )
         if reason == "zero_tool_calls":
             first.tool_calls = 0
         if reason == "refusal":
@@ -337,7 +357,7 @@ class TestCloseLimitedResearch:
             if len(calls) == 1:
                 clock[0] += 200
                 return LoopResult("", first, [])
-            return LoopResult("fallback evidence", LoopTelemetry(tool_calls=1), [])
+            return LoopResult("fallback evidence", LoopTelemetry(tool_calls=1, stop_reason="report"), [])
 
         with patch("metaculus_bot.research.agentic_gap_fill.run_agentic_loop", side_effect=run_loop):
             outcome = await run_gap_fill_passes(
@@ -387,9 +407,11 @@ class TestFallbackFeedsMembers:
         question = make_real_binary_question()
         budget = bot._build_time_budget(question)
         results = [
-            LoopResult("", LoopTelemetry(error="failure"), []),
+            LoopResult("", LoopTelemetry(error="failure", stop_reason="error"), []),
             LoopResult(
-                "terra findings", LoopTelemetry(tool_calls=1), [{"role": "assistant", "content": "terra evidence"}]
+                "terra findings",
+                LoopTelemetry(tool_calls=1, stop_reason="report"),
+                [{"role": "assistant", "content": "terra evidence"}],
             ),
         ]
         runner = AsyncMock(side_effect=results)
@@ -426,7 +448,7 @@ class TestFallbackFeedsMembers:
         budget = QuestionTimeBudget(total_s=2200, started_at=100, close_time=None, close_limited=True)
         bot = make_e2e_bot(AggregationStrategy.MEAN, min_forecasters_to_publish=1)
         bot._forecaster_llms = FORECASTER_LLMS
-        runner = AsyncMock(return_value=LoopResult("", LoopTelemetry(error="failure"), []))
+        runner = AsyncMock(return_value=LoopResult("", LoopTelemetry(error="failure", stop_reason="error"), []))
         predict = AsyncMock(return_value="forecast")
 
         async def research(question, *, time_budget):
@@ -607,11 +629,108 @@ class TestLoopPlatformRoute:
         question = make_real_binary_question()
         question.page_url = url
         responses = [
-            LoopResult("", LoopTelemetry(error="failure" if fallback else None, tool_calls=0 if fallback else 1), []),
-            LoopResult("", LoopTelemetry(tool_calls=1), []),
+            LoopResult(
+                "",
+                LoopTelemetry(
+                    error="failure" if fallback else None,
+                    tool_calls=0 if fallback else 1,
+                    stop_reason="error" if fallback else "report",
+                ),
+                [],
+            ),
+            LoopResult("", LoopTelemetry(tool_calls=1, stop_reason="report"), []),
         ]
         runner = AsyncMock(side_effect=responses)
         with patch("metaculus_bot.research.agentic_gap_fill.run_agentic_loop", runner):
             await run_gap_fill_v2(question, "bundle", is_benchmarking=False, remaining_research_s=lambda: 1000.0)
         assert runner.await_args is not None
         assert runner.await_args.args[3].route == expected
+
+
+class TestPhaseInterruption:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("extra", "cut"), [(None, False), (1, False), (0, False), (-1, True)])
+    async def test_driver_wall_attribution(self, extra, cut, monkeypatch):
+        monkeypatch.setenv("GAP_FILL_V2_ENABLED", "true")
+        monkeypatch.delenv("GAP_FILL_V2_REVERT_TO_TERRA", raising=False)
+        allowance = GAP_FILL_V2_DEFAULT_CONFIG.wall_deadline_s + GAP_FILL_V2_RESEARCH_MARGIN_S + (extra or 0)
+        telemetry = LoopTelemetry(deadline_hit=True, stop_reason="deadline")
+        runner = AsyncMock(return_value=LoopResult("", telemetry, []))
+        with patch("metaculus_bot.research.agentic_gap_fill.run_agentic_loop", runner):
+            result = await run_gap_fill_v2(
+                make_real_binary_question(),
+                "bundle",
+                is_benchmarking=False,
+                remaining_research_s=None if extra is None else lambda: allowance,
+            )
+        assert result.research_loop_result is not None
+        assert result.research_loop_result.exit_cause == "deadline"
+        assert result.research_loop_result.phase_interrupted is cut
+
+
+class TestRealGapFillDriverFailures:
+    async def _run_gap_fill(self, monkeypatch, primary_responses, fallback_responses):
+        monkeypatch.setenv("GAP_FILL_V2_ENABLED", "true")
+        monkeypatch.delenv("GAP_FILL_V2_REVERT_TO_TERRA", raising=False)
+
+        async def fetch():
+            return ToolOutcome(content_markdown="tool evidence")
+
+        monkeypatch.setattr(
+            "metaculus_bot.research.agentic_gap_fill.build_gap_fill_tools",
+            lambda *_args, **_kwargs: [tool_spec("fetch", fetch)],
+        )
+        drivers = {
+            GAP_FILL_V2_DEFAULT_CONFIG.model: FakeLlm(primary_responses),
+            GAP_FILL_V2_FALLBACK_CONFIG.model: FakeLlm(fallback_responses),
+        }
+        models: list[str] = []
+
+        def build_driver(config):
+            models.append(config.model)
+            return drivers[config.model]
+
+        monkeypatch.setattr("metaculus_bot.research.agentic.loop.build_default_llm_call", build_driver)
+        result = await run_gap_fill_v2(
+            make_real_binary_question(),
+            "brief",
+            is_benchmarking=False,
+            remaining_research_s=lambda: 1000.0,
+        )
+        return result, drivers, models
+
+    @pytest.mark.asyncio
+    async def test_driver_error_after_tool_exchange_preserves_context_without_fallback(self, monkeypatch):
+        result, drivers, models = await self._run_gap_fill(
+            monkeypatch,
+            [response(tool_calls=[tool_call("fetch-id", "fetch")]), RuntimeError("driver connection")],
+            [response("fallback must not run")],
+        )
+
+        assert models == [GAP_FILL_V2_DEFAULT_CONFIG.model]
+        assert drivers[GAP_FILL_V2_FALLBACK_CONFIG.model].calls == []
+        assert result.archive_payload is not None
+        assert "RuntimeError" in result.archive_payload["telemetry"]["error"]
+        assert result.research_loop_result is not None
+        assert result.research_loop_result.exit_cause == "error"
+        context = result.research_loop_result.continuation_context
+        assert context is not None
+        assert any(message.get("tool_call_id") == "fetch-id" for message in context.messages)
+        assert any(message.get("role") == "user" for message in context.messages[2:])
+        context.cleanup()
+
+    @pytest.mark.asyncio
+    async def test_first_turn_empty_reply_still_uses_fallback_driver(self, monkeypatch):
+        result, drivers, models = await self._run_gap_fill(
+            monkeypatch,
+            [response(None)],
+            [response("Recovered report")],
+        )
+
+        assert models == [GAP_FILL_V2_DEFAULT_CONFIG.model, GAP_FILL_V2_FALLBACK_CONFIG.model]
+        assert len(drivers[GAP_FILL_V2_FALLBACK_CONFIG.model].calls) == 1
+        assert result.research_loop_result is not None
+        assert result.research_loop_result.driver_model == GAP_FILL_V2_FALLBACK_CONFIG.model
+        assert result.findings.endswith("Recovered report")
+        if result.research_loop_result.continuation_context is not None:
+            result.research_loop_result.continuation_context.cleanup()

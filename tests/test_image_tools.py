@@ -11,12 +11,15 @@ import pytest
 from PIL import Image
 
 from metaculus_bot.constants import GAP_FILL_IMAGE_MAX_VIEWS
+from metaculus_bot.research.agentic import python_tool
 from metaculus_bot.research.agentic import tools as agentic_tools
 from metaculus_bot.research.agentic.fetch_outcomes import PlainFetchResult
-from metaculus_bot.research.agentic.image_tools import ImageViewState, view_image
+from metaculus_bot.research.agentic.image_tools import ImageViewState, view_image, view_images, view_saved_image
+from metaculus_bot.research.agentic.types import ToolOutcome
 from metaculus_bot.research.fetch_ladder.run_cache import ImageSource
 from metaculus_bot.research.image_assets import ImageView
 from metaculus_bot.research.image_leads import ImageLead
+from metaculus_bot.research.workspace import PythonWorkspace, workspace
 
 _URL = "https://example.com/chart.png"
 _FINAL_URL = "https://cdn.example.com/chart.png"
@@ -293,7 +296,7 @@ async def test_cancelled_normalization_holds_worker_capacity_until_thread_finish
     monkeypatch.setattr("metaculus_bot.research.agentic.image_tools.run_cache.image_source_for", lambda _url: source)
     acquire = AsyncMock(return_value=_plain_image())
 
-    cancelled = asyncio.create_task(view_image(_URL, state=state, acquire=acquire))
+    cancelled = asyncio.create_task(view_images([{"url": _URL}], state=state, acquire=acquire, timeout_s=5))
     await asyncio.to_thread(started.wait, 1)
     cancelled.cancel()
     queued = asyncio.create_task(view_image(_URL, state=state, acquire=acquire))
@@ -369,4 +372,224 @@ async def test_public_batch_rejects_excess_before_fetch(monkeypatch: pytest.Monk
     maximum = tool.parameters["properties"]["images"]["maxItems"]
     outcome = await tool.handler(images=[{"url": _URL}] * (maximum + 1))
     assert outcome.status == "error"
+    acquire.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_local_image_paths_resolve_against_a_symlinked_workspace_and_reject_escapes(
+    tmp_path,
+) -> None:
+    real_root = tmp_path / "question"
+    real_root.mkdir()
+    linked_root = tmp_path / "question-link"
+    linked_root.symlink_to(real_root, target_is_directory=True)
+    outside_image = tmp_path / "outside.png"
+    outside_image.write_bytes(_png((200, 10, 10)))
+    ws = PythonWorkspace(linked_root)
+    (ws.cwd / "chart.png").write_bytes(_png((10, 200, 10)))
+    (ws.cwd / "escape.png").symlink_to(outside_image)
+    token = workspace.set(ws)
+    acquire = AsyncMock()
+
+    try:
+        accepted = await view_image("chart.png", state=ImageViewState(), acquire=acquire)
+        refused = await view_image("escape.png", state=ImageViewState(), acquire=acquire)
+    finally:
+        workspace.reset(token)
+
+    assert accepted.status == "ok"
+    assert refused.status == "error"
+    acquire.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_local_image_snapshot_releases_workspace_lock_before_normalization(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "question"
+    ws = PythonWorkspace(root)
+    image_path = ws.cwd / "chart.png"
+    original_body = _png((10, 20, 30))
+    updated_body = _png((30, 20, 10))
+    image_path.write_bytes(original_body)
+    normalization_started = threading.Event()
+    normalization_release = threading.Event()
+    captured_bodies: list[bytes] = []
+    python_started = asyncio.Event()
+
+    def blocked_normalize(
+        body: bytes,
+        *,
+        source_url: str,
+        final_url: str,
+        crop: tuple[int, int, int, int] | None,
+        parent_page_urls: tuple[str, ...],
+    ) -> ImageView:
+        del parent_page_urls
+        captured_bodies.append(body)
+        normalization_started.set()
+        if not normalization_release.wait(timeout=2):
+            raise TimeoutError("normalization test was not released")
+        return ImageView("local-image", source_url, final_url, "sha", 1, 1, 1, 1, crop, body)
+
+    async def write_image(_code: str, active_workspace: PythonWorkspace, _timeout_s: float):
+        python_started.set()
+        (active_workspace.cwd / "chart.png").write_bytes(updated_body)
+        return ToolOutcome(content_markdown="written", method="run_python")
+
+    monkeypatch.setattr("metaculus_bot.research.agentic.image_tools.normalize_image", blocked_normalize)
+    monkeypatch.setattr(python_tool, "_execute", write_image)
+    token = workspace.set(ws)
+    image_task = asyncio.create_task(view_image("chart.png", state=ImageViewState(), acquire=AsyncMock()))
+    python_task: asyncio.Task[ToolOutcome] | None = None
+
+    try:
+        assert await asyncio.to_thread(normalization_started.wait, 1)
+        python_task = asyncio.create_task(python_tool.run_python("update image", ws))
+        await asyncio.sleep(0)
+        python_proceeded_before_normalization = python_started.is_set()
+    finally:
+        normalization_release.set()
+        try:
+            image_outcome = await image_task
+            python_outcome = await python_task if python_task is not None else None
+        finally:
+            workspace.reset(token)
+
+    assert python_proceeded_before_normalization
+    assert python_outcome is not None
+    assert python_outcome.status == "ok"
+    assert image_outcome.image_views[0].png_bytes == original_body
+    assert captured_bodies == [original_body]
+    assert image_path.read_bytes() == updated_body
+
+
+@pytest.mark.asyncio
+async def test_image_batch_returns_completed_views_when_another_acquisition_times_out(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    completed_url = "https://example.com/completed.png"
+    completed_final_url = "https://cdn.example.com/completed.png"
+    pending_url = "https://example.com/pending.png"
+    source = ImageSource(completed_final_url, _png((1, 2, 3)), "image/png")
+    monkeypatch.setattr(
+        "metaculus_bot.research.agentic.image_tools.run_cache.image_source_for",
+        lambda url: source if url in {completed_url, completed_final_url} else None,
+    )
+    pending_started = asyncio.Event()
+    pending_cancelled = asyncio.Event()
+
+    async def acquire(url: str) -> PlainFetchResult:
+        if url == pending_url:
+            pending_started.set()
+            try:
+                await asyncio.Future()
+            finally:
+                pending_cancelled.set()
+        return PlainFetchResult("ok", "plain", "retained", [], completed_final_url, local_kind="image")
+
+    outcome = await view_images(
+        [{"url": completed_url}, {"url": pending_url}],
+        state=ImageViewState(),
+        acquire=acquire,
+        timeout_s=0.05,
+    )
+
+    assert pending_started.is_set()
+    assert pending_cancelled.is_set()
+    assert outcome.status == "ok"
+    assert [view.source_url for view in outcome.image_views] == [completed_url]
+    assert outcome.links == [completed_url, completed_final_url]
+    reported = {
+        line.split(" (status=", 1)[0]: line.rsplit("=", 1)[1].removesuffix("):")
+        for line in outcome.content_markdown.splitlines()
+        if " (status=" in line
+    }
+    assert reported == {completed_url: "ok", pending_url: "timeout"}
+
+
+@pytest.mark.asyncio
+async def test_image_batch_reports_each_timeout_when_all_acquisitions_remain_pending() -> None:
+    urls = ["https://example.com/one.png", "https://example.com/two.png"]
+    cancelled: set[str] = set()
+
+    async def acquire(url: str) -> PlainFetchResult:
+        try:
+            await asyncio.Future()
+        finally:
+            cancelled.add(url)
+        raise AssertionError("pending image acquisition was released")
+
+    outcome = await view_images(
+        [{"url": url} for url in urls],
+        state=ImageViewState(),
+        acquire=acquire,
+        timeout_s=0.05,
+    )
+
+    assert cancelled == set(urls)
+    assert outcome.status == "error"
+    assert not outcome.image_views
+    reported = {
+        line.split(" (status=", 1)[0]: line.rsplit("=", 1)[1].removesuffix("):")
+        for line in outcome.content_markdown.splitlines()
+        if " (status=" in line
+    }
+    assert reported == dict.fromkeys(urls, "timeout")
+
+
+@pytest.mark.asyncio
+async def test_image_batch_keeps_request_order_when_every_view_completes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    urls = ["https://example.com/first.png", "https://example.com/second.png"]
+    sources = {
+        url: ImageSource(url, _png((index, index + 1, index + 2)), "image/png") for index, url in enumerate(urls)
+    }
+    monkeypatch.setattr(
+        "metaculus_bot.research.agentic.image_tools.run_cache.image_source_for",
+        sources.get,
+    )
+
+    async def acquire(url: str) -> PlainFetchResult:
+        return PlainFetchResult("ok", "plain", "retained", [], url, local_kind="image")
+
+    outcome = await view_images([{"url": url} for url in urls], state=ImageViewState(), acquire=acquire, timeout_s=1)
+
+    assert outcome.status == "ok"
+    assert [view.source_url for view in outcome.image_views] == urls
+    assert outcome.links == urls
+
+
+@pytest.mark.asyncio
+async def test_view_image_reopens_a_workspace_image_after_cache_eviction(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    requested_url = "https://example.com/chart"
+    final_url = "https://cdn.example.com/chart.png"
+    body = _png((25, 50, 75))
+    ws = PythonWorkspace(tmp_path / "question")
+    name = ws.publish(final_url, body, "application/octet-stream", filename="chart.png")
+    ws.latest[requested_url] = name
+    monkeypatch.setattr("metaculus_bot.research.agentic.image_tools.run_cache.image_source_for", lambda _url: None)
+    acquire = AsyncMock()
+    token = workspace.set(ws)
+
+    try:
+        reopened = await view_image(requested_url, [1, 1, 11, 8], state=ImageViewState(), acquire=acquire)
+        direct = await view_saved_image(requested_url, name, state=ImageViewState(), crop=[1, 1, 11, 8])
+    finally:
+        workspace.reset(token)
+
+    assert reopened.status == direct.status == "ok"
+    assert reopened.links == direct.links == [requested_url, final_url]
+    assert reopened.image_views[0].source_url == direct.image_views[0].source_url == requested_url
+    assert reopened.image_views[0].final_url == direct.image_views[0].final_url == final_url
+    assert reopened.image_views[0].crop == direct.image_views[0].crop == (1, 1, 11, 8)
+    with (
+        Image.open(BytesIO(reopened.image_views[0].png_bytes)) as reopened_pixels,
+        Image.open(BytesIO(direct.image_views[0].png_bytes)) as direct_pixels,
+    ):
+        assert reopened_pixels.size == direct_pixels.size == (10, 7)
+        assert reopened_pixels.getpixel((0, 0)) == direct_pixels.getpixel((0, 0)) == (25, 50, 75)
     acquire.assert_not_awaited()
