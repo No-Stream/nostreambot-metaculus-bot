@@ -22,6 +22,7 @@ import pytest
 from metaculus_bot.performance_analysis import eras
 from metaculus_bot.performance_analysis.eras import (
     AGENT_FORECASTER_MERGED_AT,
+    ASTRA_63_MERGED_AT,
     B4E9DF0_MERGED_AT,
     DRY_KEY_FIX_MERGED_AT,
     FALL_CONFIG_MERGED_AT,
@@ -74,6 +75,7 @@ BOUNDARY_MERGES: tuple[tuple[str, str, datetime], ...] = (
     ("fdc1483", "FALL_GEMINI4_CARBON_MERGED_AT", FALL_GEMINI4_CARBON_MERGED_AT),
     ("79c1d7a", "FALL_GEMINI4_ARGON_RETURN_MERGED_AT", FALL_GEMINI4_ARGON_RETURN_MERGED_AT),
     ("87590c8", "FALL_FOUR_MEMBER_MERGED_AT", FALL_FOUR_MEMBER_MERGED_AT),
+    ("219bb4d", "ASTRA_63_MERGED_AT", ASTRA_63_MERGED_AT),
     ("2f50b5b", "AGENT_FORECASTER_MERGED_AT", AGENT_FORECASTER_MERGED_AT),
 )
 
@@ -103,7 +105,7 @@ def _commit_facts(sha: str) -> tuple[str, datetime]:
 @cache
 def _first_parent_shas() -> frozenset[str]:
     """Every commit on the main line: what "landed on main" means, and what prod therefore ran."""
-    for ref in ("main", "origin/main"):
+    for ref in ("origin/main", "main"):
         result = _git("rev-list", "--first-parent", ref)
         if result.returncode == 0:
             return frozenset(result.stdout.split())

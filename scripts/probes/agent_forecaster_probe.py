@@ -255,8 +255,8 @@ async def run_question(bot: TemplateForecaster, question: MetaculusQuestion) -> 
     telemetry = loop_result.telemetry if loop_result is not None else LoopTelemetry()
     transcript = loop_result.transcript if loop_result is not None else []
     peer_transcript = ""
-    if loop_result is not None and loop_result.continuation_context is not None:
-        peer_transcript = peer_transcript_renderer.render_peer_transcript(transcript)
+    if loop_result is not None:
+        peer_transcript = peer_transcript_renderer.render_peer_transcript(transcript, loop_result.initial_files)
     report = reports[0]
     spend_rows = [
         {
@@ -288,14 +288,8 @@ async def run_question(bot: TemplateForecaster, question: MetaculusQuestion) -> 
             "cache_read_tokens": telemetry.cache_read_tokens,
             "cache_write_tokens": telemetry.cache_write_tokens,
             "output_tokens_per_step": capture.turn_output_tokens,
-            "findings_gate_rejections": {
-                "lint": telemetry.lint_rejections,
-                "provenance": telemetry.provenance_rejections,
-                "conclude": telemetry.conclude_gate_rejections,
-                "total": (
-                    telemetry.lint_rejections + telemetry.provenance_rejections + telemetry.conclude_gate_rejections
-                ),
-            },
+            "stop_reason": telemetry.stop_reason,
+            "pre_forecast": telemetry.pre_forecast,
         },
         "continuation_forecast": {
             "calls": capture.continuation_calls,

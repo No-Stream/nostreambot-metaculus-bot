@@ -25,7 +25,7 @@ from metaculus_bot.research.fetch_ladder.policy import RESOLUTION_SOURCE_POLICY
 from metaculus_bot.research.orchestrator import ResearchOrchestrator
 from metaculus_bot.research.resolution_fetch_result import FetchResult
 from scripts.telemetry.markers import parse_log_text
-from tests.agentic_fakes import FakeLlm, loop_config, plan_call, response, tool_call
+from tests.agentic_fakes import FakeLlm, loop_config, prior_call, response, tool_call
 from tests.pipeline_test_helpers import make_real_binary_question
 from tests.resolution_source_fakes import FakeResponse, FakeSession
 
@@ -58,7 +58,7 @@ class TestResolutionLoopImages:
         view_tool = next(tool for tool in agentic_tools.build_gap_fill_tools("topic") if tool.name == "view_image")
         fake = FakeLlm(
             [
-                response(tool_calls=[plan_call()]),
+                response(tool_calls=[prior_call()]),
                 *[
                     response(
                         tool_calls=[
@@ -71,14 +71,14 @@ class TestResolutionLoopImages:
                     )
                     for start in range(0, len(urls), GAP_FILL_IMAGE_MAX_PER_CALL)
                 ],
-                response(tool_calls=[tool_call("done", "conclude")]),
+                response("Report"),
             ]
         )
         result = await run_agentic_loop(
             "system",
             "brief",
             [view_tool],
-            loop_config(max_conclude_gate_rejections=0),
+            loop_config(),
             llm_call=fake,
             initial_images=initial,
         )
@@ -100,12 +100,8 @@ class TestResolutionLoopImages:
             url, run_cache.ImageRead(run_cache.ImageSource(final_url, _png("red"), "image/png"), 200), route="direct"
         )
         views = await _resolution_image_views([url, url])
-        fake = FakeLlm(
-            [response(tool_calls=[plan_call()]), response(tool_calls=[tool_call("done", "conclude")]), response()]
-        )
-        result = await run_agentic_loop(
-            "system", "brief", [], loop_config(max_conclude_gate_rejections=0), llm_call=fake, initial_images=views
-        )
+        fake = FakeLlm([response(tool_calls=[prior_call()]), response("Report"), response()])
+        result = await run_agentic_loop("system", "brief", [], loop_config(), llm_call=fake, initial_images=views)
         first = fake.calls[0]["messages"]
         blocks = [block for message in first if isinstance(message["content"], list) for block in message["content"]]
         image = next(block for block in blocks if block["type"] == "image_url")

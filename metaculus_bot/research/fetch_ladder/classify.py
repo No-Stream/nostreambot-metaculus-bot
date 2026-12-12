@@ -74,6 +74,7 @@ from metaculus_bot.research.resolution_fetch_result import (
 )
 from metaculus_bot.research.source_documents import ParsedSource, SourceReadError, parse_source
 from metaculus_bot.research.source_presentation import source_text
+from metaculus_bot.research.workspace import workspace
 
 logger = logging.getLogger(__name__)
 
@@ -705,6 +706,8 @@ async def _finish_source(pending: _PendingSource, ctx: context.LadderContext) ->
         try:
             artifact, result = await asyncio.wait_for(asyncio.shield(worker), timeout=parse_budget_s)
         except SourceReadError as exc:
+            if (ws := workspace.get(None)) is not None and pending.url in ws.latest:
+                ws.preview_errors[ws.latest[pending.url]] = exc.reason
             logger.info("local source read refused for %s: %s", pending.url, exc.reason)
             _record_source_read(pending, ctx, refusal_reason=exc.reason)
             return _local_refusal(pending)
@@ -808,17 +811,49 @@ async def _resolution_response_outcome(
 
     pol = ctx.policy
     unread = pol.verdict.unread_route(content_type)
-    if unread is not None:
-        return _unread_body_outcome(unread, current_url, content_type, http_status=status)
     declared_pdf = any(ct in content_type for ct in PDF_CONTENT_TYPES)
-    netloc = urlparse(current_url).netloc
-    body = await read_body_capped(
-        resp,
-        max_bytes=DOCUMENT_TEXT_PDF_MAX_BYTES if declared_pdf else RESOLUTION_SOURCE_MAX_RESPONSE_BYTES,
-        label=f"{pol.caller} pdf {netloc}" if declared_pdf else f"{pol.caller} {netloc}",
-    )
-    if body is None:
-        return _over_cap_outcome(current_url, content_type, http_status=status, declared_pdf=declared_pdf)
+    cap = DOCUMENT_TEXT_PDF_MAX_BYTES if declared_pdf else RESOLUTION_SOURCE_MAX_RESPONSE_BYTES
+    ws = workspace.get(None)
+    if ws is not None:
+        path = await ws.download(resp, current_url, content_type)
+        if path is None:
+            return FetchResult(
+                url=current_url,
+                status="unsupported_type",
+                http_status=status,
+                content_type=content_type,
+                text="",
+                local_read_refused=True,
+            )
+        if pol.caller == "gap_fill_v2" and path.suffix.lower() == ".zip":
+            return FetchResult(
+                url=current_url,
+                status="success",
+                http_status=status,
+                content_type=content_type,
+                text="Archive downloaded.",
+                local_kind="archive",
+                navigation_only=True,
+            )
+        if path.stat().st_size > cap or unread is not None:
+            ws.preview_errors[ws.latest[current_url]] = (
+                f"Preview exceeds {cap} bytes" if path.stat().st_size > cap else f"No preview for {content_type}"
+            )
+            return FetchResult(
+                url=current_url,
+                status="unsupported_type",
+                http_status=status,
+                content_type=content_type,
+                text="",
+                local_read_refused=True,
+            )
+        body = path.read_bytes()
+    else:
+        if unread is not None:
+            return _unread_body_outcome(unread, current_url, content_type, http_status=status)
+        body = await read_body_capped(resp, max_bytes=cap, label=f"{pol.caller} {urlparse(current_url).netloc}")
+        if body is None:
+            return _over_cap_outcome(current_url, content_type, http_status=status, declared_pdf=declared_pdf)
     return await _classify_body_or_hop(body, current_url, content_type, ctx, http_status=status)
 
 
@@ -896,6 +931,17 @@ async def _classify_body(
             local_read_refused=True,
         )
     if route == "unsupported":
+        ws = workspace.get(None)
+        if ws and current_url in ws.latest:
+            ws.preview_errors[ws.latest[current_url]] = f"No preview for {content_type}"
+            return FetchResult(
+                url=current_url,
+                status="unsupported_type",
+                http_status=http_status,
+                content_type=content_type,
+                text="",
+                local_read_refused=True,
+            )
         return _unread_body_outcome(route, current_url, content_type, http_status=http_status)
     return _document_outcome(
         body, current_url, content_type, ctx, http_status=http_status, from_status="unsupported_type"

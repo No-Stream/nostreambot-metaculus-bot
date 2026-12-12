@@ -317,7 +317,7 @@ def _ghost_columns(inputs: ForecastInputs, published_score: float | None) -> dic
 def research(inputs: ForecastInputs) -> dict[str, object]:
     archive, lines = inputs.archive, inputs.run.lines
     tags = research_tags_for_record(archive) if archive is not None else {}
-    gap_fill = last_line(lines, "gap_fill_v2")
+    gap_fill = last_line(lines, "research_session") or last_line(lines, "gap_fill_v2")
     budget = last_line(lines, "time_budget")
     is_artifact = archive is not None and archive.get("source") == ARTIFACT_SOURCE
     return {

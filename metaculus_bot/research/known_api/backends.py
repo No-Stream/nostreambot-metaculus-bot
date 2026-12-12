@@ -37,7 +37,6 @@ from metaculus_bot.constants import (
     DOCUMENT_TEXT_MAX_PAGES,
     DOCUMENT_TEXT_MAX_SECONDS,
     FRED_API_KEY_ENV,
-    GAP_FILL_V2_EVIDENCE_PASSAGE_MAX_CHARS,
     KNOWN_API_CSV_MAX_ROWS,
     SEC_EDGAR_CONTACT_EMAIL_ENV,
 )
@@ -48,7 +47,6 @@ from metaculus_bot.research.market_retrieval import generation, queries, renderi
 from metaculus_bot.research.market_retrieval.http import PLATFORM_HTTP_TIMEOUT, read_json_capped
 from metaculus_bot.research.market_retrieval.types import MarketMatch, MarketSnapshot
 from metaculus_bot.research.number_format import format_decimal_change, format_decimal_value
-from metaculus_bot.research.source_evidence import SourceExcerpt, bounded_passages
 
 logger = logging.getLogger(__name__)
 
@@ -174,28 +172,6 @@ def _render_series_block(
     return "\n".join(parts)
 
 
-def _series_evidence_passages(
-    series: pd.Series, source_url: str, *, series_label: str, units: str
-) -> list[SourceExcerpt]:
-    """Expose each delivered API observation with the series context needed to read its value."""
-    passages: list[SourceExcerpt] = []
-    for timestamp, value in series.iloc[::-1].items():
-        row = (
-            f"  - {series_label}; units: {units}; {cast(pd.Timestamp, timestamp).strftime('%Y-%m-%d')}: "
-            f"{format_decimal_value(float(value))}"
-        )
-        if len(row) <= GAP_FILL_V2_EVIDENCE_PASSAGE_MAX_CHARS:
-            passages.append(
-                SourceExcerpt(
-                    source_url=source_url,
-                    text=row,
-                    retrieval_method="known_api",
-                    content_origin="structured_data",
-                )
-            )
-    return passages
-
-
 async def _bounded(sync_call: Callable[[], KnownApiResult], *, label: str) -> KnownApiResult:
     """Run a blocking backend in a thread with a bounded response wait."""
     try:
@@ -232,21 +208,10 @@ def _fred_search_sync(text: str, api_key: str) -> KnownApiResult:
     rows = [f"FRED series matching {text!r}:"]
     rendered_rows = [f"- {series_id}: {title} ({frequency}; {units})" for series_id, title, frequency, units in records]
     rows += rendered_rows
-    passages = [
-        SourceExcerpt(
-            source_url=f"https://fred.stlouisfed.org/series/{series_id}",
-            text=row,
-            retrieval_method="known_api",
-            content_origin="structured_data",
-        )
-        for (series_id, _title, _frequency, _units), row in zip(records, rendered_rows, strict=True)
-        if len(row) <= GAP_FILL_V2_EVIDENCE_PASSAGE_MAX_CHARS
-    ]
     return KnownApiResult(
         status="ok",
         content_markdown="\n".join(rows),
         source_url="https://fred.stlouisfed.org/",
-        evidence_passages=passages,
     )
 
 
@@ -318,7 +283,6 @@ def _render_fred(
         content_markdown=block,
         source_url=source_url,
         links=[source_url],
-        evidence_passages=_series_evidence_passages(windowed, source_url, series_label=series_label, units=units),
         local_payload=_csv_payload(full_window, f"fred_{series_id}_first-release-{first_release}", releases),
     )
 
@@ -436,7 +400,6 @@ def _yahoo_history_sync(ticker: str, *, start: date | None, end: date | None, co
         content_markdown=block,
         source_url=source_url,
         links=[source_url],
-        evidence_passages=_series_evidence_passages(windowed, source_url, series_label=series_label, units=units),
         local_payload=_csv_payload(full_window, f"yahoo_{ticker}_{column}"),
     )
 
@@ -555,41 +518,11 @@ def _render_matches(matches: list[MarketMatch], venue: str) -> KnownApiResult:
         return KnownApiResult(status="not_found", content_markdown=f"No {venue} market matched.", source_url="")
     snapshot = MarketSnapshot(matches=rows, pool_size=len(rows), forecast_time=datetime.now(tz=UTC))
     links = [row.market_url for row in rows if row.market_url]
-    evidence_passages: list[SourceExcerpt] = []
-    child_allowances = rendering._child_allowances(rows)
-    for match, allowance in zip(rows, child_allowances, strict=True):
-        if not match.market_url:
-            continue
-        parent_row = rendering._table_row(rendering._row_cells(match, snapshot.forecast_time))
-        if len(parent_row) <= GAP_FILL_V2_EVIDENCE_PASSAGE_MAX_CHARS:
-            evidence_passages.append(
-                SourceExcerpt(
-                    source_url=match.market_url,
-                    text=parent_row,
-                    retrieval_method="known_api",
-                    content_origin="structured_data",
-                )
-            )
-        child_positions = rendering._full_row_order(match.children)[:allowance]
-        for position in child_positions:
-            child_row = rendering._table_row(
-                rendering._child_cells(match.platform, match.children[position], snapshot.forecast_time)
-            )
-            if len(child_row) <= GAP_FILL_V2_EVIDENCE_PASSAGE_MAX_CHARS:
-                evidence_passages.append(
-                    SourceExcerpt(
-                        source_url=match.market_url,
-                        text=child_row,
-                        retrieval_method="known_api",
-                        content_origin="structured_data",
-                    )
-                )
     return KnownApiResult(
         status="ok",
         content_markdown=rendering.render_snapshot(snapshot),
         source_url=links[0] if links else "",
         links=links,
-        evidence_passages=evidence_passages,
     )
 
 
@@ -661,22 +594,11 @@ async def _edgar_submissions(session: Any, cik: str) -> KnownApiResult:
         for filing in filings
     ]
     lines += rendered_rows
-    evidence_passages = [
-        SourceExcerpt(
-            source_url=source_url,
-            text=row,
-            retrieval_method="known_api",
-            content_origin="structured_data",
-        )
-        for filing, row in zip(filings, rendered_rows, strict=True)
-        if filing.primary_document_url and len(row) <= GAP_FILL_V2_EVIDENCE_PASSAGE_MAX_CHARS
-    ]
     return KnownApiResult(
         status="ok",
         content_markdown="\n".join(lines),
         source_url=source_url,
         links=[source_url],
-        evidence_passages=evidence_passages,
     )
 
 
@@ -687,21 +609,11 @@ async def _edgar_document(session: Any, url: str) -> KnownApiResult:
         return KnownApiResult(
             status="empty", content_markdown=f"SEC EDGAR filing {url} carried no extractable text.", source_url=doc.url
         )
-    evidence_passages = [
-        SourceExcerpt(
-            source_url=doc.url,
-            text=paragraph,
-            retrieval_method="known_api",
-            content_origin="source_text",
-        )
-        for paragraph in bounded_passages(text)
-    ]
     return KnownApiResult(
         status="ok",
         content_markdown=text,
         source_url=doc.url,
         links=[doc.url],
-        evidence_passages=evidence_passages,
     )
 
 

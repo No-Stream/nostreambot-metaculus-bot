@@ -77,8 +77,7 @@ from metaculus_bot.performance_analysis.parsing import (
     parse_stacker_skip_reason_marker,
 )
 from metaculus_bot.prompts import SUMMARIZER_SOFT_FAIL_BANNER
-from metaculus_bot.research.agentic.artifact import render_findings
-from metaculus_bot.research.agentic.types import Finding
+from metaculus_bot.research.agentic.artifact import PENDING_LEADS_END_MARKER, PENDING_LEADS_START_MARKER
 from metaculus_bot.research.provider_diagnostics import ProviderResult, format_provider_diagnostics_block
 from metaculus_bot.stacking import combine_stacker_and_base_reasoning
 from tests.conftest import gather_predictions_stub
@@ -133,6 +132,19 @@ _BASE_EXPLANATION = "# SUMMARY\n\nBase explanation body."
 # ---------------------------------------------------------------------------
 # _create_unified_explanation marker injection
 # ---------------------------------------------------------------------------
+
+
+def _historical_report(lead: str, claim: str = "") -> str:
+    correction = (
+        (
+            "### ⚠ Driver-reported corrections (limited evidence)\n"
+            "These claims rely partly on snippets or generated answers; recheck the underlying sources.\n"
+            f"- {claim}\n\n"
+        )
+        if claim
+        else ""
+    )
+    return f"## Agentic Research Findings\n\n{correction}{PENDING_LEADS_START_MARKER}\nPending leads:\n- {lead}\n{PENDING_LEADS_END_MARKER}"
 
 
 class TestStackedMarkerInjection:
@@ -1872,7 +1884,7 @@ class TestOfflineAssemblySmoke:
                         + f"\n\n    Indented source note from collection {index}."
                         + f"\n\n```text\n    Code block line from collection {index}.\n```"
                         + "\n\n"
-                        + render_findings([], [pending_lead])
+                        + _historical_report(pending_lead)
                         + "\n\n"
                         + diagnostics
                     ),
@@ -2120,21 +2132,7 @@ class TestOfflineAssemblySmoke:
         )
         correction_claim = "The briefing was materially wrong: " + ("x" * COMMENT_CHAR_LIMIT)
         unresolved_source_check = "Confirm the current source still reports the same value."
-        correction = render_findings(
-            [
-                Finding(
-                    claim=correction_claim,
-                    source_url="https://example.invalid/report",
-                    quote="The primary source reports a different value.",
-                    date="2026-10-01",
-                    retrieved_how="read_document",
-                    topic="labor",
-                    discrepancy=True,
-                    verification_tier="snippet",
-                )
-            ],
-            [unresolved_source_check],
-        )
+        correction = _historical_report(unresolved_source_check, correction_claim)
         diagnostics = format_provider_diagnostics_block(
             [
                 ProviderResult(
@@ -2193,7 +2191,7 @@ class TestOfflineAssemblySmoke:
         unresolved_source_check = "Confirm the current source still reports the same value: " + (
             "x" * COMMENT_CHAR_LIMIT
         )
-        research = render_findings([], [unresolved_source_check])
+        research = _historical_report(unresolved_source_check)
         collection = ResearchWithPredictions(
             research_report=research,
             summary_report="Current research summary.",
@@ -2226,21 +2224,7 @@ class TestOfflineAssemblySmoke:
         )
         correction_claim = "The briefing says 7%; the cited source reports 5.2%."
         unresolved_source_check = "Confirm the current source still reports the same value."
-        corrections = render_findings(
-            [
-                Finding(
-                    claim=correction_claim,
-                    source_url="https://example.invalid/report",
-                    quote="The unemployment rate was 5.2%.",
-                    date="2026-10-01",
-                    retrieved_how="read_document",
-                    topic="labor",
-                    discrepancy=True,
-                    verification_tier="snippet",
-                )
-            ],
-            [unresolved_source_check],
-        )
+        corrections = _historical_report(unresolved_source_check, correction_claim)
         diagnostics = format_provider_diagnostics_block(
             [
                 ProviderResult(

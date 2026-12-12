@@ -41,7 +41,6 @@ class TestContinuationCacheTelemetry:
     @pytest.mark.asyncio
     @pytest.mark.parametrize("failure", ["python_cap", "step_cap", "wall"])
     async def test_limits_and_timeout_trigger_fallback(self, failure, monkeypatch):
-        monkeypatch.setattr(python_tool, "namespaces_available", lambda: False)
         temp_dir = tempfile.TemporaryDirectory()
         directory = Path(temp_dir.name)
         workspace = PythonWorkspace(directory)
@@ -113,12 +112,17 @@ class TestContinuationCacheTelemetry:
     @pytest.mark.asyncio
     @pytest.mark.parametrize("with_file", [True, False])
     async def test_python_turn_replays_thinking_and_accumulates_usage(self, tmp_path, with_file):
-        (tmp_path / "data.csv").write_text("2\n3\n")
+        workspace = PythonWorkspace(tmp_path)
         calls = []
         tool_schema = [{"name": "run_python"}]
-        arguments: dict[str, Any] = {"code": "print(sum(map(int, open('data.csv'))))" if with_file else "print(2 + 3)"}
+        code = "print(2 + 3)"
+        values = (2, 3)
         if with_file:
-            arguments["input_files"] = ["data.csv"]
+            body = "\n".join(map(str, values)).encode() + b"\n"
+            filename = workspace.save("https://example.com/data.csv", body, "text/csv")
+            assert filename is not None
+            code = f"print(sum(map(int, open({filename!r}))))"
+        arguments: dict[str, Any] = {"code": code}
         thinking = [{"type": "thinking", "thinking": "reason", "signature": "signed"}]
 
         async def llm_call(messages, tools_json):
@@ -144,7 +148,7 @@ class TestContinuationCacheTelemetry:
             tool_schema,
             llm_call,
             "driver",
-            workspace=PythonWorkspace(tmp_path, {"data.csv": "https://example.com/data"}),
+            workspace=workspace,
         )
         usage = {"cache_read_tokens": 0, "cache_write_tokens": 0}
         token = continuation_cache_usage.set(usage)
@@ -155,7 +159,7 @@ class TestContinuationCacheTelemetry:
         assert all(tools is tool_schema for _, tools in calls)
         assert calls[1][0][-2]["thinking_blocks"] == thinking
         assert calls[1][0][-1]["tool_call_id"] == "c1"
-        assert calls[1][0][-1]["content"].splitlines()[-1] == "5"
+        assert calls[1][0][-1]["content"].splitlines()[-1] == str(sum(values))
         assert usage["cache_read_tokens"] == 6
 
     @pytest.mark.asyncio

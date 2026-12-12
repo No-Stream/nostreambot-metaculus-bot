@@ -7,13 +7,14 @@ import json
 from collections.abc import Awaitable, Callable
 from typing import NotRequired, TypedDict
 
-from metaculus_bot.constants import GAP_FILL_IMAGE_MAX_PER_CALL, GAP_FILL_IMAGE_MAX_VIEWS
+from metaculus_bot.constants import GAP_FILL_IMAGE_MAX_PER_CALL, GAP_FILL_IMAGE_MAX_VIEWS, RESEARCH_FILE_BYTES
 from metaculus_bot.research.agentic.fetch_outcomes import PlainFetchResult
 from metaculus_bot.research.agentic.types import ToolOutcome
 from metaculus_bot.research.fetch_ladder import run_cache
 from metaculus_bot.research.http_fetch import pdf_parse_semaphore
 from metaculus_bot.research.image_assets import ImageReadError, ImageView, normalize_image
 from metaculus_bot.research.image_leads import ImageLead
+from metaculus_bot.research.workspace import workspace
 
 ImageAcquire = Callable[[str], Awaitable[PlainFetchResult]]
 
@@ -118,6 +119,17 @@ async def view_image(
     acquire: ImageAcquire,
 ) -> ToolOutcome:
     """Fetch through the shared ladder, normalize retained raster bytes, and return one view."""
+    ws = workspace.get(None)
+    if ws is not None and "://" not in url:
+        async with ws.lock:
+            path = (ws.cwd / url).resolve()
+            if not path.is_relative_to(ws.path) or not path.is_file() or path.stat().st_size > RESEARCH_FILE_BYTES:
+                return ToolOutcome(
+                    content_markdown="Choose an existing image in the question directory.", status="error"
+                )
+            return await _view_bytes(
+                url, run_cache.ImageSource(url=url, body=path.read_bytes(), content_type=None), crop, state
+            )
     plain = await acquire(url)
     if plain.status != "ok":
         return ToolOutcome(content_markdown=plain.text, method=plain.method, status=plain.status)
@@ -150,6 +162,12 @@ async def view_acquired_image(
             status="error",
         )
 
+    return await _view_bytes(url, source, crop, state)
+
+
+async def _view_bytes(
+    url: str, source: run_cache.ImageSource, crop: list[int] | tuple[int, ...] | None, state: ImageViewState
+) -> ToolOutcome:
     try:
         crop_tuple = _crop_tuple(crop)
         view = await state.normalize(

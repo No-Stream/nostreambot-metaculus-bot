@@ -47,6 +47,8 @@ dependencies = [
     "matplotlib>=3.11.2",
     "tabulate>=0.10.0",
     "duckdb>=2.0.1",
+    "landlock>=1.0.0.dev5 ; sys_platform == 'linux'",
+    "pyseccomp>=0.1.2 ; sys_platform == 'linux'",
 ]
 # Package freshness is enforced by tool.uv.exclude-newer below.
 

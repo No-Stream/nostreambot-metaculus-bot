@@ -21,13 +21,11 @@ from forecasting_tools import GeneralLlm
 from metaculus_bot.constants import GAP_FILL_V2_DEFAULT_CONFIG, GAP_FILL_V2_FALLBACK_CONFIG
 from metaculus_bot.numeric.pmf_grid import pmf_grid
 from metaculus_bot.research.agentic import run_agentic_loop as _real_run_agentic_loop
-from metaculus_bot.research.agentic.driver_prompt import _DRIVER_ROLE
-from metaculus_bot.research.agentic.types import EvidencePassage, LoopTelemetry, ToolOutcome, ToolSpec
+from metaculus_bot.research.agentic.types import LoopTelemetry, ToolOutcome, ToolSpec
 from metaculus_bot.research.agentic_gap_fill import GapFillResult, run_gap_fill_v2, selected_loop_config
 from metaculus_bot.research.orchestrator import ResearchOrchestrator
 from metaculus_bot.research.persistence import ResearchPersistenceWriter
 from tests.agentic_fakes import FakeLlm
-from tests.agentic_fakes import plan_call as _plan_call
 from tests.agentic_fakes import response as _response
 from tests.agentic_fakes import tool_call as _tool_call
 from tests.pipeline_test_helpers import (
@@ -43,54 +41,34 @@ BUNDLE = "## News Articles (AskNews)\nSome first-pass research prose about unemp
 
 _SOURCE_URL = "https://www.bls.gov/news.release/empsit.nr0.htm"
 
-_FINDING = {
-    "claim": "BLS reported the unemployment rate at 4.1% for June 2026.",
-    "evidence_refs": ["ev_1"],
-    "date": "2026-07-03",
-    "topic": "labor-market",
-}
-
-_GHOST_BLOCK = '```json\n{"question_type": "binary", "posterior_prob": 0.12}\n```'
-
 
 def _happy_path_llm() -> FakeLlm:
-    """Plan (W1 gate opener), one fetch step, then conclude with a finding, then the ghost turn.
-
-    The fetch delivers citable source text for the finding, so the
-    conclude satisfies both the finding's provenance and the W2 fetch floor: the
-    top-gap ``gap_accounting`` cites a fetch in ``actions_taken`` AND >=1 successful
-    fetched-tier retrieval landed (prose alone no longer clears the floor).
-    """
+    """Record a private initial estimate, fetch the source, and finish with a prose report."""
     return FakeLlm(
         [
-            _response(tool_calls=[_plan_call(gaps=[{"id": "g1", "question": "What is the June 2026 rate?"}])]),
-            _response(tool_calls=[_tool_call("c1", "fetch", {"url": _SOURCE_URL})]),
             _response(
                 tool_calls=[
                     _tool_call(
-                        "c2",
-                        "conclude",
-                        {
-                            "final_findings": [_FINDING],
-                            "gap_accounting": [
-                                {
-                                    "gap_id": "g1",
-                                    "actions_taken": "fetched the BLS release and confirmed the June rate",
-                                    "status": "resolved",
-                                }
-                            ],
-                        },
+                        "forecast1",
+                        "private_forecast",
+                        {"question_type": "binary", "posterior_prob": 0.12},
                     )
                 ]
             ),
-            _response(content=_GHOST_BLOCK),
+            _response(tool_calls=[_tool_call("c1", "fetch", {"url": _SOURCE_URL})]),
+            _response(
+                content=(
+                    f"The BLS release reports the unemployment rate at 4.1% for June 2026. "
+                    f"Source: {_SOURCE_URL} Evidence: The unemployment rate was 4.1 percent in June."
+                )
+            ),
         ]
     )
 
 
 def _fake_tools() -> list[ToolSpec]:
     async def _search(**_: Any) -> ToolOutcome:
-        """Surfaces the finding's source URL like a real search result."""
+        """Surfaces the report's source URL like a real search result."""
         return ToolOutcome(
             content_markdown="result: BLS release found",
             links=[_SOURCE_URL],
@@ -98,19 +76,11 @@ def _fake_tools() -> list[ToolSpec]:
         )
 
     async def _fetch(**_: Any) -> ToolOutcome:
-        """A rendered fetch delivers the exact source passage cited by the finding."""
+        """A rendered fetch delivers the exact source passage cited by the report."""
         return ToolOutcome(
             content_markdown="BLS release: The unemployment rate was 4.1 percent in June.",
             method="rendered",
             status="ok",
-            evidence_passages=[
-                EvidencePassage(
-                    source_url=_SOURCE_URL,
-                    text="The unemployment rate was 4.1 percent in June.",
-                    retrieval_method="rendered",
-                    content_origin="source_text",
-                )
-            ],
         )
 
     return [
@@ -157,13 +127,14 @@ class TestRunGapFillV2Seam:
             [
                 _response(
                     tool_calls=[
-                        _plan_call(
-                            gaps=[{"id": "g1", "question": "q?"}],
-                            dry_run_forecast={"question_type": "pmf", "bin_probs": probabilities},
+                        _tool_call(
+                            "forecast1",
+                            "private_forecast",
+                            {"question_type": "pmf", "bin_probs": probabilities},
                         )
                     ]
                 ),
-                _response(tool_calls=[_tool_call("done1", "conclude")]),
+                _response(content="The initial estimate is complete."),
             ]
         )
         llm_patch, tools_patch = _patch_loop_internals(fake_llm)
@@ -230,16 +201,10 @@ class TestRunGapFillV2Seam:
         with llm_patch, tools_patch:
             result = await run_gap_fill_v2(question, BUNDLE, is_benchmarking=False)
 
-        assert "## Agentic Research Findings" in result.findings
-        assert _FINDING["claim"] in result.findings
-        assert f"Source: {_SOURCE_URL}" in result.findings
-        assert "Evidence (source text; rendered; ev_1):" in result.findings
-        assert "> The unemployment rate was 4.1 percent in June." in result.findings
+        assert result.findings
         messages = [record.getMessage() for record in caplog.records]
-        assert any("GAP_FILL_V2:" in m for m in messages)
-        assert not any("GHOST_FORECAST:" in m for m in messages)
-        # log_prefix carries the question reference on the marker lines.
-        assert any(f"question={question.page_url}" in m for m in messages if "GAP_FILL_V2:" in m)
+        assert any("RESEARCH_SESSION:" in message for message in messages)
+        assert any(f"question={question.page_url}" in message for message in messages if "RESEARCH_SESSION:" in message)
 
     @pytest.mark.asyncio
     async def test_user_brief_embeds_question_and_bundle(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -253,7 +218,6 @@ class TestRunGapFillV2Seam:
 
         first_messages = fake_llm.calls[0]["messages"]
         assert first_messages[0]["role"] == "system"
-        assert _DRIVER_ROLE in first_messages[0]["content"]
         brief = first_messages[1]["content"]
         assert question.resolution_criteria in brief
         assert BUNDLE in brief
@@ -310,9 +274,7 @@ class TestRunGapFillV2Seam:
         assert errors == []
 
     @pytest.mark.asyncio
-    async def test_archive_sink_receives_transcript_telemetry_and_delivered_evidence(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_archive_sink_receives_transcript_and_telemetry(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("GAP_FILL_V2_ENABLED", "true")
         fake_llm = _happy_path_llm()
         llm_patch, tools_patch = _patch_loop_internals(fake_llm)
@@ -326,22 +288,19 @@ class TestRunGapFillV2Seam:
         assert result.research_loop_result is not None
         payload = result.archive_payload
         assert result.research_loop_result.findings == result.findings
-        assert payload["telemetry"]["findings_count"] == 1
-        assert payload["telemetry"]["tool_calls"] == 3  # set_research_plan + fetch + conclude
-        assert payload["delivered_evidence"] == [
-            {
-                "source_url": _SOURCE_URL,
-                "text": "The unemployment rate was 4.1 percent in June.",
-                "retrieval_method": "rendered",
-                "content_origin": "source_text",
-                "ref": "ev_1",
-                "tool_call_id": "c1",
-                "clipped": False,
-            }
-        ]
+        assert payload["telemetry"]["tool_calls"] == 1
         roles = [message["role"] for message in payload["transcript"]]
         assert roles[0] == "system"
         assert "tool" in roles
+        tool_names = [
+            call["function"]["name"]
+            for message in payload["transcript"]
+            if message["role"] == "assistant"
+            for call in message.get("tool_calls", [])
+        ]
+        assert tool_names == ["private_forecast", "fetch"]
+        assert payload["transcript"][-1]["role"] == "assistant"
+        assert payload["transcript"][-1]["content"]
 
 
 @pytest.fixture

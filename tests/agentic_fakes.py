@@ -1,11 +1,4 @@
-"""Shared fake-LLM scaffolding for the agentic gap-fill v2 tests.
-
-litellm-shaped response doubles (choices[0].message with optional tool_calls)
-plus a scripted ``FakeLlm`` used by ``tests/test_agentic_loop.py``,
-``tests/test_agentic_gates.py`` and ``tests/test_agentic_gap_fill.py``. Also the
-loop-driving helpers (``tool_spec`` / ``loop_config`` / ``tool_messages`` /
-``gap_accounting``) those suites share. One copy here so they can't drift.
-"""
+"""Scripted responses for the agentic research and forecast tests."""
 
 from __future__ import annotations
 
@@ -36,7 +29,6 @@ def loop_config(
     conclude_threshold_s: float = 0.1,
     max_result_chars: int = 8000,
     max_steps: int = 5,
-    max_conclude_gate_rejections: int = 2,
 ) -> LoopConfig:
     return LoopConfig(
         model=model,
@@ -46,20 +38,7 @@ def loop_config(
         conclude_threshold_s=conclude_threshold_s,
         max_result_chars=max_result_chars,
         max_steps=max_steps,
-        max_conclude_gate_rejections=max_conclude_gate_rejections,
     )
-
-
-def tool_messages(result: Any) -> list[dict[str, Any]]:
-    return [message for message in result.transcript if message["role"] == "tool"]
-
-
-def gap_accounting(
-    *gap_ids: str, actions: str = "searched and fetched the source", status: str = "resolved"
-) -> list[dict[str, str]]:
-    """gap_accounting entries for the given gap ids (default actions cite a fetch,
-    satisfying the per-gap fetch-floor clause)."""
-    return [{"gap_id": gap_id, "actions_taken": actions, "status": status} for gap_id in gap_ids]
 
 
 @dataclass
@@ -99,26 +78,8 @@ def tool_call(tool_id: str, name: str, arguments: dict[str, Any] | None = None) 
     return FakeToolCall(tool_id, FakeFunction(name=name, arguments=json.dumps(arguments or {})))
 
 
-def plan_call(
-    tool_id: str = "plan0",
-    *,
-    gaps: list[dict[str, Any]] | None = None,
-    sensitive_assumptions: list[str] | None = None,
-    dry_run_forecast: dict[str, Any] | None = None,
-) -> FakeToolCall:
-    """A ``set_research_plan`` tool call — the W1 gate opener every loop needs
-    before any external tool runs. Defaults to a single generic gap (a zero-gap
-    plan is now rejected, F3a, so the default must carry one to open the gate);
-    pass ``gaps`` to exercise plan telemetry / the conclude gate. Tests that then
-    conclude early without satisfying the W2 gap-accounting floor should pass
-    ``max_conclude_gate_rejections=0`` to keep the conclude gate out of the way."""
-    default_gaps = [{"id": "g1", "question": "What is the load-bearing fact?"}]
-    arguments: dict[str, Any] = {"gaps": gaps if gaps is not None else default_gaps}
-    if sensitive_assumptions is not None:
-        arguments["sensitive_assumptions"] = sensitive_assumptions
-    if dry_run_forecast is not None:
-        arguments["dry_run_forecast"] = dry_run_forecast
-    return tool_call(tool_id, "set_research_plan", arguments)
+def prior_call(tool_id: str = "pre") -> FakeToolCall:
+    return tool_call(tool_id, "private_forecast", {"question_type": "binary", "posterior_prob": 0.375})
 
 
 def response(

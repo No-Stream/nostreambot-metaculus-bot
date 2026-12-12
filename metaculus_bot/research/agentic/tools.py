@@ -1,39 +1,13 @@
-"""The tools the gap-fill v2 driver calls, and this caller's half of the fetch ladder.
-
-The handlers are here (``search_news``, ``search_web``, ``fetch``, ``read_document``) and so is
-``build_gap_fill_tools``, whose list order is the order the driver sees. What used to be here and is
-not any more is the ladder itself: ``fetch`` and ``read_document``'s free acquisition both run the
-SHARED ladder through ``_fetch_via_ladder``, which calls ``fetch_ladder.ladder.fetch_url`` under one
-of the three gap-fill presets and maps what comes back through ``ladder_adapter``. The loop's
-former duplicate rungs have been removed; the shared ladder is now the only fetch implementation.
-
-What stays this caller's: the window presentation that serves ``start_char`` continuations, the
-question-platform refusal that runs before anything is dialed, the throttle-phrase check on a body
-the ladder read, the auto-escalation to ``read_document``, the paid reader and its robots pre-check,
-and the two shared fetch markers emitted after each tool call. Support pieces live next door:
-``tool_descriptions`` (driver-facing text and JSON schemas), ``tool_backends`` (the AskNews, Exa and
-Gemini calls), ``fetch_outcomes`` (this ladder's result type and its refusals), ``local_document``
-(what the free ladder holds, and the digest ``read_document`` serves), ``ladder_adapter`` (the two
-vocabularies' one meeting point).
-
-The seams the suite monkeypatches — ``_fetch_via_ladder``, ``_acquire_local_document``,
-``_run_document_read_sync``, ``read_document``, ``_READ_DOCUMENT_TIMEOUT_S`` — are attributes of THIS
-module and resolved here at call time. The ladder's own seams (``direct_fetch._fetch_direct``,
-``rungs._rendered_rung``, ``rungs.render_page``, ``rungs.fetch_impersonated``) are patched there.
-Detail: ``docs/agentic_gap_fill.md`` "The fetch ladder".
-"""
+"""Research tools over shared transports, local documents and the question workspace."""
 
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import logging
-import mimetypes
 import os
-from collections.abc import Sequence
 from dataclasses import replace
-from pathlib import Path
 from time import monotonic
+from typing import Any
 from urllib.parse import urlparse
 
 from asknews_sdk.errors import APIError
@@ -46,7 +20,6 @@ from metaculus_bot.constants import (
     ASKNEWS_SECRET_ENV,
     DOCUMENT_DIGEST_TOP_K,
     EXA_API_KEY_ENV,
-    GAP_FILL_V2_EVIDENCE_PASSAGE_MAX_CHARS,
     GOOGLE_API_KEY_ENV,
     RESOLUTION_SOURCE_URL_CONTEXT_MAX_ATTEMPTS,
 )
@@ -68,10 +41,8 @@ from metaculus_bot.research.agentic.fetch_outcomes import (
 )
 from metaculus_bot.research.agentic.image_tools import ImageRequest, ImageViewState, view_acquired_image, view_images
 from metaculus_bot.research.agentic.tool_backends import (
-    _asknews_evidence_passages,
     _call_asknews_search,
     _call_exa_search,
-    _exa_evidence_passages,
     _format_asknews_results,
     _format_exa_results,
     _run_document_read_sync,
@@ -90,7 +61,7 @@ from metaculus_bot.research.agentic.tool_descriptions import (
     VIEW_IMAGE_DESCRIPTION,
 )
 from metaculus_bot.research.agentic.tool_schemas import RUN_PYTHON_PARAMETERS
-from metaculus_bot.research.agentic.types import EvidencePagination, EvidencePassage, ToolOutcome, ToolSpec
+from metaculus_bot.research.agentic.types import ToolOutcome, ToolSpec
 from metaculus_bot.research.fetch_ladder import run_cache
 from metaculus_bot.research.fetch_ladder.context import LadderContext, LocalReadReceipt, QuestionRungBudget
 from metaculus_bot.research.fetch_ladder.digest import bm25_digest
@@ -106,8 +77,7 @@ from metaculus_bot.research.http_fetch import pdf_parse_semaphore
 from metaculus_bot.research.image_leads import render_image_leads
 from metaculus_bot.research.resolution_fetch_result import FetchResult
 from metaculus_bot.research.robots_policy import ROBOTS_FETCH_TIMEOUT_S, google_extended_blocks_url, robots_host
-from metaculus_bot.research.source_documents import ParsedSource, SourceSection
-from metaculus_bot.research.source_evidence import SourceExcerpt, bounded_passages
+from metaculus_bot.research.source_documents import ParsedSource, SourceReadError, archive_preview
 
 logger = logging.getLogger(__name__)
 
@@ -140,266 +110,6 @@ def _slice_fetch_window(
         end = adjusted_end
 
 
-def _source_text_passages(
-    source_url: str,
-    text: str,
-    retrieval_method: str,
-    *,
-    clipped_start: bool = False,
-    clipped_end: bool = False,
-) -> list[EvidencePassage]:
-    """Keep bounded source paragraphs, marking visible start/end fragments as clipped."""
-    passages = []
-    paragraphs = text.split("\n\n")
-    for index, paragraph in enumerate(paragraphs):
-        if not paragraph.strip():
-            continue
-        if paragraph.startswith(("[Partial document read:", "Navigation only;", "Archive members ", "Sheets ")):
-            continue
-        excerpts = bounded_passages(paragraph)
-        for excerpt_index, excerpt in enumerate(excerpts):
-            passages.append(
-                EvidencePassage(
-                    source_url=source_url,
-                    text=excerpt,
-                    retrieval_method=retrieval_method,
-                    content_origin="source_text",
-                    clipped=(index == 0 and excerpt_index == 0 and clipped_start)
-                    or (index == len(paragraphs) - 1 and excerpt_index == len(excerpts) - 1 and clipped_end),
-                )
-            )
-    return passages
-
-
-def _local_section_passages(
-    source_url: str,
-    full_text: str,
-    text: str,
-    retrieval_method: str,
-    *,
-    source_start_char: int,
-    source_section_end_char: int,
-    tabular: bool,
-) -> list[EvidencePassage]:
-    """Build position-stamped passages from complete table rows or bounded prose excerpts."""
-    if tabular:
-        return _local_tabular_passages(
-            source_url,
-            full_text,
-            text,
-            retrieval_method,
-            source_start_char=source_start_char,
-            source_section_end_char=source_section_end_char,
-        )
-    return _local_prose_passages(
-        source_url,
-        full_text,
-        text,
-        retrieval_method,
-        source_start_char=source_start_char,
-    )
-
-
-def _local_tabular_passages(
-    source_url: str,
-    full_text: str,
-    text: str,
-    retrieval_method: str,
-    *,
-    source_start_char: int,
-    source_section_end_char: int,
-) -> list[EvidencePassage]:
-    passages: list[EvidencePassage] = []
-    local_start = 0
-    if source_start_char > 0 and full_text[source_start_char - 1 : source_start_char] != "\n":
-        first_row_end = text.find("\n")
-        if first_row_end < 0:
-            return passages
-        local_start = first_row_end + 1
-
-    while local_start < len(text):
-        line_end = text.find("\n", local_start)
-        if line_end < 0:
-            if source_start_char + len(text) != source_section_end_char:
-                break
-            next_local_start = len(text)
-            passage_local_end = len(text)
-        else:
-            next_local_start = line_end + 1
-            passage_local_end = line_end
-
-        if passage_local_end > local_start:
-            passage_text = text[local_start:passage_local_end]
-            if len(passage_text) <= GAP_FILL_V2_EVIDENCE_PASSAGE_MAX_CHARS:
-                passage_start = source_start_char + local_start
-                passage_end = source_start_char + passage_local_end
-                passages.append(
-                    _positioned_local_passage(
-                        source_url,
-                        passage_text,
-                        retrieval_method,
-                        full_text=full_text,
-                        source_start_char=passage_start,
-                        source_end_char=passage_end,
-                    )
-                )
-        local_start = next_local_start
-    return passages
-
-
-def _local_prose_passages(
-    source_url: str,
-    full_text: str,
-    text: str,
-    retrieval_method: str,
-    *,
-    source_start_char: int,
-) -> list[EvidencePassage]:
-    passages: list[EvidencePassage] = []
-    local_cursor = 0
-    for excerpt in bounded_passages(text):
-        excerpt_start = text.find(excerpt, local_cursor)
-        if excerpt_start < 0:
-            raise RuntimeError("bounded local prose passage is missing from its source section")
-        excerpt_end = excerpt_start + len(excerpt)
-        passage_start = source_start_char + excerpt_start
-        passage_end = source_start_char + excerpt_end
-        passages.append(
-            _positioned_local_passage(
-                source_url,
-                excerpt,
-                retrieval_method,
-                full_text=full_text,
-                source_start_char=passage_start,
-                source_end_char=passage_end,
-            )
-        )
-        local_cursor = excerpt_end
-    return passages
-
-
-def _positioned_local_passage(
-    source_url: str,
-    text: str,
-    retrieval_method: str,
-    *,
-    full_text: str,
-    source_start_char: int,
-    source_end_char: int,
-) -> EvidencePassage:
-    return EvidencePassage(
-        source_url=source_url,
-        text=text,
-        retrieval_method=retrieval_method,
-        content_origin="source_text",
-        clipped=not _source_boundary(full_text, source_start_char) or not _source_boundary(full_text, source_end_char),
-        source_start_char=source_start_char,
-        source_end_char=source_end_char,
-    )
-
-
-def _local_source_passages(
-    source_url: str,
-    full_text: str,
-    visible_text: str,
-    retrieval_method: str,
-    *,
-    source_start_char: int,
-    sections: Sequence[SourceSection],
-) -> list[EvidencePassage]:
-    """Build citable passages from section text while leaving presentation labels uncited."""
-    passages: list[EvidencePassage] = []
-    window_end = source_start_char + len(visible_text)
-    section_render_start = 0
-    for index, section in enumerate(sections):
-        section_label = f"[{source_presentation.section_label(section)}]\n"
-        section_text_start = section_render_start + len(section_label)
-        section_text_end = section_text_start + len(section.text)
-        visible_start = max(source_start_char, section_text_start)
-        visible_end = min(window_end, section_text_end)
-        if visible_start < visible_end:
-            section_start = visible_start - section_text_start
-            section_text = section.text[section_start : section_start + visible_end - visible_start]
-            passages.extend(
-                _local_section_passages(
-                    source_url,
-                    full_text,
-                    section_text,
-                    retrieval_method,
-                    source_start_char=visible_start,
-                    source_section_end_char=section_text_end,
-                    tabular=section.rows is not None,
-                )
-            )
-        section_render_start = section_text_end + (2 if index < len(sections) - 1 else 0)
-
-    if section_render_start != len(full_text):
-        raise RuntimeError("local source sections do not match their rendered text")
-    return passages
-
-
-def _source_boundary(text: str, position: int) -> bool:
-    return (
-        position == 0
-        or position == len(text)
-        or text[max(0, position - 2) : position] == "\n\n"
-        or text[max(0, position - 1) : position] == "\n"
-        or text[position : position + 1] == "\n"
-    )
-
-
-def _structured_source_passages(
-    source_url: str, visible_text: str, passages: list[SourceExcerpt], retrieval_method: str
-) -> list[EvidencePassage]:
-    """Retain only producer-owned excerpts fully present in the delivered body window."""
-    return [
-        EvidencePassage(
-            source_url=passage.source_url or source_url,
-            text=passage.text,
-            retrieval_method=retrieval_method,
-            content_origin=passage.content_origin,
-            clipped=passage.clipped,
-        )
-        for passage in passages
-        if passage.text and passage.text in visible_text and len(passage.text) <= GAP_FILL_V2_EVIDENCE_PASSAGE_MAX_CHARS
-    ]
-
-
-def _html_source_excerpts(source_url: str, text: str, retrieval_method: str) -> list[SourceExcerpt]:
-    """Build excerpts from extracted HTML body text, before URL leads and disclosures are rendered."""
-    return [SourceExcerpt(source_url, paragraph, retrieval_method) for paragraph in bounded_passages(text)]
-
-
-def _generated_answer_passages(source_url: str, text: str) -> list[EvidencePassage]:
-    """Keep bounded whole paragraphs from a retrieved document reader's answer."""
-    return [
-        EvidencePassage(
-            source_url=source_url,
-            text=paragraph,
-            retrieval_method="document",
-            content_origin="generated_answer",
-        )
-        for paragraph in bounded_passages(text)
-    ]
-
-
-def _digest_evidence_passages(
-    passages: tuple[SourceExcerpt, ...] | list[SourceExcerpt], block: str, source_url: str
-) -> list[EvidencePassage]:
-    """Bind selected source text to the URL and fetched-tier method this adapter actually used."""
-    return [
-        EvidencePassage(
-            source_url=passage.source_url or source_url,
-            text=passage.text,
-            retrieval_method=local_document.DIGEST_LOCAL_METHOD,
-            content_origin="source_text",
-            clipped=passage.clipped,
-        )
-        for passage in passages
-        if passage.text in block and len(passage.text) <= GAP_FILL_V2_EVIDENCE_PASSAGE_MAX_CHARS
-    ]
-
-
 def _format_fetch_error(message: str, *, status: str = "error", method: str = "plain") -> ToolOutcome:
     return ToolOutcome(content_markdown=message, method=method, status=status)
 
@@ -412,57 +122,23 @@ def _render_fetch_outcome(
     method: str,
     start_char: int,
     image_leads: str = "",
-    citable: bool = True,
-    evidence_passages: list[SourceExcerpt] | None = None,
-    evidence_pagination: bool = False,
-    evidence_sections: Sequence[SourceSection] | None = None,
 ) -> ToolOutcome:
     prototype = ToolOutcome(content_markdown="", links=links, method=method)
-    body_budget = tool_content_body_budget("fetch", prototype, _FETCH_WINDOW_CHARS)
+    ws = python_tool.workspace.get(None)
+    if ws is not None:
+        prototype.local_file = ws.latest.get(url, "unavailable (source may have been read remotely)")
+    body_budget = tool_content_body_budget("fetch", prototype, ws.max_result_chars if ws else _FETCH_WINDOW_CHARS)
     lead_block = f"\n\n{image_leads}" if image_leads and start_char == 0 else ""
-    window, truncated, visible_source_text = _slice_fetch_window(
+    window, truncated, _ = _slice_fetch_window(
         text,
         start_char,
         max_chars=max(0, body_budget - len(lead_block)),
     )
-    source_start = min(max(0, start_char), len(text))
-    source_end = source_start + len(visible_source_text)
-    clipped_start = source_start > 0 and text[max(0, source_start - 2) : source_start] != "\n\n"
-    clipped_end = source_end < len(text) and text[source_end : source_end + 2] != "\n\n"
-    if evidence_pagination:
-        if evidence_sections is None:
-            raise RuntimeError("local source evidence pagination is missing its parsed sections")
-        passages = _local_source_passages(
-            url,
-            text,
-            visible_source_text,
-            method,
-            source_start_char=source_start,
-            sections=evidence_sections,
-        )
-    else:
-        passages = (
-            _source_text_passages(
-                url,
-                visible_source_text,
-                method,
-                clipped_start=clipped_start,
-                clipped_end=clipped_end,
-            )
-            if evidence_passages is None
-            else _structured_source_passages(url, visible_source_text, evidence_passages, method)
-        )
     return ToolOutcome(
         content_markdown=window + lead_block,
         links=links,
         method=method,
         truncated=truncated,
-        evidence_passages=passages if citable and method != "local_navigation" else [],
-        evidence_pagination=(
-            EvidencePagination(source_start_char=source_start, source_total_chars=len(text))
-            if evidence_pagination and citable and method != "local_navigation"
-            else None
-        ),
     )
 
 
@@ -486,15 +162,7 @@ _THROTTLED_FETCH_MSG = (
 
 
 def _throttled_fetch_outcome(url: str, text: str, phrase: str, *, method: str, chars: int | None = None) -> ToolOutcome:
-    """Outcome for a 200-OK body that is the host's rate-limit interstitial, not the page.
-
-    Mirrors :func:`_empty_fetch_outcome` in both guards — a non-``"ok"`` status AND a method
-    absent from ``provenance._METHOD_TO_TIER`` — so an interstitial can never be stamped
-    ``fetched`` and supersede the briefing. Deliberately NOT cached, which is the half of
-    this fix that q45191 turned on: the interstitial was cached under ``method="rendered"``
-    and served straight back when the driver retried the same URL, so its retry could not
-    have succeeded however many slots it spent.
-    """
+    """Keep rate-limit interstitials out of the page cache so a retry can succeed."""
     marker_chars = len(text.strip()) if chars is None else chars
     logger.warning(f"AGENTIC_FETCH_THROTTLED: url={url} method={method} chars={marker_chars} phrase={phrase}")
     return ToolOutcome(
@@ -512,7 +180,6 @@ def _read_content_outcome(
     method: str,
     start_char: int,
     image_leads: str = "",
-    evidence_passages: list[SourceExcerpt] | None = None,
 ) -> ToolOutcome:
     """Render a successful body the shared ladder has already classified."""
     return _render_fetch_outcome(
@@ -522,21 +189,11 @@ def _read_content_outcome(
         method=method,
         start_char=start_char,
         image_leads=image_leads,
-        evidence_passages=evidence_passages,
     )
 
 
 def _empty_fetch_outcome(url: str) -> ToolOutcome:
-    """Outcome for a 200-OK page the ladder could not read (zero extractable text).
-
-    Distinct ``status``/``method`` of ``"empty"`` — never ``"ok"``/``"plain"`` — so the
-    loop's tier stamping (which grants "fetched" only on a ``status == "ok"``,
-    fetched-class-method outcome; see ``loop._harvest_verification_tiers``) can never
-    mark an unread page authoritative. Two deterministic guards, not one: the non-"ok"
-    status AND the unmapped method. Deliberately NOT cached — caching the placeholder
-    would let a later paginated fetch serve it back as ``method == "cache"`` (a
-    fetched-tier method) and re-launder the tier.
-    """
+    """Report a page with no extractable text."""
     return ToolOutcome(content_markdown=_NO_CONTENT_FETCH_MSG.format(url=url), method="empty", status="empty")
 
 
@@ -585,15 +242,7 @@ async def _fetch_via_ladder(
     source_text = None
     if isinstance(artifact, run_cache.HtmlRead) and result.status == "success":
         source_text = "" if result.chrome_metric_withheld else artifact.extraction.text or ""
-    plain_result = ladder_adapter.as_plain_result(result, requested_url=url, source_text=source_text)
-    if isinstance(artifact, run_cache.HtmlRead) and result.status == "success":
-        if result.digest_outcome is None and not result.chrome_metric_withheld:
-            plain_result.evidence_passages = _html_source_excerpts(
-                result.url, artifact.extraction.text or "", plain_result.method
-            )
-        else:
-            plain_result.evidence_passages = list(result.evidence_passages)
-    return plain_result
+    return ladder_adapter.as_plain_result(result, requested_url=url, source_text=source_text)
 
 
 def _log_ladder_markers(result: FetchResult) -> None:
@@ -638,7 +287,6 @@ async def search_news(query: str) -> ToolOutcome:
     return ToolOutcome(
         content_markdown=_format_asknews_results(articles),
         method="news",
-        evidence_passages=_asknews_evidence_passages(articles),
     )
 
 
@@ -652,7 +300,6 @@ async def search_web(query: str, end_published_date: str | None = None) -> ToolO
     return ToolOutcome(
         content_markdown=_format_exa_results(results),
         method="search",
-        evidence_passages=_exa_evidence_passages(results),
     )
 
 
@@ -835,7 +482,6 @@ async def _local_digest_outcome(
             content_markdown=digest.block,
             method=local_document.DIGEST_LOCAL_METHOD,
             status="ok" if digest.passages else "empty",
-            evidence_passages=_digest_evidence_passages(digest.evidence_passages, digest.block, url),
         )
 
     digest_fn = policy.digest or bm25_digest
@@ -854,8 +500,7 @@ async def _local_digest_outcome(
         source_url=url,
         source_chars=len(held.text),
     )
-    evidence_passages = _digest_evidence_passages(passages.evidence_passages, rendered, url)
-    if not evidence_passages:
+    if passages.outcome != "answered" and not passages.evidence_passages:
         if passages.outcome in {"valid_empty", "empty_page"}:
             local_document.log_local_document_read(
                 url,
@@ -885,7 +530,6 @@ async def _local_digest_outcome(
     return ToolOutcome(
         content_markdown=rendered,
         method=local_document.DIGEST_LOCAL_METHOD,
-        evidence_passages=evidence_passages,
     )
 
 
@@ -904,7 +548,14 @@ def _local_source_fetch_outcome(
     member: str | None,
     sheet: str | None,
 ) -> ToolOutcome:
-    source = _local_source_for_result(url, plain)
+    return _source_window(
+        plain, _local_source_for_result(url, plain), start_char=start_char, member=member, sheet=sheet
+    )
+
+
+def _source_window(
+    plain: PlainFetchResult, source: ParsedSource, *, start_char: int, member: str | None, sheet: str | None
+) -> ToolOutcome:
     try:
         sections = source_presentation.select_source_sections(source, member=member, sheet=sheet)
         selected_member = next((entry for entry in source.members if entry.name == member), None)
@@ -920,7 +571,6 @@ def _local_source_fetch_outcome(
                 plain.links,
                 method=ladder_adapter.LOCAL_NAVIGATION_METHOD,
                 start_char=start_char,
-                citable=False,
             )
         text = source_presentation.source_text(sections)
     except ValueError as error:
@@ -931,8 +581,6 @@ def _local_source_fetch_outcome(
         plain.links,
         method=ladder_adapter.LOCAL_SOURCE_METHOD,
         start_char=start_char,
-        evidence_pagination=True,
-        evidence_sections=sections,
     )
 
 
@@ -977,17 +625,46 @@ async def _local_source_digest_outcome(
     return ToolOutcome(
         content_markdown=digest.block,
         method=local_document.DIGEST_LOCAL_METHOD,
-        evidence_passages=_digest_evidence_passages(digest.evidence_passages, digest.block, url),
     )
 
 
-def _finish_local_digest_worker(
-    worker: asyncio.Task[document_text.DocumentDigest], worker_gate: asyncio.Semaphore
-) -> None:
+def _finish_local_digest_worker(worker: asyncio.Task[Any], worker_gate: asyncio.Semaphore) -> None:
     worker_gate.release()
     if worker.cancelled():
         return
     worker.exception()
+
+
+async def _workspace_outcome(
+    url: str, member: str | None, sheet: str | None, *, start_char: int = 0, ask: str = ""
+) -> ToolOutcome | None:
+    ws = python_tool.workspace.get(None)
+    if ws is None or url not in ws.latest:
+        return None
+    name = ws.latest[url]
+    path = ws.cwd / name
+    if name in ws.preview_errors and path.suffix.lower() != ".zip":
+        return ToolOutcome(
+            method="download",
+            content_markdown=f"Downloaded {path.stat().st_size} bytes. {ws.preview_errors[name]}. Inspect with run_python.",
+        )
+    if path.suffix.lower() != ".zip" and ws.content_types[name].partition(";")[0] != "application/zip":
+        return None
+    gate = pdf_parse_semaphore()
+    await gate.acquire()
+    worker = asyncio.create_task(asyncio.to_thread(archive_preview, path, member))
+    worker.add_done_callback(lambda done: _finish_local_digest_worker(done, gate))
+    try:
+        source = await asyncio.shield(worker)
+    except SourceReadError as exc:
+        return _format_fetch_error(f"Archive preview failed: {exc.reason}. Inspect {name} in Python.")
+    if ask and member:
+        return await _local_source_digest_outcome(
+            url, ask, source, member=member, sheet=sheet, budget_seconds=_READ_DOCUMENT_TIMEOUT_S
+        )
+    return _source_window(
+        PlainFetchResult("ok", "local", "", [], url), source, start_char=start_char, member=member, sheet=sheet
+    )
 
 
 def _special_fetch_outcome(
@@ -1045,11 +722,15 @@ async def fetch(
     page, the archive on one our address never reached — all run inside ``fetch_url`` under
     ``GAP_FILL_FETCH_POLICY``, so what is left here is reading the outcome: refuse a blocked URL,
     paginate a locally read document, hand a document with no text layer to ``read_document``, and
-    otherwise window and cache what was read. A page the browser could not rescue either comes back
-    ``empty`` and NEVER as a plain success, because the loop grants the ``fetched`` tier on status
-    alone (docs/agentic_gap_fill.md).
+    otherwise window and cache what was read. A page the browser could not rescue returns ``empty``.
     """
+    archived = await _workspace_outcome(url, member, sheet, start_char=start_char)
+    if archived is not None:
+        return archived
     plain = await _fetch_via_ladder(url, query=question_topic, pol=GAP_FILL_FETCH_POLICY, ctx=ctx)
+    archived = await _workspace_outcome(url, member, sheet, start_char=start_char)
+    if archived is not None:
+        return archived
     if image_state is not None and plain.image_leads:
         await image_state.remember_leads(tuple(dict.fromkeys((url, plain.url))), plain.image_leads)
     if plain.local_kind == "image":
@@ -1068,7 +749,6 @@ async def fetch(
             method=plain.method,
             start_char=start_char,
             image_leads=render_image_leads(plain.image_leads),
-            evidence_passages=plain.evidence_passages,
         )
     if plain.status == "empty":
         return _empty_fetch_outcome(plain.url)
@@ -1181,6 +861,18 @@ async def _free_route_outcome(
     return None
 
 
+async def _document_input(
+    url: str, member: str | None, sheet: str | None, *, ask: str, ctx: LadderContext | None, ladder_exhausted: bool
+) -> ToolOutcome | local_document.HeldDocument:
+    if ladder_exhausted:
+        return local_document.HeldDocument()
+    archived = await _workspace_outcome(url, member, sheet, ask=ask)
+    if archived is not None:
+        return archived
+    held = await _acquire_local_document(url, ctx=ctx)
+    return await _workspace_outcome(url, member, sheet, ask=ask) or held
+
+
 async def read_document(
     url: str,
     ask: str,
@@ -1200,17 +892,16 @@ async def read_document(
     page with no text at all, or a PDF with no text layer. Measured 2026-09-03, that is two of 47
     archived fetch failures, against 191 reader calls over the 2026 summer season.
 
-    A question-platform URL is refused before any rung runs, with the same ``blocked`` outcome
-    ``fetch`` gives it, and so is a URL that 3xxes onto one (the free ladder's refusal of that hop
-    comes back as ``HeldDocument.refused_landing``). Zero successful ``url_context`` retrievals withholds the ``fetched`` tier, and
-    ``ladder_exhausted`` is internal and hidden from the driver-facing schema; both receipts are in
-    ``docs/agentic_gap_fill.md`` "Why the paid reader's retrieval-count guard stays".
+    Platform refusals and local limits are terminal. Remote answers retain retrieval status.
     """
     blocked = _fetch_plain_url_block(url)
     if blocked is not None:
         return _blocked_outcome(blocked)
     started = monotonic()
-    held = local_document.HeldDocument() if ladder_exhausted else await _acquire_local_document(url, ctx=ctx)
+    acquired = await _document_input(url, member, sheet, ask=ask, ctx=ctx, ladder_exhausted=ladder_exhausted)
+    if isinstance(acquired, ToolOutcome):
+        return acquired
+    held = acquired
     if held.local_refusal is not None and held.local_refusal.local_kind == "image":
         return await view_acquired_image(url, held.local_refusal, state=image_state or ImageViewState())
     settled = await _free_route_outcome(
@@ -1224,10 +915,13 @@ async def read_document(
     )
     if settled is not None:
         return settled
+    return await _remote_document(url, ask, ctx, started)
+
+
+async def _remote_document(url: str, ask: str, ctx: LadderContext | None, started: float) -> ToolOutcome:
     if not os.getenv(GOOGLE_API_KEY_ENV):
         return _format_fetch_error(f"Google API key is not configured; set {GOOGLE_API_KEY_ENV}.", method="document")
     if await _url_context_robots_skip(url, ctx=ctx):
-        # Its own status token, never tiered: nothing was read, and a retry cannot help.
         logger.info(f"AGENTIC_URLCONTEXT_ROBOTS_SKIP: url={url} host={robots_host(url)}")
         return _format_fetch_error(
             _ROBOTS_DISALLOWED_MSG.format(host=robots_host(url)),
@@ -1247,17 +941,15 @@ async def read_document(
     except Exception as exc:  # noqa: BLE001  # HARNESS-SCAN-EXEMPT-broad-except  # tool-handler soft-fail boundary: a dead reader becomes a tool result the driver can read, never a loop crash
         return _format_fetch_error(f"Document read failed: {type(exc).__name__}: {exc}", method="document")
     if n_url_success == 0:
-        # Greppable and keyed on `statuses`, which is the only thing separating three zeroes.
-        logger.warning(f"AGENTIC_DOCUMENT_UNGROUNDED_SUPPRESSED: url={url} statuses={','.join(statuses) or 'none'}")
-        return _format_fetch_error(
-            f"Document read retrieved no URL content: Gemini's url_context tool fetched nothing from {url}, "
-            "so any answer would be unsourced recall rather than a read of the document.",
+        logger.warning("RESEARCH_DOCUMENT_UNVERIFIED: url=%s statuses=%s", url, ",".join(statuses) or "none")
+        return ToolOutcome(
+            content_markdown=f"URL retrieval was not confirmed. Generated answer follows.\n{text}",
             method="document",
+            status="unverified",
         )
     return ToolOutcome(
         content_markdown=text,
         method="document",
-        evidence_passages=_generated_answer_passages(url, text),
     )
 
 
@@ -1277,6 +969,8 @@ def materialize_cached_file(
     url: str, workspace: python_tool.PythonWorkspace, *, include_images: bool = True
 ) -> str | None:
     """Write a retained source into the workspace and preserve its citation URL."""
+    if url in workspace.latest:
+        return workspace.latest[url]
     artifact = run_cache.source_read_for(url)
     if artifact is None or (isinstance(artifact, run_cache.ImageRead) and not include_images):
         return None
@@ -1284,11 +978,7 @@ def materialize_cached_file(
     content_type = artifact.source.content_type if isinstance(artifact, run_cache.ImageRead) else artifact.content_type
     if not body:
         return None
-    suffix = Path(urlparse(url).path).suffix or mimetypes.guess_extension((content_type or "").split(";")[0]) or ".bin"
-    filename = hashlib.sha256(url.encode()).hexdigest()[:16] + suffix
-    (workspace.path / filename).write_bytes(body)
-    workspace.sources[filename] = url
-    return filename
+    return workspace.save(url, body, content_type or "")
 
 
 def _attach_local_file(url: str, outcome: ToolOutcome) -> ToolOutcome:
@@ -1296,6 +986,10 @@ def _attach_local_file(url: str, outcome: ToolOutcome) -> ToolOutcome:
     if workspace is not None:
         filename = materialize_cached_file(url, workspace)
         outcome.local_file = filename or "unavailable (source may have been read remotely)"
+        if url in workspace.failures and outcome.status == "error":
+            outcome.content_markdown = workspace.failures[url]
+        elif filename and outcome.status == "error":
+            outcome.content_markdown += "\nThe download is complete. Use run_python to inspect the file."
     return outcome
 
 
@@ -1327,15 +1021,8 @@ def build_gap_fill_tools(question_topic: str, *, ctx: LadderContext | None = Non
         )
         return _attach_local_file(url, outcome)
 
-    async def _run_python(code: str, input_files: list[str] | None = None) -> ToolOutcome:
-        current_workspace = python_tool.workspace.get()
-        return await python_tool.run_python(
-            code,
-            current_workspace.path,
-            current_workspace.sources,
-            input_files,
-            max_output_chars=current_workspace.max_result_chars,
-        )
+    async def _run_python(code: str) -> ToolOutcome:
+        return await python_tool.run_python(code, python_tool.workspace.get())
 
     async def _read_document_public(
         url: str,
@@ -1393,7 +1080,6 @@ def build_gap_fill_tools(question_topic: str, *, ctx: LadderContext | None = Non
             description=READ_DOCUMENT_DESCRIPTION,
             parameters=_READ_DOCUMENT_PARAMETERS,
             handler=_read_document_public,
-            # 70 is GAP_FILL_V2_CONCLUDE_THRESHOLD (docs/agentic_gap_fill.md, the budget arithmetic).
             timeout_s=70,
         ),
         ToolSpec(

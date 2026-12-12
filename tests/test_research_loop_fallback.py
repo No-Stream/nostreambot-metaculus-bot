@@ -116,7 +116,7 @@ class TestResearchLoopFallback:
     @pytest.mark.parametrize("reason", ["error", "zero_tool_calls", "refusal"])
     async def test_failed_loop_runs_fallback(self, reason, monkeypatch, caplog):
         monkeypatch.setenv("GAP_FILL_V2_ENABLED", "true")
-        first = LoopTelemetry(tool_calls=1, error="failure" if reason == "error" else None)
+        first = LoopTelemetry(error="failure" if reason == "error" else None)
         if reason == "zero_tool_calls":
             first.tool_calls = 0
         if reason == "refusal":
@@ -160,8 +160,8 @@ class TestResearchLoopFallback:
     async def test_refusal_recorded(self, finish_reason, content):
         response = {"choices": [{"finish_reason": finish_reason, "message": {"content": content}}]}
         result = await run_agentic_loop("system", "user", [], loop_config(), llm_call=FakeLlm([response]))
-        assert result.telemetry.refusal
-        assert _exit_cause(result.telemetry, loop_config()) == "refusal"
+        assert result.telemetry.refusal is (finish_reason == "refusal")
+        assert _exit_cause(result.telemetry, loop_config()) == ("refusal" if finish_reason == "refusal" else "empty")
 
 
 class TestManticSubstitute:
@@ -325,7 +325,7 @@ class TestCloseLimitedResearch:
         clock = [100.0]
         monkeypatch.setattr("metaculus_bot.time_budget.time.monotonic", lambda: clock[0])
         budget = QuestionTimeBudget(total_s=3000, started_at=0, close_time=None, close_limited=True)
-        first = LoopTelemetry(tool_calls=1, error="failed" if reason == "error" else None)
+        first = LoopTelemetry(error="failed" if reason == "error" else None)
         if reason == "zero_tool_calls":
             first.tool_calls = 0
         if reason == "refusal":
@@ -607,7 +607,7 @@ class TestLoopPlatformRoute:
         question = make_real_binary_question()
         question.page_url = url
         responses = [
-            LoopResult("", LoopTelemetry(error="failure" if fallback else None, tool_calls=1), []),
+            LoopResult("", LoopTelemetry(error="failure" if fallback else None, tool_calls=0 if fallback else 1), []),
             LoopResult("", LoopTelemetry(tool_calls=1), []),
         ]
         runner = AsyncMock(side_effect=responses)

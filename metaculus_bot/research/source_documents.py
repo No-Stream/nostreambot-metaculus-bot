@@ -15,6 +15,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import date, datetime, time
 from io import BytesIO, StringIO
+from pathlib import Path
 from typing import Any, Literal
 from zipfile import BadZipFile, LargeZipFile, ZipFile, ZipInfo
 
@@ -296,13 +297,39 @@ def _validate_office_package(body: bytes, budget: _ReadBudget, *, expected_root:
         raise SourceReadError(f"malformed office package: {error}") from error
 
 
-def _parse_archive(body: bytes, *, budget: _ReadBudget) -> ParsedSource:
+def _describe_member(info: ZipInfo) -> SourceMember:
+    kind = _kind_for_suffix(_suffix(info.filename))
+    if info.is_dir():
+        return SourceMember(
+            info.filename, info.file_size, readable=False, kind="directory", reason="directory has no file content"
+        )
+    if kind is None:
+        return SourceMember(info.filename, info.file_size, readable=False, reason="Use Python to inspect this member")
+    return SourceMember(info.filename, info.file_size, readable=True, kind=kind)
+
+
+def archive_preview(path: Path, member: str | None) -> ParsedSource:
+    return _parse_archive(path, budget=_ReadBudget(), member=member, inventory_only=member is None)
+
+
+def _parse_archive(
+    body: bytes | Path, *, budget: _ReadBudget, member: str | None = None, inventory_only: bool = False
+) -> ParsedSource:
     sections: list[SourceSection] = []
     members: list[SourceMember] = []
     notices: list[str] = []
     try:
-        with ZipFile(BytesIO(body)) as archive:
+        with ZipFile(BytesIO(body) if isinstance(body, bytes) else body) as archive:
             infos = _register_zip(archive, budget, label="archive")
+            if inventory_only:
+                return ParsedSource(
+                    "archive",
+                    (),
+                    tuple(_describe_member(i) for i in infos),
+                    (),
+                )
+            if member is not None:
+                infos = [i for i in infos if i.filename == member]
             _parse_archive_entries(
                 archive,
                 infos,

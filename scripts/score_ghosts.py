@@ -2,7 +2,7 @@
 
 The continuation comparison pairs ``GHOST_PRE_JSON`` with the raw Opus member forecast
 from the same question and run, then scores both against the resolution. Fallback and
-single-call forecasts are counted separately. Per-bin date pairs can be scored when
+single-call forecasts are counted separately. Date pairs can be scored when
 resolved date records are supplied; the residual collector excludes them.
 
 Historical reads compare concluding ghosts with published forecasts and with pre-research
@@ -23,6 +23,7 @@ import json
 import logging
 import math
 import sys
+from collections import Counter
 from dataclasses import dataclass, field
 from itertools import accumulate
 from pathlib import Path
@@ -321,7 +322,7 @@ def _pre_raw_value(qtype: str, payload: dict, record: dict) -> object:
         return payload.get("prob")
     if qtype == "multiple_choice":
         return [payload["option_probs"][option] for option in record.get("options", [])]
-    if qtype == "numeric":
+    if qtype in ("numeric", "date"):
         return [[float(percentile), value] for percentile, value in payload["declared_percentiles"].items()]
     return None
 
@@ -799,6 +800,11 @@ def render_report(summary: dict) -> str:
             lines.append(f"    - {reason}: {count}")
     lines.extend(_pre_identity_lines(summary))
     lines.extend(_same_driver_read_lines(summary))
+    for model, counts in summary.get("prior_coverage", {}).items():
+        lines.append(
+            f"Private estimates across all research attempts by {model}  "
+            + " ".join(f"{key}={count}" for key, count in sorted(counts.items()))
+        )
     opus = summary["opus_continuation"]
     lines.append(
         "Pre-research forecast vs Opus continuation (same question and run; both raw, pre-clamp values): "
@@ -865,6 +871,10 @@ def main() -> None:
         v1_ghosts=v1_ghosts,
         member_forecasts=member_forecasts,
     )
+    coverage: dict[str, Counter[str]] = {}
+    for attempt in load_marker_records(Path(args.archive_dir), "research_session"):
+        coverage.setdefault(attempt["model"], Counter())[attempt["pre"]] += 1
+    summary["prior_coverage"] = coverage
     print(render_report(summary))
 
     if args.output:

@@ -89,7 +89,7 @@ DEGRADED_FULL_QUESTION_IDS: frozenset[int] = frozenset(int(qid) for qid in DEGRA
 DEGRADED_PARTIAL_QUESTION_IDS: frozenset[int] = frozenset(int(qid) for qid in PARTIAL_DEGRADED_QIDS)
 
 # Per-question markers a dropping run leaves: one question-keyed, one post-keyed, ids overlapping.
-DEGRADED_JOIN_MARKERS: tuple[str, ...] = ("extraction_rung", "gap_fill_v2")
+DEGRADED_JOIN_MARKERS: tuple[str, ...] = ("extraction_rung", "gap_fill_v2", "research_session")
 
 
 @dataclass(frozen=True)

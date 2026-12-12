@@ -442,6 +442,15 @@ class TestMainReadsThePreMarkerFromTheArchive:
         assert summary["n_scored"] == 1
         assert summary["split_by_pre_identity"]["no_pre_marker"]["n"] == 1
 
+    def test_prior_coverage_includes_attempts_without_a_pair(self, tmp_path, monkeypatch):
+        attempts = [
+            {"marker": "research_session", "model": "driver", "pre": status}
+            for status in ("recorded", "invalid", "missing", "missing")
+        ]
+        summary = self._run_main(tmp_path, monkeypatch, attempts)
+        assert summary["prior_coverage"]["driver"] == {"recorded": 1, "invalid": 1, "missing": 2}
+        assert summary["opus_continuation"]["n_paired"] == 0
+
     def test_main_reads_member_forecasts_for_the_opus_continuation_read(self, tmp_path: Path, monkeypatch):
         member = {
             "marker": "member_forecast",
@@ -795,6 +804,25 @@ class TestSameDriverPairedReads:
             binary_log_score(0.80, True) - binary_log_score(0.30, True)
         )
         assert block["unmatched"] == block["fallback"] == block["single_call"] == 0
+
+    def test_date_pair_uses_declared_epoch_percentiles(self):
+        record = _numeric_record(42, 50, [i / 200 for i in range(201)])
+        record["type"] = "date"
+        values = {"0.1": 10, "0.5": 50, "0.9": 90}
+        pre = _pre_ghost(42, {"qtype": "date", "declared_percentiles": values})
+        member = {
+            "qid": 100042,
+            "qid_kind": "question_id",
+            "run_id": "run-1",
+            "model": OPUS_FORECASTER.model,
+            "role": "member",
+            "qtype": "date",
+            "raw": json.dumps(list(values.items())),
+            "forecast_method": "continuation",
+        }
+        stats = join_and_score([], [], [record], pre_ghosts=[pre], member_forecasts=[member])["opus_continuation"]
+        assert stats["n_paired"] == 1
+        assert stats["mean_delta"] == pytest.approx(0)
 
     def test_opus_continuation_scores_raw_per_bin_numeric_member_values(self):
         published_cdf = [index / 200 for index in range(201)]

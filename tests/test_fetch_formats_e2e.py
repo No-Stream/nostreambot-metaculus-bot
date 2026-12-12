@@ -27,6 +27,7 @@ from PIL import Image
 
 from metaculus_bot.constants import GAP_FILL_V2_DRIVER_MODEL
 from metaculus_bot.research.agentic import llm as agentic_llm
+from metaculus_bot.research.agentic import python_tool
 from metaculus_bot.research.agentic import tools as agentic_tools
 from metaculus_bot.research.agentic.image_messages import bind_image_materialization, image_reference_message
 from metaculus_bot.research.agentic.loop import run_agentic_loop
@@ -36,11 +37,11 @@ from metaculus_bot.research.fetch_ladder.context import LadderContext
 from metaculus_bot.research.fetch_ladder.ladder import fetch_url
 from metaculus_bot.research.fetch_ladder.policy import RESOLUTION_SOURCE_POLICY
 from metaculus_bot.research.image_assets import ImageView
+from metaculus_bot.research.source_documents import parse_source
 from metaculus_bot.research.source_presentation import select_source_sections, source_text
 from tests.agentic_fakes import FakeLlm
-from tests.agentic_fakes import gap_accounting as _accounting
 from tests.agentic_fakes import loop_config as _config
-from tests.agentic_fakes import plan_call as _plan_call
+from tests.agentic_fakes import prior_call as _prior_call
 from tests.agentic_fakes import response as _response
 from tests.agentic_fakes import tool_call as _tool_call
 
@@ -162,7 +163,7 @@ async def test_archive_inventory_then_late_member_query_banks_grounded_finding_w
         )
         fake_llm = FakeLlm(
             [
-                _response(tool_calls=[_plan_call()]),
+                _response(tool_calls=[_prior_call()]),
                 _response(tool_calls=[_tool_call("inventory", "fetch", {"url": urls["/data.zip"]})]),
                 _response(
                     tool_calls=[
@@ -177,23 +178,7 @@ async def test_archive_inventory_then_late_member_query_banks_grounded_finding_w
                         )
                     ]
                 ),
-                _response(
-                    tool_calls=[
-                        _tool_call(
-                            "record",
-                            "record_findings",
-                            {
-                                "findings": [
-                                    {
-                                        "claim": "The final official count is 947.",
-                                        "evidence_refs": ["ev_1"],
-                                    }
-                                ]
-                            },
-                        )
-                    ]
-                ),
-                _response(tool_calls=[_tool_call("done", "conclude", {"gap_accounting": _accounting("g1")})]),
+                _response("The final official count is 947."),
             ]
         )
 
@@ -201,15 +186,20 @@ async def test_archive_inventory_then_late_member_query_banks_grounded_finding_w
             "system",
             "brief",
             tools,
-            _config(max_steps=6, max_conclude_gate_rejections=0, wall_deadline_s=10.0),
+            _config(max_steps=6, wall_deadline_s=10.0),
             llm_call=fake_llm,
         )
 
+        assert result.continuation_context is not None
+        assert result.continuation_context.workspace is not None
+        token = python_tool.workspace.set(result.continuation_context.workspace)
         refusal = await _tool("read_document", tools).handler(
             url=urls["/data.zip"], ask="anything", member="missing.csv"
         )
         malformed = await _tool("read_document", tools).handler(url=urls["/broken.zip"], ask="anything")
         cached_inventory = await _tool("fetch", tools).handler(url=urls["/data.zip"])
+
+        python_tool.workspace.reset(token)
 
     assert not result.telemetry.deadline_hit
     inventory = _tool_content(result, "inventory")
@@ -219,21 +209,14 @@ async def test_archive_inventory_then_late_member_query_banks_grounded_finding_w
     assert "final official hospitalizations" not in inventory
     assert "method: digest_local" in query
     assert late_quote in query
-    assert len(result.delivered_evidence) == 1
-    assert result.delivered_evidence[0].source_url == urls["/data.zip"]
-    assert result.delivered_evidence[0].retrieval_method == "digest_local"
-    assert result.delivered_evidence[0].content_origin == "source_text"
-    assert late_quote in result.delivered_evidence[0].text
-    assert result.telemetry.findings_count == 1
     assert "The final official count is 947." in result.findings_markdown
-    assert late_quote in result.findings_markdown
     assert hits["/data.zip"] == 1
     assert hits["/broken.zip"] == 1
     assert cached_inventory.method == "local_navigation"
     assert "final official hospitalizations" not in cached_inventory.content_markdown
     assert refusal.status == "error"
     assert malformed.status == "error"
-    assert all(len(_tool_content(result, call_id)) <= 8_000 for call_id in ("inventory", "query", "record"))
+    assert all(len(_tool_content(result, call_id)) <= 8_000 for call_id in ("inventory", "query"))
     paid_reader.assert_not_called()
 
 
@@ -269,7 +252,7 @@ async def test_workbook_sheet_selector_uses_cached_download_and_excludes_other_s
         )
         fake_llm = FakeLlm(
             [
-                _response(tool_calls=[_plan_call()]),
+                _response(tool_calls=[_prior_call()]),
                 _response(tool_calls=[_tool_call("inventory", "fetch", {"url": urls["/report.xlsx"]})]),
                 _response(
                     tool_calls=[
@@ -284,14 +267,14 @@ async def test_workbook_sheet_selector_uses_cached_download_and_excludes_other_s
                         )
                     ]
                 ),
-                _response(tool_calls=[_tool_call("done", "conclude", {"gap_accounting": _accounting("g1")})]),
+                _response("Report"),
             ]
         )
         result = await run_agentic_loop(
             "system",
             "brief",
             tools,
-            _config(max_steps=5, max_conclude_gate_rejections=0),
+            _config(max_steps=5),
             llm_call=fake_llm,
         )
 
@@ -329,7 +312,7 @@ class _ContinuationLlm:
         )
         step = len(self.calls) - 1
         if step == 0:
-            return _response(tool_calls=[_plan_call()])
+            return _response(tool_calls=[_prior_call()])
         previous_page = next(
             (message for message in reversed(messages) if message.get("tool_call_id", "").startswith("page")), None
         )
@@ -338,7 +321,7 @@ class _ContinuationLlm:
         else:
             match = _CONTINUATION_RE.search(previous_page["content"])
             if match is None:
-                return _response(tool_calls=[_tool_call("done", "conclude", {"gap_accounting": _accounting("g1")})])
+                return _response("Report")
             page_offset = int(match.group("offset"))
         page_id = f"page{len(self.page_ids) + 1}"
         self.page_ids.append(page_id)
@@ -411,7 +394,7 @@ async def test_docx_order_and_dispatch_pagination_preserve_every_character_withi
             "system",
             "brief",
             tools,
-            _config(max_steps=12, max_conclude_gate_rejections=0),
+            _config(max_steps=12),
             llm_call=llm,
         )
 
@@ -419,9 +402,6 @@ async def test_docx_order_and_dispatch_pagination_preserve_every_character_withi
     assert parsed is not None
     complete_text = source_text(select_source_sections(parsed))
     assert _reconstruct_source_pages(result, llm, complete_text) == complete_text
-    assert all(
-        any(passage.text in section.text for section in parsed.sections) for passage in result.delivered_evidence
-    )
     assert complete_text.index("BEFORE TABLE") < complete_text.index("OUTER CELL")
     assert complete_text.index("OUTER CELL") < complete_text.index("NESTED CELL")
     assert complete_text.index("NESTED CELL") < complete_text.index("AFTER TABLE")
@@ -448,29 +428,15 @@ async def test_csv_order_and_dispatch_pagination_preserve_every_character_within
             "system",
             "brief",
             tools,
-            _config(max_steps=12, max_conclude_gate_rejections=0),
+            _config(max_steps=12),
             llm_call=llm,
         )
 
-    parsed = run_cache.local_source_for(urls["/report.zip"])
+    parsed = parse_source(archive, "application/zip")
     assert parsed is not None
     complete_text = source_text(select_source_sections(parsed, member="report.csv"))
     reconstructed = _reconstruct_source_pages(result, llm, complete_text)
     assert reconstructed == complete_text, (len(reconstructed), len(complete_text), llm.page_ids, llm.requested_offsets)
-    section_text = parsed.sections[0].text
-    section_start = complete_text.index(section_text)
-    invalid_passages = []
-    for passage in result.delivered_evidence:
-        start = passage.source_start_char
-        end = passage.source_end_char
-        if start is None or end is None:
-            invalid_passages.append((passage.text, start, end))
-            continue
-        starts_at_line_boundary = start == section_start or section_text[start - section_start - 1] == "\n"
-        ends_at_line_boundary = end == section_start + len(section_text) or section_text[end - section_start] == "\n"
-        if complete_text[start:end] != passage.text or not starts_at_line_boundary or not ends_at_line_boundary:
-            invalid_passages.append((passage.text, start, end, starts_at_line_boundary, ends_at_line_boundary))
-    assert invalid_passages == [], invalid_passages[:5]
     assert hits["/report.zip"] == 1
 
 
@@ -523,7 +489,7 @@ class _ImageEvidenceLlm:
         )
         step = len(self.calls) - 1
         if step == 0:
-            return _response(tool_calls=[_plan_call()])
+            return _response(tool_calls=[_prior_call()])
         if step == 1:
             return _response(tool_calls=[_tool_call("page", "fetch", {"url": self.page_url})])
         if step == 2:
@@ -538,27 +504,8 @@ class _ImageEvidenceLlm:
             view_result = next(message["content"] for message in messages if message.get("tool_call_id") == "view")
             image_id_match = re.search(r"image_id=([0-9a-f]+)", view_result)
             assert image_id_match is not None
-            return _response(
-                tool_calls=[
-                    _tool_call(
-                        "record",
-                        "record_findings",
-                        {
-                            "findings": [
-                                {
-                                    "claim": "The cropped chart region is yellow.",
-                                    "source_url": self.image_url,
-                                    "evidence_kind": "image",
-                                    "image_id": image_id_match.group(1),
-                                    "visual_observation": "The selected right half is yellow.",
-                                    "retrieved_how": "view_image",
-                                }
-                            ]
-                        },
-                    )
-                ]
-            )
-        return _response(tool_calls=[_tool_call("done", "conclude", {"gap_accounting": _accounting("g1")})])
+            return _response("The cropped chart region is yellow.")
+        raise AssertionError(step)
 
 
 def _image_blocks(call: dict[str, Any]) -> list[dict[str, Any]]:
@@ -588,7 +535,7 @@ class _DirectImageLlm:
         )
         step = len(self.calls) - 1
         if step == 0:
-            return _response(tool_calls=[_plan_call()])
+            return _response(tool_calls=[_prior_call()])
         if step == 1:
             return _response(tool_calls=[_tool_call("fetch_direct", "fetch", {"url": self.image_urls[0]})])
 
@@ -622,7 +569,7 @@ class _DirectImageLlm:
                     )
                 ]
             )
-        return _response(tool_calls=[_tool_call("done", "conclude", {"gap_accounting": _accounting("g1")})])
+        return _response("Report")
 
 
 @pytest.mark.asyncio
@@ -649,7 +596,7 @@ async def test_direct_image_tools_deliver_pixels_next_turn_and_share_view_budget
             "system",
             "brief",
             tools,
-            _config(wall_deadline_s=10.0, max_steps=8, max_conclude_gate_rejections=0),
+            _config(wall_deadline_s=10.0, max_steps=8),
             llm_call=llm,
         )
 
@@ -696,7 +643,7 @@ async def test_html_image_lead_is_cropped_and_delivered_to_same_driver_before_vi
             "system",
             "brief",
             tools,
-            _config(max_steps=6, max_conclude_gate_rejections=0),
+            _config(max_steps=6),
             llm_call=llm,
         )
 
@@ -706,8 +653,7 @@ async def test_html_image_lead_is_cropped_and_delivered_to_same_driver_before_vi
     assert (result.image_views[0].width, result.image_views[0].height) == (6, 8)
     assert len(_image_blocks(llm.calls[3])) == 1
     assert llm.calls[3]["tools"] == llm.calls[2]["tools"]
-    assert len(llm.calls) == 5
-    assert result.telemetry.findings_count == 1
+    assert len(llm.calls) == 4
     assert "The cropped chart region is yellow." in result.findings_markdown
     assert "data:image" not in repr(result.transcript)
 

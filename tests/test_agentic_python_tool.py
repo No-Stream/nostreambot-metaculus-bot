@@ -1,127 +1,69 @@
-import hashlib
-import re
-from io import BytesIO
+import asyncio
 from pathlib import Path
-from zipfile import ZipFile
 
 import pytest
 
 from metaculus_bot.research.agentic import python_tool, tools
-from metaculus_bot.research.agentic.fetch_outcomes import PlainFetchResult
-from metaculus_bot.research.agentic.loop import run_agentic_loop
-from metaculus_bot.research.agentic.python_tool import run_python
-from metaculus_bot.research.fetch_ladder import classify, run_cache
-from metaculus_bot.research.fetch_ladder.context import LadderContext
-from metaculus_bot.research.fetch_ladder.policy import GAP_FILL_FETCH_POLICY
-from metaculus_bot.research.source_documents import parse_source
-from tests.agentic_fakes import FakeLlm, loop_config, plan_call, response, tool_call
+from metaculus_bot.research.agentic.python_tool import PythonWorkspace, run_python
 
 
+@pytest.mark.asyncio
 class TestPythonTool:
-    @pytest.mark.asyncio
-    async def test_modeling_without_input_files_does_not_create_citable_evidence(self, tmp_path: Path) -> None:
-        outcome = await run_python("print(2 + 3)", tmp_path, {})
-        assert outcome.status == "ok"
-        assert outcome.evidence_passages == []
-
-    @pytest.mark.asyncio
-    async def test_environment_and_working_directory(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def test_permissions(self, tmp_path: Path, monkeypatch):
         monkeypatch.setenv("SENTINEL_KEY", "secret-value")
-        monkeypatch.setattr(python_tool, "namespaces_available", lambda: False)
-        outcome = await run_python("import os; print(os.getenv('SENTINEL_KEY')); print(os.getcwd())", tmp_path, {})
-        assert "secret-value" not in outcome.content_markdown
-        assert "None" in outcome.content_markdown
-        assert str(tmp_path) in outcome.content_markdown
+        ws = PythonWorkspace(tmp_path / "q")
+        source = ws.save("https://example.org/one", b"4")
+        other = tmp_path / "private"
+        other.write_text("secret")
+        program = f"""
+import os,socket
+assert 'SENTINEL_KEY' not in os.environ
+for operation in (lambda:open({str(other)!r}),lambda:open('/proc/self/environ'),lambda:open('{source}','w'),socket.socket,os.fork):
+    try:
+        operation()
+    except PermissionError:
+        continue
+    raise AssertionError(operation)
+print(open('{source}').read())
+"""
+        result = await run_python(program, ws)
+        assert result.status == "ok", result.content_markdown
+        assert int(result.content_markdown) == 4
 
-    @pytest.mark.asyncio
-    async def test_nonzero_exit_delivers_stderr(self, tmp_path: Path) -> None:
-        outcome = await run_python("import sys; sys.exit('failed computation')", tmp_path, {})
-        assert "failed computation" in outcome.content_markdown
-        assert outcome.status == "error"
-
-    @pytest.mark.asyncio
-    async def test_timeout_and_output_cap(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(python_tool, "namespaces_available", lambda: False)
-        monkeypatch.setattr(python_tool, "PYTHON_TIMEOUT_S", 0.2)
-        timeout = await run_python("import time; time.sleep(10)", tmp_path, {})
+    async def test_timeout_failure_recovery_and_fresh_interpreter(self, tmp_path):
+        ws = PythonWorkspace(tmp_path)
+        timeout = await run_python("import time;time.sleep(5)", ws, timeout_s=0.1)
         assert timeout.status == "error"
-        assert "timed out" in timeout.content_markdown
-        result = await run_python("print('x' * 20000)", tmp_path, {})
-        assert result.truncated
-        assert len(result.content_markdown) < 9000
+        result = await run_python("value=2;open('data','w').write('5');raise ValueError('bad-data')", ws)
+        assert result.status == "error"
+        assert "bad-data" in result.content_markdown
+        result = await run_python("assert 'value' not in globals();print(2+int(open('data').read()))", ws)
+        assert int(result.content_markdown) == 7
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(run_python("import time;time.sleep(5)", ws), timeout=0.15)
+        assert not ws.lock.locked()
 
-    @pytest.mark.asyncio
-    async def test_cached_archive_computation_reaches_finding(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        url = "https://example.com/regions.zip"
-        archive = BytesIO()
-        with ZipFile(archive, "w") as zipped:
-            zipped.writestr("regions.csv", "region,value\nnorth,0\nsouth,0\n")
-        body = archive.getvalue()
-        pending = classify._PendingSource(url, body, 200, "application/zip", "archive")
-        cached_source, _ = classify._parse_and_present_source(
-            pending, LadderContext(query="regions", policy=GAP_FILL_FETCH_POLICY)
-        )
-        source = parse_source(body, "application/zip")
-        run_cache.put(url, cached_source, route="direct")
-        cached = run_cache.source_read_for(url)
-        assert isinstance(cached, run_cache.SourceRead)
-        assert cached.body == body
-        assert cached.retained_bytes == source.retained_bytes + len(body)
-        filename = hashlib.sha256(url.encode()).hexdigest()[:16] + ".zip"
+    async def test_view_plot(self, tmp_path):
+        ws = PythonWorkspace(tmp_path)
+        result = await run_python("import matplotlib.pyplot as p;p.plot([1,2]);p.savefig('plot.png')", ws)
+        assert result.status == "ok", result.content_markdown
+        token = python_tool.workspace.set(ws)
+        try:
+            viewer = next(t for t in tools.build_gap_fill_tools("data") if t.name == "view_image")
+            outcome = await viewer.handler(images=[{"url": "plot.png"}, {"url": "../../hidden.png"}])
+            assert len(outcome.image_views) == 1
+            assert outcome.image_views[0].width > 0
+        finally:
+            python_tool.workspace.reset(token)
 
-        async def fetch_ladder(*args: object, **kwargs: object) -> PlainFetchResult:
-            return PlainFetchResult("ok", "local", "archive inventory", [], url, local_kind="archive")
-
-        monkeypatch.setattr(tools, "_fetch_via_ladder", fetch_ladder)
-        monkeypatch.setattr(python_tool, "namespaces_available", lambda: False)
-        code = f"import os, zipfile; print('cwd=' + os.getcwd()); print(zipfile.ZipFile('{filename}').read('regions.csv').decode()); print('0 of 2 regions')"
-        llm = FakeLlm(
-            [
-                response(tool_calls=[plan_call()]),
-                response(tool_calls=[tool_call("fetch", "fetch", {"url": url})]),
-                response(tool_calls=[tool_call("python", "run_python", {"code": code, "input_files": [filename]})]),
-                response(
-                    tool_calls=[
-                        tool_call(
-                            "record",
-                            "record_findings",
-                            {
-                                "findings": [
-                                    {
-                                        "claim": "0 of 2 regions",
-                                        "evidence_kind": "run_python",
-                                        "evidence_refs": ["ev_1"],
-                                    }
-                                ]
-                            },
-                        )
-                    ]
-                ),
-                response(
-                    tool_calls=[
-                        tool_call(
-                            "done",
-                            "conclude",
-                            {
-                                "gap_accounting": [
-                                    {"gap_id": "g1", "actions_taken": "fetched source", "status": "resolved"}
-                                ]
-                            },
-                        )
-                    ]
-                ),
-            ]
-        )
-        result = await run_agentic_loop(
-            "system", "brief", tools.build_gap_fill_tools("regions"), loop_config(wall_deadline_s=10), llm_call=llm
-        )
-        assert "0 of 2 regions" in result.findings_markdown
-        assert "north,0" in result.findings_markdown
-        assert filename in result.findings_markdown
-        match = re.search(r"cwd=(/[^\n]+)", result.findings_markdown)
-        assert match is not None
-        assert Path(match.group(1)).exists()
-        assert result.continuation_context is not None
-        result.continuation_context.cleanup()
-        assert not Path(match.group(1)).exists()
-        run_cache.clear()
+    async def test_outputs_count_once_and_exhaustion_is_explicit(self, tmp_path, monkeypatch):
+        ws = PythonWorkspace(tmp_path)
+        monkeypatch.setattr(python_tool, "RESEARCH_WORK_BYTES", 65536)
+        first = await run_python("open('x','wb').write(bytes(40000))", ws)
+        assert first.status == "ok"
+        second = await run_python("print('a'*10000)", ws)
+        assert second.status == "ok"
+        last = await run_python("print('a'*30000)", ws)
+        assert last.status == "error"
+        assert last.truncated
+        assert (ws.cwd / "x").stat().st_size == 40000

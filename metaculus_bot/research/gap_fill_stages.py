@@ -94,7 +94,10 @@ async def _run_gap_fill_v2(
             ),
             timeout=_remaining_research_phase_s(time_budget),
         )
-        return findings, False, errors
+        interrupted = (
+            findings.research_loop_result is not None and findings.research_loop_result.exit_cause == "deadline"
+        )
+        return findings, interrupted, errors
     except TimeoutError:
         # A budget cut, not a crash: it protects the prediction POST and is alertable via research_budget_cut_count.
         logger.warning(

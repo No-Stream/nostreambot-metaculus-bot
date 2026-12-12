@@ -19,6 +19,7 @@ from metaculus_bot.research.fetch_ladder import context, direct_fetch, guard, ru
 from metaculus_bot.research.fetch_ladder.policy import LadderPolicy
 from metaculus_bot.research.http_fetch import host_semaphores
 from metaculus_bot.research.resolution_fetch_result import FetchResult, FetchRoute, FetchStatus
+from metaculus_bot.research.workspace import workspace
 
 logger = logging.getLogger(__name__)
 
@@ -284,4 +285,6 @@ async def fetch_url(url: str, *, policy: LadderPolicy, ctx: context.LadderContex
         async with guard._get_session() as session:
             result = await _fetch_one(session, url, host_sems, replace(bound, session=session))
     _store_complete_read(url, result, bound)
+    if (ws := workspace.get(None)) is not None and result.url in ws.latest:
+        ws.latest[url] = ws.latest[result.url]
     return result

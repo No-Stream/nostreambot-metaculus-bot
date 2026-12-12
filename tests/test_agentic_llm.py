@@ -476,7 +476,7 @@ class TestAnthropicCaching:
         call = {
             "id": "toolu_123",
             "type": "function",
-            "function": {"name": "set_research_plan", "arguments": '{"gaps": [{"id": "g1", "question": "why"}]}'},
+            "function": {"name": "private_forecast", "arguments": '{"question_type":"binary","posterior_prob":0.32}'},
         }
         acompletion.side_effect = [
             {
@@ -542,14 +542,14 @@ class TestContinuationLedger:
         assert {row.role for row in role_costs(rows, {"run": QuestionCount(1, "summary")})} == set(roles)
 
 
-_PLAN_ARGUMENTS = {"gaps": [{"id": "g1", "question": "why"}]}
+_INITIAL_FORECAST = {"question_type": "binary", "posterior_prob": 0.32}
 
 
 def _anthropic_reply(turn: int) -> dict[str, Any]:
     if turn == 0:
         content: list[dict[str, Any]] = [
             {"type": "thinking", "thinking": "plan first", "signature": "sig-1"},
-            {"type": "tool_use", "id": "toolu_1", "name": "set_research_plan", "input": _PLAN_ARGUMENTS},
+            {"type": "tool_use", "id": "toolu_1", "name": "private_forecast", "input": _INITIAL_FORECAST},
         ]
         stop_reason = "tool_use"
     else:
@@ -578,7 +578,7 @@ def _openrouter_reply(turn: int) -> dict[str, Any]:
                 {
                     "id": "call_1",
                     "type": "function",
-                    "function": {"name": "set_research_plan", "arguments": json.dumps(_PLAN_ARGUMENTS)},
+                    "function": {"name": "private_forecast", "arguments": json.dumps(_INITIAL_FORECAST)},
                 }
             ],
         }
@@ -621,7 +621,7 @@ class TestWirePayload:
             model=OPUS_FORECASTER.model, route=route, reasoning_effort="high", max_steps=3, wall_deadline_s=30
         )
         result = await run_agentic_loop("system", "brief", [], config)
-        assert result.telemetry.tool_calls == 1
+        assert result.telemetry.pre_forecast == "recorded"
         assert result.continuation_context is not None
         await ContinuationForecaster(OPUS_FORECASTER.model, result.continuation_context).invoke("question")
 
@@ -637,7 +637,7 @@ class TestWirePayload:
             assert "reasoning_effort" not in body
             assert "allowed_openai_params" not in body
             assert body["output_config"]["effort"] == "high"
-            assert {tool["name"] for tool in body["tools"]} >= {"set_research_plan"}
+            assert {tool["name"] for tool in body["tools"]} >= {"private_forecast"}
         replayed = [block for message in wire[1][1]["messages"] for block in _blocks(message)]
         assert {"type": "thinking", "thinking": "plan first", "signature": "sig-1"} in replayed
         assert any(block.get("type") == "tool_result" and block.get("tool_use_id") == "toolu_1" for block in replayed)
@@ -651,7 +651,7 @@ class TestWirePayload:
             assert url.startswith("https://openrouter.ai/")
             assert body["reasoning_effort"] == "high"
             assert body["provider"] == {"only": ["anthropic"], "allow_fallbacks": False}
-            assert {tool["function"]["name"] for tool in body["tools"]} >= {"set_research_plan"}
+            assert {tool["function"]["name"] for tool in body["tools"]} >= {"private_forecast"}
 
 
 def _blocks(message: dict[str, Any]) -> list[dict[str, Any]]:

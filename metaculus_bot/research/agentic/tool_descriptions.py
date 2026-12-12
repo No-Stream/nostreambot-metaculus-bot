@@ -33,54 +33,26 @@ SEARCH_WEB_DESCRIPTION = (
 )
 
 FETCH_DESCRIPTION = (
-    "Fetch a URL and return its main content as concise markdown, plus a list of\n"
-    "outbound links. Handles ordinary pages, JavaScript-heavy pages, PDFs, archives,\n"
-    "workbooks, Word documents, and raster-image discovery. A PDF is read here, in\n"
-    "full text, with `method=pdf_local`, and paginates exactly like a long HTML\n"
-    "page. Content over the size cap is truncated, ending with `[truncated at N\n"
-    "of M chars — call again with start_char=N]`; pass start_char to read the\n"
-    "next window (continuations are served from cache — they are cheap and do not\n"
-    "refetch). Archive and workbook inventories are navigation only: pass the\n"
-    "exact member and sheet names shown to read their content. A direct raster-image\n"
-    "URL delivers its pixels automatically. HTML image leads have pixels-not-read\n"
-    "metadata; call view_image on a lead URL when its pixels matter.\n"
-    "Links in the result are leads you can fetch next.\n"
-    "Use read_document instead only when you need a specific question answered\n"
-    "from inside a long/complex document.\n"
-    f"Do NOT fetch {METACULUS_HOST} or {MANTIC_HOST} URLs — the question brief already reflects them.\n"
-    "FRED economic series, Kalshi and Polymarket market prices, and Yahoo Finance quotes are\n"
-    "already in the research briefing (its financial-data and prediction-market sections) via\n"
-    "their APIs — cite those rather than fetching these hosts as web pages.\n"
-    "Use fred_series or yahoo_history for a different date window, and market_snapshot for current prices.\n"
-    'Example: fetch(url="https://www.ons.gov.uk/releases/gdpquarterly")\n'
-    'Example: fetch(url="https://example.gov/long-report", start_char=12000)'
+    "Open a page, document, dataset, image or archive. Use start_char for the next window of text. "
+    "Use the exact member or sheet name from an inventory to preview one part. "
+    "For full data, use the local file path in run_python even if the preview failed. "
+    "A direct raster image delivers pixels. Use view_image to inspect images linked from a page. "
+    f"The question hosts {METACULUS_HOST} and {MANTIC_HOST} are unavailable. "
+    "For financial series and market prices try fred_series, yahoo_history or market_snapshot."
 )
 
 READ_DOCUMENT_DESCRIPTION = (
-    "Ask a specific question of a specific document, and get back the passages of\n"
-    "it that bear on your `ask`, quoted verbatim with page numbers where the\n"
-    "document has pages (`method=digest_local`). Use it for targeted extraction\n"
-    "from a long or complex document — a 200-page report, a filing, or a parsed\n"
-    "archive/workbook. Use exact member/sheet selectors to narrow local sources.\n"
-    "and for an ordinary web URL where fetch returned status=blocked/js_wall/error and you\n"
-    "still need the content: this tool fetches the page itself, and where it\n"
-    "cannot, a model reads the URL for you instead (`method=document`, slower).\n"
-    "A local archive/Office parser refusal is terminal and never uses that model fallback.\n"
-    "For an archive, select its exact member before a sheet; sheet names are exact.\n"
-    "A direct raster-image URL returns its pixels locally and never uses the model fallback.\n"
-    "A digest with no matching passage means the document does not discuss what\n"
-    "you asked, not that the read failed — try a different ask or another source.\n"
-    "Always pass a precise `ask`: it is what selects the passages.\n"
-    'Example: read_document(url="https://example.gov/report-q2.pdf",\n'
-    '                       ask="What is the reported unemployment rate for May 2026, and what revision to April is stated?")'
+    "Find passages relevant to a specific question in a page, PDF or dataset. "
+    "Select an archive member or sheet by its exact name. A search can miss a relevant passage. "
+    "If local retrieval fails, a remote reader may answer instead. Check the retrieval status. "
+    "Use run_python on a downloaded file to search it yourself or aggregate all rows."
 )
 
 VIEW_IMAGE_DESCRIPTION = (
     "View supported raster images using bytes fetched and retained by the shared\n"
     "fetch ladder. Returns bounded normalized pixels to your next turn plus an\n"
     "image_id and metadata. Optional crop is [left, top, right, bottom] in the\n"
-    "displayed orientation of the original image. Use the image_id when recording\n"
-    "visual evidence. SVG and animated images are unsupported.\n"
+    "displayed orientation. For a saved plot use its relative path as url, e.g. chart.png.\n"
     f"Supply up to {GAP_FILL_IMAGE_MAX_PER_CALL} images as a list of URLs and optional crops.\n"
     'Example: view_image(images=[{"url":"https://example.gov/chart.png"}])'
 )
@@ -149,9 +121,7 @@ _VIEW_IMAGE_PARAMETERS = {
 }
 
 RUN_PYTHON_DESCRIPTION = (
-    "Run Python for modeling or on files delivered by fetch. input_files is optional, but a citable research "
-    "finding requires input_files naming fetched files. Print results and supporting rows. Available packages: "
-    "numpy, pandas, scipy, statsmodels, "
-    "scikit-learn (sklearn), pdfplumber, beautifulsoup4 (bs4), html5lib, pyarrow, polars, matplotlib, tabulate, "
-    "duckdb, and the standard library."
+    "Run Python offline in a fresh interpreter. The working directory persists across calls. Read original files "
+    "at their supplied paths, save scripts and tables here, print results, and inspect saved plots with view_image. "
+    "Includes numpy, pandas, polars, scipy, matplotlib, openpyxl, pyarrow and the standard library."
 )

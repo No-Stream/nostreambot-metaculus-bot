@@ -169,8 +169,6 @@ class TestAgentForecasterProbe:
             per_tool_counts={"run_python": 1},
             cache_read_tokens=20,
             cache_write_tokens=30,
-            lint_rejections=1,
-            provenance_rejections=2,
             wall_s=4.5,
         )
 

@@ -571,7 +571,7 @@ def _gap_fill_tab(forecast: pd.Series, texts: dict[str, object], telemetry: pd.D
         )
     else:
         st.markdown("No ghost forecast was scored for this question.")
-    lines = telemetry[telemetry["marker"] == "gap_fill_v2"]
+    lines = telemetry[telemetry["marker"].isin(["research_session", "gap_fill_v2"])]
     if len(lines):
         with st.expander("The run's gap-fill v2 summary line (raw)"):
             st.json(json.loads(lines.iloc[-1]["payload_json"]))
@@ -583,6 +583,8 @@ def _gap_fill_tab(forecast: pd.Series, texts: dict[str, object], telemetry: pd.D
         for index, message in enumerate(payload.get("transcript") or []):
             with st.expander(f"{index + 1}. {message.get('role', 'message')}"):
                 st.text(str(message.get("content")))
+                if message.get("tool_calls"):
+                    st.json(message["tool_calls"])
 
 
 def _telemetry_tab(telemetry: pd.DataFrame, key: str) -> None:

@@ -121,6 +121,7 @@ LOOP_STATUS_TO_FETCH_STATUS: dict[str, LoopStatusMapping] = {
     "throttled": LoopStatusMapping(
         "throttled", "exact", "the shared 200-body detector preserves this status and the retryable refusal"
     ),
+    "unverified": LoopStatusMapping(None, "ambiguous", "the remote reader could not confirm retrieval"),
     "robots_disallowed": LoopStatusMapping(
         None,
         "ambiguous",
@@ -133,6 +134,7 @@ LOOP_STATUS_TO_FETCH_STATUS: dict[str, LoopStatusMapping] = {
 
 # `document_needed` is a METHOD carried on an `ok` status, so it is read before the table above.
 LOOP_METHOD_TO_FETCH_STATUS: dict[str, LoopStatusMapping] = {
+    "download": LoopStatusMapping(None, "ambiguous", "complete file without a readable preview"),
     DOCUMENT_NEEDED_METHOD: LoopStatusMapping(
         "unsupported_type",
         "ambiguous",

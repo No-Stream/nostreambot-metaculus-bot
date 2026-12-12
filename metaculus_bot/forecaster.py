@@ -120,7 +120,7 @@ _forecaster_task_models: ContextVar[dict[asyncio.Task[Any], str] | None] = Conte
 
 
 CONTINUATION_INSTRUCTION = (
-    "Research and web tools are closed. Use run_python up to {max_calls} times for quantitative modeling, "
+    "Give your private post-research forecast now. Reconsider the initial estimate independently. Research and web tools are closed. Use run_python up to {max_calls} times for quantitative modeling, "
     "simulation or distribution checks if useful, then end with the STRUCTURED FORECAST block.\n\n"
 )
 _CONTINUATION_RESEARCH_REFUSAL = (
@@ -205,9 +205,7 @@ class ContinuationForecaster:
                 try:
                     outcome = await python_tool.run_python(
                         **arguments,
-                        directory=workspace.path,
-                        sources=workspace.sources,
-                        max_output_chars=max_chars,
+                        ws=workspace,
                         timeout_s=timeout,
                     )
                 except TypeError as exc:
@@ -1006,7 +1004,8 @@ class TemplateForecaster(CompactLoggingForecastBot):
         handed_off = False
         try:
             transcript = loop_result.peer_transcript if loop_result else ""
-            member_research = f"{research}\n\n---\n\n{transcript}" if transcript else research
+            briefing = loop_result.briefing if loop_result and loop_result.briefing is not None else research
+            member_research = f"{briefing}\n\n---\n\n{transcript}" if transcript else research
             chart_b64 = self._pull_research_chart(question.id_of_question)
             peer_images = tuple(loop_result.peer_images) if loop_result else ()
             tasks = [
