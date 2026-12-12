@@ -21,9 +21,10 @@ The snapping algorithm:
 
 import logging
 import math
+from typing import Protocol, TypeGuard
 
 import numpy as np
-from forecasting_tools.data_models.numeric_report import NumericDistribution
+from forecasting_tools.data_models.numeric_report import NumericDistribution, Percentile
 from forecasting_tools.data_models.questions import NumericQuestion
 from pydantic import BaseModel
 
@@ -37,6 +38,15 @@ logger = logging.getLogger(__name__)
 # Algorithm-internal constants
 _NEAR_ZERO_EPSILON: float = 1e-12
 _ALPHA_SAFETY_MARGIN: float = 1.1
+
+
+class _PchipDistribution(Protocol):
+    _pchip_cdf_values: list[float]
+    declared_percentiles: list[Percentile]
+
+
+def _has_pchip_cdf_values(distribution: NumericDistribution) -> TypeGuard[_PchipDistribution]:
+    return hasattr(distribution, "_pchip_cdf_values")
 
 
 class OutcomeTypeResult(BaseModel):
@@ -231,10 +241,10 @@ def snap_distribution_to_integers(
         )
         return None
 
-    if not hasattr(distribution, "_pchip_cdf_values"):
+    if not _has_pchip_cdf_values(distribution):
         logger.warning("Discrete snap skipped: distribution is %s (no pchip CDF values)", type(distribution).__name__)
         return None
-    cdf_probs: list[float] = list(distribution._pchip_cdf_values)  # type: ignore[attr-defined]
+    cdf_probs = list(distribution._pchip_cdf_values)
 
     snapped_cdf = snap_cdf_to_integers(
         cdf_values=cdf_probs,

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -11,6 +12,8 @@ from forecasting_tools import GeneralLlm
 from metaculus_bot.aggregation_strategies import AggregationStrategy
 
 logger = logging.getLogger(__name__)
+
+type LlmRole = str | GeneralLlm | list[GeneralLlm] | None
 
 
 @dataclass(slots=True)
@@ -57,7 +60,7 @@ def _pop_single_llm(normalized_llms: dict[str, Any], key: str) -> GeneralLlm | N
 
 def prepare_llm_config(
     *,
-    llms: dict[str, Any] | None,
+    llms: Mapping[str, LlmRole] | None,
     aggregation_strategy: AggregationStrategy,
     predictions_per_report: int,
 ) -> ForecasterSetup:

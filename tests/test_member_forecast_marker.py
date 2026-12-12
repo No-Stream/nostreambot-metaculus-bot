@@ -17,6 +17,7 @@ Three layers, deliberately:
 from __future__ import annotations
 
 import contextlib
+import inspect
 import json
 import logging
 import math
@@ -311,7 +312,7 @@ class TestFormatter:
         """Written on EVERY numeric and date question, so the combine rule is auditable per question:
         a caller cannot leave it out."""
         with pytest.raises(TypeError, match="method"):
-            format_numeric_aggregate_marker(  # type: ignore[call-arg]
+            inspect.signature(format_numeric_aggregate_marker).bind(
                 question_id=651,
                 qtype="date",
                 cdf_size=13,

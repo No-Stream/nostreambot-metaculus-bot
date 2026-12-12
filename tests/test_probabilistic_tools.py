@@ -6,15 +6,19 @@ from typing import Any
 
 import numpy as np
 import pytest
+from forecasting_tools.data_models.numeric_report import Percentile
 from scipy import stats
+from scipy.optimize import OptimizeResult, brentq
 
-from metaculus_bot.numeric.config import STANDARD_PERCENTILES
+from metaculus_bot.numeric.config import STANDARD_PERCENTILES, grid_step_constraints
 from metaculus_bot.probabilistic_tools import (
     DEFAULT_INFORMATIVE_PRIOR_STRENGTH,
     BetaBinomialResult,
     ConsistencyResult,
     GammaFit,
     LognormalFit,
+    MixtureComponent,
+    MixtureOfNormals,
     NormalFit,
     StudentTFit,
     SurvivalResult,
@@ -28,6 +32,7 @@ from metaculus_bot.probabilistic_tools import (
     dirichlet_with_other,
     fit_gamma_from_gaps,
     fit_lognormal_from_percentiles,
+    fit_mixture_from_percentiles,
     fit_normal_from_percentiles,
     fit_student_t_from_percentiles,
     fit_to_standard_percentiles,
@@ -38,12 +43,14 @@ from metaculus_bot.probabilistic_tools import (
     linear_pool,
     linear_pool_options,
     log_pool,
+    mixture_cdf,
     negative_binomial_percentiles,
     noisy_or,
     out_of_bounds_mass,
     percentile_family_consistency,
     percentile_monotonicity_check,
     percentiles_to_metaculus_cdf,
+    percentiles_to_metaculus_cdf_via_mixture,
     poisson_at_least_one,
     poisson_percentiles,
     prob_event_before,
@@ -52,6 +59,11 @@ from metaculus_bot.probabilistic_tools import (
     weibull_prob_event_before,
     weibull_prob_event_before_conditional,
 )
+from metaculus_bot.probabilistic_tools import distributions as dist_mod
+from metaculus_bot.probabilistic_tools import mixtures as mixtures_mod
+from metaculus_bot.probabilistic_tools import survival as survival_mod
+from metaculus_bot.probabilistic_tools._numeric_helpers import resolve_weights
+from metaculus_bot.probabilistic_tools.distributions import eval_cdf
 from tests.conftest import make_mock_numeric_question
 
 
@@ -198,7 +210,11 @@ class TestBaseRateBlend:
 
     def test_unknown_method_raises(self):
         with pytest.raises(ValueError, match="unknown method"):
-            base_rate_blend([0.2, 0.3], method="nope")  # ty: ignore[invalid-argument-type]  # type: ignore[arg-type]
+            # Keep the invalid method value to exercise the runtime guard.
+            base_rate_blend(
+                [0.2, 0.3],
+                method="nope",  # pyright: ignore[reportArgumentType]  # ty: ignore[invalid-argument-type]
+            )
 
 
 class TestImpliedLikelihoodRatio:
@@ -431,8 +447,6 @@ class TestGammaProbEventBefore:
         # (F(t) - F(elapsed)) / (1 - F(elapsed)) overshoots [0, 1] due to
         # float arithmetic. The function must clamp the conditional return
         # rather than letting it leak outside the unit interval.
-        from metaculus_bot.probabilistic_tools import survival as survival_mod
-
         class _FakeGamma:
             @staticmethod
             def cdf(x, a, scale):
@@ -498,8 +512,6 @@ class TestWeibullProbEventBeforeConditional:
         # exponentials matching: exp(-(elapsed/scale)**shape) = 0.0000001 (so
         # F(elapsed) = 0.9999999) and exp(-(total/scale)**shape) = -5e-8 → 0
         # but pre-clamp evaluates as F(total) = 1.00000005.
-        from metaculus_bot.probabilistic_tools import survival as survival_mod
-
         original_exp = math.exp
 
         def _fake_exp(x: float) -> float:
@@ -731,11 +743,12 @@ class TestNoisyOr:
             noisy_or([-0.1])
 
     def test_rejects_unknown_kwargs(self):
-        # F3: noisy_or no longer accepts a weights kwarg. Passing one must
-        # raise TypeError rather than silently degrading the math via the
-        # old non-standard scaling formula.
+        # Rejecting this removed keyword prevents the old scaling behavior from returning.
         with pytest.raises(TypeError):
-            noisy_or([0.1, 0.2], weights=[1.0, 1.0])  # ty: ignore[unknown-argument]  # type: ignore[call-arg]
+            noisy_or(
+                [0.1, 0.2],
+                weights=[1.0, 1.0],  # pyright: ignore[reportCallIssue]  # ty: ignore[unknown-argument]
+            )
 
     def test_stress_many_small_probs(self):
         got = noisy_or([0.1] * 100)
@@ -1145,7 +1158,12 @@ class TestStatedBaseRateConsistency:
 
     def test_invalid_strength_raises(self):
         with pytest.raises(ValueError, match="unknown evidence_strength_max"):
-            stated_base_rate_consistency(0.5, 0.5, "super")  # ty: ignore[invalid-argument-type]  # type: ignore[arg-type]
+            # Keep an unsupported strength to exercise the runtime guard.
+            stated_base_rate_consistency(
+                0.5,
+                0.5,
+                "super",  # pyright: ignore[reportArgumentType]  # ty: ignore[invalid-argument-type]
+            )
 
 
 class TestPercentileMonotonicity:
@@ -1253,9 +1271,6 @@ class TestNelderMeadNonConvergenceRaises:
     def forced_failure_monkeypatch(self, monkeypatch):
         """Force scipy.optimize.minimize (as imported by distributions.py) to
         return a non-success result so each fit function raises."""
-        from scipy.optimize import OptimizeResult
-
-        from metaculus_bot.probabilistic_tools import distributions as dist_mod
 
         def _forced_fail(_objective, x0, **_kwargs):
             fields: dict[str, Any] = {"success": False, "message": "forced", "x": x0, "fun": float("inf"), "nit": 0}
@@ -1367,41 +1382,29 @@ class TestBetaBinomialClosedForm:
 
 class TestNumericHelpersResolveWeights:
     def test_resolve_weights_none_returns_ones(self):
-        from metaculus_bot.probabilistic_tools._numeric_helpers import resolve_weights
-
         w = resolve_weights(None, 4)
         assert w.tolist() == [1.0, 1.0, 1.0, 1.0]
 
     def test_resolve_weights_length_mismatch_raises(self):
-        from metaculus_bot.probabilistic_tools._numeric_helpers import resolve_weights
-
         with pytest.raises(ValueError, match="weights length"):
             resolve_weights([0.5, 0.5], 3)
 
     def test_resolve_weights_negative_raises(self):
-        from metaculus_bot.probabilistic_tools._numeric_helpers import resolve_weights
-
         with pytest.raises(ValueError, match=">= 0"):
             resolve_weights([1.0, -0.5, 0.5], 3)
 
     def test_resolve_weights_zero_sum_raises(self):
-        from metaculus_bot.probabilistic_tools._numeric_helpers import resolve_weights
-
         with pytest.raises(ValueError, match="sum to > 0"):
             resolve_weights([0.0, 0.0], 2)
 
     def test_resolve_weights_preserves_magnitude(self):
         # Weights are returned as-is (not pre-normalized); callers divide by sum.
-        from metaculus_bot.probabilistic_tools._numeric_helpers import resolve_weights
-
         w = resolve_weights([2.0, 4.0, 6.0], 3)
         assert w.tolist() == [2.0, 4.0, 6.0]
 
 
 class TestEvalCdfExported:
     def test_eval_cdf_importable_and_callable(self):
-        from metaculus_bot.probabilistic_tools.distributions import eval_cdf
-
         fit = NormalFit(mu=0.0, sigma=1.0, method="test")
         # Standard normal CDF at 0 is 0.5.
         assert eval_cdf(fit, 0.0) == pytest.approx(0.5, abs=1e-12)
@@ -1409,8 +1412,6 @@ class TestEvalCdfExported:
     def test_eval_cdf_lognormal_nonpositive_returns_zero(self):
         # LognormalFit support excludes x <= 0; eval_cdf returns 0.0 for
         # negative/zero inputs (NOT raise) — preserved semantics from _eval_cdf.
-        from metaculus_bot.probabilistic_tools.distributions import eval_cdf
-
         fit = LognormalFit(mu=0.0, sigma=1.0, method="test")
         assert eval_cdf(fit, -1.0) == 0.0
         assert eval_cdf(fit, 0.0) == 0.0
@@ -1423,8 +1424,6 @@ class TestEvalCdfExported:
 
 class TestMixtureConstruction:
     def test_normalizes_weights_to_sum_to_one(self):
-        from metaculus_bot.probabilistic_tools import MixtureComponent, MixtureOfNormals
-
         mix = MixtureOfNormals(
             (MixtureComponent(weight=2.0, mean=0.0, sd=1.0), MixtureComponent(weight=6.0, mean=0.0, sd=1.0))
         )
@@ -1434,34 +1433,24 @@ class TestMixtureConstruction:
         assert sum(weights) == pytest.approx(1.0, abs=1e-12)
 
     def test_negative_weight_raises(self):
-        from metaculus_bot.probabilistic_tools import MixtureComponent, MixtureOfNormals
-
         with pytest.raises(ValueError, match="negative weight"):
             MixtureOfNormals((MixtureComponent(weight=-0.5, mean=10.0, sd=5.0),))
 
     def test_zero_sd_raises(self):
-        from metaculus_bot.probabilistic_tools import MixtureComponent, MixtureOfNormals
-
         with pytest.raises(ValueError, match="non-positive sd"):
             MixtureOfNormals((MixtureComponent(weight=1.0, mean=10.0, sd=0.0),))
 
     def test_no_components_raises(self):
-        from metaculus_bot.probabilistic_tools import MixtureOfNormals
-
         with pytest.raises(ValueError, match="requires at least one"):
             MixtureOfNormals(())
 
     def test_zero_total_weight_raises(self):
-        from metaculus_bot.probabilistic_tools import MixtureComponent, MixtureOfNormals
-
         with pytest.raises(ValueError, match="total weight must be"):
             MixtureOfNormals((MixtureComponent(weight=0.0, mean=10.0, sd=5.0),))
 
 
 class TestMixtureCDF:
     def test_single_component_matches_scipy_norm(self):
-        from metaculus_bot.probabilistic_tools import MixtureComponent, MixtureOfNormals, mixture_cdf
-
         mix = MixtureOfNormals((MixtureComponent(weight=1.0, mean=0.0, sd=1.0),))
         grid = np.array([-3.0, -2.0, -1.0, 0.0, 1.0, 2.0, 3.0])
         got = mixture_cdf(mix, grid)
@@ -1469,8 +1458,6 @@ class TestMixtureCDF:
         np.testing.assert_allclose(got, expected, atol=1e-12)
 
     def test_three_component_matches_weighted_sum(self):
-        from metaculus_bot.probabilistic_tools import MixtureComponent, MixtureOfNormals, mixture_cdf
-
         comps = (
             MixtureComponent(weight=0.2, mean=68.0, sd=10.0),
             MixtureComponent(weight=0.55, mean=85.0, sd=7.0),
@@ -1483,15 +1470,11 @@ class TestMixtureCDF:
         np.testing.assert_allclose(got, expected, atol=1e-12)
 
     def test_non_finite_grid_raises(self):
-        from metaculus_bot.probabilistic_tools import MixtureComponent, MixtureOfNormals, mixture_cdf
-
         mix = MixtureOfNormals((MixtureComponent(weight=1.0, mean=0.0, sd=1.0),))
         with pytest.raises(ValueError, match="grid must contain only finite"):
             mixture_cdf(mix, np.array([0.0, float("nan"), 1.0]))
 
     def test_empty_grid_raises(self):
-        from metaculus_bot.probabilistic_tools import MixtureComponent, MixtureOfNormals, mixture_cdf
-
         mix = MixtureOfNormals((MixtureComponent(weight=1.0, mean=0.0, sd=1.0),))
         with pytest.raises(ValueError, match="grid must be non-empty"):
             mixture_cdf(mix, np.array([]))
@@ -1500,9 +1483,6 @@ class TestMixtureCDF:
 class TestFitMixtureFromPercentiles:
     def _invert_cdf(self, mix, p: float, lo: float, hi: float) -> float:
         """Numerically invert the mixture CDF at probability p via bisection."""
-        from scipy.optimize import brentq
-
-        from metaculus_bot.probabilistic_tools import mixture_cdf
 
         def f(x: float) -> float:
             return float(mixture_cdf(mix, np.array([x]))[0]) - p
@@ -1510,13 +1490,6 @@ class TestFitMixtureFromPercentiles:
         return float(brentq(f, lo, hi, xtol=1e-10, maxiter=200))
 
     def test_recovers_three_component_mixture(self):
-        from metaculus_bot.probabilistic_tools import (
-            MixtureComponent,
-            MixtureOfNormals,
-            fit_mixture_from_percentiles,
-            mixture_cdf,
-        )
-
         true_mix = MixtureOfNormals(
             (
                 MixtureComponent(weight=0.2, mean=20.0, sd=5.0),
@@ -1538,13 +1511,6 @@ class TestFitMixtureFromPercentiles:
         assert rmse < 0.01, f"RMSE {rmse} should be < 0.01"
 
     def test_single_component_generator_recovered_by_three_component_fit(self):
-        from metaculus_bot.probabilistic_tools import (
-            MixtureComponent,
-            MixtureOfNormals,
-            fit_mixture_from_percentiles,
-            mixture_cdf,
-        )
-
         true_mix = MixtureOfNormals((MixtureComponent(weight=1.0, mean=50.0, sd=10.0),))
         standard_ps = [0.025, 0.05, 0.1, 0.2, 0.4, 0.5, 0.6, 0.8, 0.9, 0.95, 0.975]
         pcts = {p: float(stats.norm.ppf(p, loc=50.0, scale=10.0)) for p in standard_ps}
@@ -1557,8 +1523,6 @@ class TestFitMixtureFromPercentiles:
         assert rmse < 0.02
 
     def test_degenerate_percentiles_fallback(self):
-        from metaculus_bot.probabilistic_tools import fit_mixture_from_percentiles
-
         # All percentiles collapse to the same value — fall back to single-normal.
         pcts = {0.1: 5.0, 0.5: 5.0, 0.9: 5.0}
         fit = fit_mixture_from_percentiles(pcts, n_components=3, seed=0)
@@ -1566,14 +1530,10 @@ class TestFitMixtureFromPercentiles:
         assert len(fit.components) >= 1
 
     def test_n_components_one_raises(self):
-        from metaculus_bot.probabilistic_tools import fit_mixture_from_percentiles
-
         with pytest.raises(ValueError, match="n_components must be"):
             fit_mixture_from_percentiles({0.1: 1.0, 0.5: 2.0, 0.9: 3.0}, n_components=1, seed=0)
 
     def test_n_components_five_raises(self):
-        from metaculus_bot.probabilistic_tools import fit_mixture_from_percentiles
-
         with pytest.raises(ValueError, match="n_components must be"):
             fit_mixture_from_percentiles({0.1: 1.0, 0.5: 2.0, 0.9: 3.0}, n_components=5, seed=0)
 
@@ -1581,13 +1541,6 @@ class TestFitMixtureFromPercentiles:
         # F10: bimodal generator with widely separated modes is brittle for
         # single-seed L-BFGS-B from a centered start. Multi-start (best of 5
         # seeds by SSE) should consistently recover the true CDF.
-        from metaculus_bot.probabilistic_tools import (
-            MixtureComponent,
-            MixtureOfNormals,
-            fit_mixture_from_percentiles,
-            mixture_cdf,
-        )
-
         true_mix = MixtureOfNormals(
             (
                 MixtureComponent(weight=0.5, mean=30.0, sd=5.0),
@@ -1595,7 +1548,6 @@ class TestFitMixtureFromPercentiles:
             )
         )
         # Numerically invert to declared percentiles.
-        from scipy.optimize import brentq
 
         def _invert(p: float) -> float:
             def f(x: float) -> float:
@@ -1623,14 +1575,6 @@ class TestFitMixtureFromPercentiles:
         # fit_mixture_from_percentiles must fall back to the single-normal
         # safety net (median + IQR/1.349 etc.) rather than returning a
         # broken MixtureOfNormals.
-        from scipy.optimize import OptimizeResult
-
-        from metaculus_bot.probabilistic_tools import (
-            MixtureOfNormals,
-            fit_mixture_from_percentiles,
-        )
-        from metaculus_bot.probabilistic_tools import mixtures as mixtures_mod
-
         def _always_fail(objective, x0, **kwargs):
             fields: dict[str, Any] = {"success": False, "message": "forced", "x": x0, "fun": float("inf"), "nit": 0}
             return OptimizeResult(**fields)
@@ -1651,14 +1595,6 @@ class TestFitMixtureFromPercentiles:
         # cannot run. The secondary fallback (mean+std of values, ddof=0)
         # must produce a valid MixtureOfNormals with sd > 0 rather than
         # raising.
-        from scipy.optimize import OptimizeResult
-
-        from metaculus_bot.probabilistic_tools import (
-            MixtureOfNormals,
-            fit_mixture_from_percentiles,
-        )
-        from metaculus_bot.probabilistic_tools import mixtures as mixtures_mod
-
         def _always_fail(objective, x0, **kwargs):
             fields: dict[str, Any] = {"success": False, "message": "forced", "x": x0, "fun": float("inf"), "nit": 0}
             return OptimizeResult(**fields)
@@ -1681,11 +1617,6 @@ class TestFitMixtureFromPercentiles:
         # optimizer fails AND no valid IQR is available AND std-of-values is
         # zero (all percentiles map to the same value), sd must collapse to
         # a positive floor (max(|mean| * 0.1, 1e-6)) rather than 0.
-        from scipy.optimize import OptimizeResult
-
-        from metaculus_bot.probabilistic_tools import fit_mixture_from_percentiles
-        from metaculus_bot.probabilistic_tools import mixtures as mixtures_mod
-
         def _always_fail(objective, x0, **kwargs):
             fields: dict[str, Any] = {"success": False, "message": "forced", "x": x0, "fun": float("inf"), "nit": 0}
             return OptimizeResult(**fields)
@@ -1702,14 +1633,6 @@ class TestFitMixtureFromPercentiles:
     def test_subthreshold_sd_falls_back_to_single_normal(self, monkeypatch):
         # F10: when every seed's optimizer reports success but produces an sd
         # below _MIN_FIT_SD, fall back to the single-normal safety net.
-        from scipy.optimize import OptimizeResult
-
-        from metaculus_bot.probabilistic_tools import (
-            MixtureOfNormals,
-            fit_mixture_from_percentiles,
-        )
-        from metaculus_bot.probabilistic_tools import mixtures as mixtures_mod
-
         # 3 components, each with log_sd=-50 (sd ≈ 1.9e-22 << _MIN_FIT_SD=1e-9).
         n = 3
         bad_log_sd = -50.0
@@ -1729,14 +1652,6 @@ class TestFitMixtureFromPercentiles:
 
 class TestPercentilesToMetaculusCdfViaMixture:
     def test_closed_bounds_produces_201_point_cdf(self):
-        from forecasting_tools.data_models.numeric_report import Percentile
-
-        from metaculus_bot.probabilistic_tools import (
-            MixtureComponent,
-            MixtureOfNormals,
-            percentiles_to_metaculus_cdf_via_mixture,
-        )
-
         mix = MixtureOfNormals(
             (
                 MixtureComponent(weight=0.3, mean=25.0, sd=8.0),
@@ -1761,12 +1676,6 @@ class TestPercentilesToMetaculusCdfViaMixture:
         assert values[-1] == pytest.approx(100.0)
 
     def test_open_bounds_respected(self):
-        from metaculus_bot.probabilistic_tools import (
-            MixtureComponent,
-            MixtureOfNormals,
-            percentiles_to_metaculus_cdf_via_mixture,
-        )
-
         mix = MixtureOfNormals(
             (
                 MixtureComponent(weight=0.5, mean=30.0, sd=5.0),
@@ -1789,12 +1698,6 @@ class TestPercentilesToMetaculusCdfViaMixture:
         excess onto higher bins. The builder must pass ``grid_step_constraints(num_points)``
         instead, letting the peak stand while still honouring the grid's min-step.
         """
-        from metaculus_bot.numeric.config import grid_step_constraints
-        from metaculus_bot.probabilistic_tools import (
-            MixtureComponent,
-            MixtureOfNormals,
-            percentiles_to_metaculus_cdf_via_mixture,
-        )
 
         # Nearly all mass inside the single bin [-0.5, 0.5] of a 9-point grid on [-0.5, 7.5].
         mix = MixtureOfNormals((MixtureComponent(weight=1.0, mean=0.0, sd=0.25),))

@@ -26,8 +26,11 @@ import pytest
 import requests
 from forecasting_tools import BinaryQuestion, GeneralLlm, ReasonedPrediction
 from forecasting_tools.data_models.data_organizer import PredictionTypes
+from forecasting_tools.helpers import metaculus_client as ft_metaculus_client
+from forecasting_tools.helpers.metaculus_client import MetaculusClient
 
 from main import TemplateForecaster
+from metaculus_bot import publish_hardening
 from metaculus_bot.aggregation_strategies import AggregationStrategy
 from metaculus_bot.publish_hardening import reset_publish_attempt_failures
 
@@ -73,7 +76,7 @@ def mock_binary_question() -> MagicMock:
     return question
 
 
-def _make_bot(mock_llm: MagicMock, *, n_forecasters: int = 4, **kwargs) -> TemplateForecaster:
+def _make_bot(mock_llm: GeneralLlm, *, n_forecasters: int = 4, **kwargs) -> TemplateForecaster:
     llms_config = {
         "forecasters": [mock_llm] * n_forecasters,
         "summarizer": "mock_summarizer_model",
@@ -109,7 +112,7 @@ async def test_abort_with_three_or_more_forecasters_publishes(monkeypatch, mock_
         await asyncio.sleep(10)
         return ReasonedPrediction(prediction_value=0.5, reasoning="never")
 
-    bot._forecaster_with_soft_deadline = mixed
+    monkeypatch.setattr(bot, "_forecaster_with_soft_deadline", mixed)
 
     # The min-forecasters guard would normally pass with 3/4; the abort then
     # carries through to a non-stacking path (MEAN). Since the bot was
@@ -140,7 +143,7 @@ async def test_abort_with_fewer_than_min_forecasters_skips_publish(monkeypatch, 
         await asyncio.sleep(10)
         return ReasonedPrediction(prediction_value=0.5, reasoning="never")
 
-    bot._forecaster_with_soft_deadline = mixed
+    monkeypatch.setattr(bot, "_forecaster_with_soft_deadline", mixed)
 
     assert bot._questions_failed_to_publish == 0
     with pytest.raises((RuntimeError, ExceptionGroup)):  # 3.11+ builtin
@@ -178,7 +181,7 @@ async def test_tight_budget_skips_stacking_forces_fallback_base_mean(
     async def fast(*args, **kwargs) -> ReasonedPrediction[PredictionTypes]:
         return ReasonedPrediction(prediction_value=0.6, reasoning="ok")
 
-    bot._forecaster_with_soft_deadline = fast
+    monkeypatch.setattr(bot, "_forecaster_with_soft_deadline", fast)
 
     # _aggregate_predictions invocation in non-stacking path should set
     # pipeline outcomes to "fallback_base_mean" via our gate. Our skip path sets
@@ -224,7 +227,7 @@ async def test_tight_budget_under_stacking_forces_fallback_mean(monkeypatch, moc
     async def fast(*args, **kwargs) -> ReasonedPrediction[PredictionTypes]:
         return ReasonedPrediction(prediction_value=0.6, reasoning="ok")
 
-    bot._forecaster_with_soft_deadline = fast
+    monkeypatch.setattr(bot, "_forecaster_with_soft_deadline", fast)
 
     await bot._research_and_make_predictions(mock_binary_question)
     assert bot._pipeline.outcomes.get(mock_binary_question.id_of_question) == "fallback_mean"
@@ -237,7 +240,6 @@ async def test_tight_budget_under_stacking_forces_fallback_mean(monkeypatch, moc
 
 def test_publish_hardening_retries_on_timeout_and_succeeds(monkeypatch):
     """First call times out, retry succeeds: net effect is success, one warning."""
-    from metaculus_bot import publish_hardening
 
     # Reset sentinel + use small budgets.
     monkeypatch.setattr("metaculus_bot.publish_hardening.PUBLISH_POST_TIMEOUT", 0.05)
@@ -259,7 +261,6 @@ def test_publish_hardening_retries_on_timeout_and_succeeds(monkeypatch):
 
 def test_publish_hardening_gives_up_after_retry_exhausted(monkeypatch):
     """Both attempts time out: outermost call raises TimeoutError."""
-    from metaculus_bot import publish_hardening
 
     monkeypatch.setattr("metaculus_bot.publish_hardening.PUBLISH_POST_TIMEOUT", 0.05)
     monkeypatch.setattr("metaculus_bot.publish_hardening.PUBLISH_POST_RETRIES", 1)
@@ -279,7 +280,6 @@ def test_publish_hardening_gives_up_after_retry_exhausted(monkeypatch):
 
 def test_publish_hardening_retries_on_request_exception(monkeypatch):
     """Connection error: retried, succeeds on 2nd attempt."""
-    from metaculus_bot import publish_hardening
 
     monkeypatch.setattr("metaculus_bot.publish_hardening.PUBLISH_POST_RETRIES", 1)
 
@@ -298,9 +298,6 @@ def test_publish_hardening_retries_on_request_exception(monkeypatch):
 
 def test_publish_hardening_idempotent(monkeypatch):
     """apply_publish_hardening is a no-op the second time."""
-    from forecasting_tools.helpers.metaculus_client import MetaculusClient
-
-    from metaculus_bot import publish_hardening
 
     # Use monkeypatch to capture + restore each method (and the sentinel) so the
     # real MetaculusClient class is unpatched at test exit. monkeypatch.setattr
@@ -341,9 +338,6 @@ def test_publish_hardening_patches_shared_prediction_helper_not_public_wrappers(
     bind ``self`` to ``cls`` and break the bot's instance calls), so two distinct
     clients both route through it with ``self`` bound correctly.
     """
-    from forecasting_tools.helpers.metaculus_client import MetaculusClient
-
-    from metaculus_bot import publish_hardening
 
     # Pin the fix: the patch table targets the shared private helper, not the
     # public prediction wrappers. This is the crux of the double-retry fix.
@@ -401,9 +395,6 @@ def test_publish_hardening_unwraps_upstream_retry_so_it_is_the_single_layer(monk
     exactly once per OUTER attempt — proving the upstream retry loop was stripped
     (otherwise the inner would fire outer_attempts * upstream_attempts times).
     """
-    from forecasting_tools.helpers.metaculus_client import MetaculusClient
-
-    from metaculus_bot import publish_hardening
 
     monkeypatch.setattr("metaculus_bot.publish_hardening.PUBLISH_POST_TIMEOUT", 0.5)
     monkeypatch.setattr("metaculus_bot.publish_hardening.PUBLISH_POST_RETRIES", 1)
@@ -475,9 +466,6 @@ def test_publish_hardening_forces_socket_timeout(monkeypatch):
     ``tests/test_publish_hardening_concurrency.py``; here we pin the behavior that
     matters to a POST: the tighter timeout wins over the one upstream supplies.
     """
-    from forecasting_tools.helpers import metaculus_client as ft_metaculus_client
-
-    from metaculus_bot import publish_hardening
 
     captured_kwargs: list[dict] = []
 
@@ -532,9 +520,6 @@ def test_publish_hardening_bounds_hung_request_via_socket_timeout(monkeypatch):
     than per call (see ``_install_post_timeout_override``), so this drives the
     install and then the wrapper, in the order production does.
     """
-    from forecasting_tools.helpers import metaculus_client as ft_metaculus_client
-
-    from metaculus_bot import publish_hardening
 
     monkeypatch.setattr("metaculus_bot.publish_hardening.PUBLISH_POST_TIMEOUT", 0.5)
     monkeypatch.setattr("metaculus_bot.publish_hardening.PUBLISH_POST_RETRIES", 0)

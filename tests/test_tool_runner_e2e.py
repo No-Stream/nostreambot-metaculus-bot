@@ -36,6 +36,7 @@ from forecasting_tools import (
     PredictedOptionList,
     ReasonedPrediction,
 )
+from forecasting_tools.data_models.data_organizer import PredictionTypes
 from forecasting_tools.data_models.multiple_choice_report import PredictedOption
 from forecasting_tools.data_models.numeric_report import Percentile
 
@@ -186,15 +187,17 @@ def _numeric_percentiles_rationale(model_name: str, family: str, declared: dict[
 
 def _make_binary_reasoned_predictions(
     posteriors: list[float], priors: list[float], k_n_pairs: list[tuple[int, int]]
-) -> tuple[list[float], list[ReasonedPrediction[float]]]:
+) -> tuple[list[PredictionTypes], list[ReasonedPrediction[PredictionTypes]]]:
     rationales = [
         _binary_rationale(f"m{i + 1}", post, pri, kn[0], kn[1])
         for i, (post, pri, kn) in enumerate(zip(posteriors, priors, k_n_pairs, strict=False))
     ]
-    reasoned = [
-        ReasonedPrediction(prediction_value=post, reasoning=r) for post, r in zip(posteriors, rationales, strict=False)
-    ]
-    return posteriors, reasoned
+    prediction_values: list[PredictionTypes] = []
+    reasoned: list[ReasonedPrediction[PredictionTypes]] = []
+    for posterior, rationale in zip(posteriors, rationales, strict=False):
+        prediction_values.append(posterior)
+        reasoned.append(ReasonedPrediction[PredictionTypes](prediction_value=posterior, reasoning=rationale))
+    return prediction_values, reasoned
 
 
 # ---------------------------------------------------------------------------
@@ -301,10 +304,10 @@ class TestBinaryStackingCrossModelAggregation:
             patch("metaculus_bot.stacking.extract_numeric", new=capture.extract_outcome),
         ):
             aggregated = await bot._aggregate_predictions(
-                posteriors,  # type: ignore[arg-type]
+                posteriors,
                 question,
                 research="research",
-                reasoned_predictions=reasoned,  # type: ignore[arg-type]  # list invariance: float ∈ PredictionTypes
+                reasoned_predictions=reasoned,
                 aggregated_tool_output=tool_output,
             )
 
@@ -346,10 +349,10 @@ class TestBinaryStackingCrossModelAggregation:
             patch("metaculus_bot.stacking.extract_numeric", new=capture.extract_outcome),
         ):
             await bot._aggregate_predictions(
-                posteriors,  # type: ignore[arg-type]
+                posteriors,
                 question,
                 research="research",
-                reasoned_predictions=reasoned,  # type: ignore[arg-type]  # list invariance: float ∈ PredictionTypes
+                reasoned_predictions=reasoned,
                 aggregated_tool_output=tool_output,
             )
 
@@ -433,17 +436,16 @@ class TestNumericStackingCrossModelAggregation:
         # Build NumericDistributions to feed _aggregate_predictions via the
         # same pipeline main.py uses on the percentile path.
 
-        numeric_predictions = []
+        numeric_predictions: list[PredictionTypes] = []
         for declared in _NUMERIC_DECLARED.values():
             pcts = _percentile_objs_from(declared)
             sanitized, zero_point = sanitize_percentiles(pcts, question)
             pred = build_numeric_distribution(sanitized, question, zero_point)
             numeric_predictions.append(pred)
 
-        reasoned = [
-            ReasonedPrediction(prediction_value=p, reasoning=r)
-            for p, r in zip(numeric_predictions, rationales, strict=False)
-        ]
+        reasoned: list[ReasonedPrediction[PredictionTypes]] = []
+        for prediction, rationale in zip(numeric_predictions, rationales, strict=False):
+            reasoned.append(ReasonedPrediction[PredictionTypes](prediction_value=prediction, reasoning=rationale))
 
         capture = _PromptCapture(
             stacker_response="Percentile 50: 45.0",
@@ -465,7 +467,7 @@ class TestNumericStackingCrossModelAggregation:
             patch("metaculus_bot.stacking.extract_numeric", new=capture.extract_outcome),
         ):
             await bot._aggregate_predictions(
-                numeric_predictions,  # type: ignore[arg-type]
+                numeric_predictions,
                 question,
                 research="research",
                 reasoned_predictions=reasoned,
@@ -491,20 +493,20 @@ class TestMcStackingCrossModelAggregation:
         ]
         rationales = [_mc_rationale(f"m{i + 1}", p) for i, p in enumerate(probs_per_forecaster)]
 
-        prediction_values = [
-            PredictedOptionList(
-                predicted_options=[
-                    PredictedOption(option_name="Red", probability=p["Red"]),
-                    PredictedOption(option_name="Blue", probability=p["Blue"]),
-                    PredictedOption(option_name="Green", probability=p["Green"]),
-                ]
+        prediction_values: list[PredictionTypes] = []
+        for probabilities in probs_per_forecaster:
+            prediction_values.append(
+                PredictedOptionList(
+                    predicted_options=[
+                        PredictedOption(option_name="Red", probability=probabilities["Red"]),
+                        PredictedOption(option_name="Blue", probability=probabilities["Blue"]),
+                        PredictedOption(option_name="Green", probability=probabilities["Green"]),
+                    ]
+                )
             )
-            for p in probs_per_forecaster
-        ]
-        reasoned = [
-            ReasonedPrediction(prediction_value=v, reasoning=r)
-            for v, r in zip(prediction_values, rationales, strict=False)
-        ]
+        reasoned: list[ReasonedPrediction[PredictionTypes]] = []
+        for prediction, rationale in zip(prediction_values, rationales, strict=False):
+            reasoned.append(ReasonedPrediction[PredictionTypes](prediction_value=prediction, reasoning=rationale))
 
         capture = _PromptCapture(
             stacker_response="Red: 50%, Blue: 30%, Green: 20%",
@@ -532,10 +534,10 @@ class TestMcStackingCrossModelAggregation:
             patch("metaculus_bot.stacking.extract_numeric", new=capture.extract_outcome),
         ):
             await bot._aggregate_predictions(
-                prediction_values,  # type: ignore[arg-type]
+                prediction_values,
                 question,
                 research="research",
-                reasoned_predictions=reasoned,  # type: ignore[arg-type]  # list invariance: PredictedOptionList ∈ PredictionTypes
+                reasoned_predictions=reasoned,
                 aggregated_tool_output=tool_output,
             )
 

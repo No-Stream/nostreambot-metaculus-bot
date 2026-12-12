@@ -7,7 +7,6 @@ import json
 import logging
 import re
 import socket
-import sys
 from collections.abc import Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -19,6 +18,8 @@ from urllib.parse import urlsplit
 
 import aiohttp
 import pytest
+from asknews_sdk.errors import ConcurrencyLimitExceededError, ForbiddenError, RateLimitExceededError
+from google.genai import errors as genai_errors
 from google.genai import types as genai_types
 from PIL import Image
 from pypdf import PdfWriter
@@ -81,6 +82,7 @@ from metaculus_bot.research.resolution_fetch_result import (
 from metaculus_bot.research.robots_policy import robots_txt_url
 from metaculus_bot.research.wayback import wayback_snapshot_url
 from scripts.telemetry.markers import MARKER_SPECS, qid_from_ref
+from tests.asknews_fakes import asknews_error
 from tests.playwright_fakes import FakeChromium, FakePage, FakePlaywrightManager, install_fake_playwright
 from tests.resolution_source_fakes import _escape_config, _fake_render, _impersonated, fake_impersonated_fetch
 from tests.test_document_text import build_text_pdf
@@ -353,10 +355,8 @@ def _patch_async_exa(monkeypatch: pytest.MonkeyPatch, searcher: MagicMock) -> li
         async def search(self, **kwargs: Any) -> Any:
             return searcher(**kwargs)
 
-    monkeypatch.setitem(sys.modules, "exa_py", SimpleNamespace(AsyncExa=FakeAsyncExa))
-    monkeypatch.setitem(
-        sys.modules, "httpx", SimpleNamespace(AsyncClient=lambda **kwargs: _FakeHttpxAsyncClient(captured, **kwargs))
-    )
+    monkeypatch.setattr(tool_backends.exa_py, "AsyncExa", FakeAsyncExa)
+    monkeypatch.setattr(tool_backends.httpx, "AsyncClient", lambda **kwargs: _FakeHttpxAsyncClient(captured, **kwargs))
     return captured
 
 
@@ -365,8 +365,8 @@ async def test_search_web_retries_then_success(monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setenv("EXA_API_KEY", "key")
     searcher = MagicMock(
         side_effect=[
-            RuntimeError("429 too many requests"),
-            RuntimeError("rate limit"),
+            ValueError("Request failed with status code 429: too many requests"),
+            ValueError("Request failed with status code 429: rate limit"),
             SimpleNamespace(results=[SimpleNamespace(title="Recovered", url="https://example.com", highlights=[])]),
         ]
     )
@@ -386,7 +386,7 @@ async def test_search_web_retries_then_success(monkeypatch: pytest.MonkeyPatch) 
 @pytest.mark.asyncio
 async def test_search_web_retries_exhausted(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("EXA_API_KEY", "key")
-    searcher = MagicMock(side_effect=RuntimeError("429 too many requests"))
+    searcher = MagicMock(side_effect=ValueError("Request failed with status code 429: too many requests"))
 
     monkeypatch.setattr("asyncio.sleep", AsyncMock())
     _patch_async_exa(monkeypatch, searcher)
@@ -395,6 +395,15 @@ async def test_search_web_retries_exhausted(monkeypatch: pytest.MonkeyPatch) -> 
 
     assert outcome.status == "error"
     assert searcher.call_count == 3
+
+
+@pytest.mark.asyncio
+async def test_search_web_propagates_unexpected_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("EXA_API_KEY", "key")
+    monkeypatch.setattr(agentic_tools, "_call_exa_search", AsyncMock(side_effect=AssertionError("invalid state")))
+
+    with pytest.raises(AssertionError, match="invalid state"):
+        await agentic_tools.search_web("query")
 
 
 @pytest.mark.asyncio
@@ -479,7 +488,7 @@ async def test_search_news_happy_path_uses_gate_and_semaphore(monkeypatch: pytes
 
     monkeypatch.setattr("metaculus_bot.research.providers._ASKNEWS_GLOBAL_SEMAPHORE", RecordingSemaphore())
     monkeypatch.setattr("metaculus_bot.research.providers._asknews_rate_gate", gate)
-    monkeypatch.setitem(sys.modules, "asknews_sdk", SimpleNamespace(AsyncAskNewsSDK=lambda **_: FakeSdk()))
+    monkeypatch.setattr(tool_backends.asknews_sdk, "AsyncAskNewsSDK", lambda **_: FakeSdk())
 
     outcome = await agentic_tools.search_news("query")
 
@@ -508,8 +517,10 @@ def _patch_asknews_env(monkeypatch: pytest.MonkeyPatch, search_news_mock: AsyncM
     monkeypatch.setenv("ASKNEWS_CLIENT_ID", "id")
     monkeypatch.setenv("ASKNEWS_SECRET", "secret")
     monkeypatch.setattr("metaculus_bot.research.providers._asknews_rate_gate", AsyncMock())
-    monkeypatch.setitem(
-        sys.modules, "asknews_sdk", SimpleNamespace(AsyncAskNewsSDK=lambda **_: _FakeAskNewsSdk(search_news_mock))
+    monkeypatch.setattr(
+        tool_backends.asknews_sdk,
+        "AsyncAskNewsSDK",
+        lambda **_: _FakeAskNewsSdk(search_news_mock),
     )
     sleep_mock = AsyncMock()
     monkeypatch.setattr("asyncio.sleep", sleep_mock)
@@ -520,7 +531,7 @@ def _patch_asknews_env(monkeypatch: pytest.MonkeyPatch, search_news_mock: AsyncM
 async def test_asknews_search_retries_rate_limit_then_succeeds(monkeypatch: pytest.MonkeyPatch) -> None:
     search_news = AsyncMock(
         side_effect=[
-            RuntimeError("429 too many requests"),
+            asknews_error(RateLimitExceededError, "429 too many requests"),
             SimpleNamespace(as_dicts=[{"eng_title": "Recovered article"}]),
         ]
     )
@@ -539,7 +550,7 @@ async def test_asknews_search_retries_rate_limit_then_succeeds(monkeypatch: pyte
 async def test_asknews_search_retries_concurrency_limit_then_succeeds(monkeypatch: pytest.MonkeyPatch) -> None:
     search_news = AsyncMock(
         side_effect=[
-            RuntimeError("concurrency limit exceeded for plan"),
+            asknews_error(ConcurrencyLimitExceededError, "concurrency limit exceeded for plan"),
             SimpleNamespace(as_dicts=[{"eng_title": "Recovered article"}]),
         ]
     )
@@ -564,15 +575,6 @@ async def test_asknews_search_non_retryable_error_raises_immediately(monkeypatch
     assert sleep_mock.await_count == 0
 
 
-class _FakeAskNewsForbiddenError(Exception):
-    """Stand-in for ``asknews_sdk.errors.ForbiddenError`` — matched by class name."""
-
-
-# ``is_asknews_subscription_error`` keys on the class-name substring, so rename the
-# attribute to the SDK's real class name (same trick as tests/test_research_providers.py).
-_FakeAskNewsForbiddenError.__name__ = "ForbiddenError"
-
-
 @pytest.mark.asyncio
 async def test_asknews_search_subscription_inactive_raises_on_first_attempt(
     monkeypatch: pytest.MonkeyPatch,
@@ -584,12 +586,12 @@ async def test_asknews_search_subscription_inactive_raises_on_first_attempt(
     out of GAP_FILL_V2_WALL_DEADLINE. The primary provider's ``_is_retryable`` never
     retried it; this asserts the agentic path matches that policy.
     """
-    subscription_exc = _FakeAskNewsForbiddenError("403011 - subscription is not currently active")
+    subscription_exc = asknews_error(ForbiddenError, "subscription is not currently active", code=403011)
     assert research_providers.is_asknews_subscription_error(subscription_exc) is True
     search_news = AsyncMock(side_effect=subscription_exc)
     sleep_mock = _patch_asknews_env(monkeypatch, search_news)
 
-    with pytest.raises(_FakeAskNewsForbiddenError, match="403011"):
+    with pytest.raises(ForbiddenError, match="403011"):
         await agentic_tools._call_asknews_search("query")
 
     assert search_news.await_count == 1
@@ -599,10 +601,10 @@ async def test_asknews_search_subscription_inactive_raises_on_first_attempt(
 @pytest.mark.asyncio
 async def test_asknews_search_rate_limit_exhausts_retries_and_raises(monkeypatch: pytest.MonkeyPatch) -> None:
     tries = max(1, int(agentic_tools.ASKNEWS_MAX_TRIES))
-    search_news = AsyncMock(side_effect=RuntimeError("429 too many requests"))
+    search_news = AsyncMock(side_effect=asknews_error(RateLimitExceededError, "429 too many requests"))
     sleep_mock = _patch_asknews_env(monkeypatch, search_news)
 
-    with pytest.raises(RuntimeError, match="429"):
+    with pytest.raises(RateLimitExceededError, match="429"):
         await agentic_tools._call_asknews_search("query")
 
     assert search_news.await_count == tries
@@ -1162,7 +1164,7 @@ class TestFetchDirectTerminalStatuses:
     @pytest.mark.asyncio
     async def test_transport_error_is_reported_not_raised(self, monkeypatch: pytest.MonkeyPatch) -> None:
         class _RaisingSession(_FakeSession):
-            def get(self, url: str, *, allow_redirects: bool = False, **kwargs: Any):  # type: ignore[override]
+            def get(self, url: str, *, allow_redirects: bool = False, **kwargs: Any):
                 del kwargs
                 self.calls.append((url, allow_redirects))
                 raise aiohttp.ClientConnectorError(MagicMock(), OSError("refused"))
@@ -1651,6 +1653,22 @@ async def test_read_document_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
         agentic_tools,
         "_run_document_read_sync",
         MagicMock(return_value=("late result", 1, ["URL_RETRIEVAL_STATUS_SUCCESS"])),
+    )
+
+    outcome = await agentic_tools.read_document("https://example.com/file.pdf", "What does it say?")
+
+    assert outcome.status == "error"
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("_no_local_document")
+async def test_read_document_converts_genai_api_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GOOGLE_API_KEY", "key")
+    monkeypatch.setattr("asyncio.to_thread", AsyncMock(side_effect=lambda fn, *args, **kwargs: fn(*args, **kwargs)))
+    monkeypatch.setattr(
+        agentic_tools,
+        "_run_document_read_sync",
+        MagicMock(side_effect=genai_errors.APIError(503, {"message": "service unavailable"})),
     )
 
     outcome = await agentic_tools.read_document("https://example.com/file.pdf", "What does it say?")

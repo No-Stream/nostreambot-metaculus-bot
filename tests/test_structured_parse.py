@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import time
 from datetime import UTC, datetime
+from typing import get_args, get_origin
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -353,7 +354,9 @@ class TestListWrapperTable:
     def test_every_wrapper_field_is_the_list_of_its_item_type(self) -> None:
         assert set(sp._LIST_WRAPPERS) == {Percentile, IsoDatePercentile, OptionProbability, BinProbability}
         for item_type, (wrapper, list_field) in sp._LIST_WRAPPERS.items():
-            assert wrapper.model_fields[list_field].annotation == list[item_type], (item_type, wrapper, list_field)
+            annotation = wrapper.model_fields[list_field].annotation
+            assert get_origin(annotation) is list
+            assert get_args(annotation) == (item_type,), (item_type, wrapper, list_field)
 
     def test_a_non_list_or_unknown_item_type_has_no_wrapper(self) -> None:
         assert sp._get_wrapper_type(BinaryPrediction) is None

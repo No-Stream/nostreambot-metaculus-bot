@@ -37,7 +37,7 @@ import logging
 import re
 import sys
 from collections import Counter
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from itertools import islice
 from pathlib import Path
@@ -68,9 +68,10 @@ LOOP_TRANSCRIPT_FIELD = "gap_fill_v2"
 LOOP_FETCH_TOOLS = ("fetch", "read_document")
 CHANGED_CELL_LIMIT = 20
 
-_FETCH_STATUSES: frozenset[str] = frozenset(get_args(FetchStatus))
 _FETCH_ROUTES: frozenset[str] = frozenset(get_args(FetchRoute))
-_FETCH_STATUS_REASONS: frozenset[str] = frozenset(get_args(FetchStatusReason))
+_FETCH_STATUS_BY_VALUE: dict[str, FetchStatus] = {value: value for value in get_args(FetchStatus)}
+_FETCH_ROUTE_BY_VALUE: dict[str, FetchRoute] = {value: value for value in get_args(FetchRoute)}
+_FETCH_REASON_BY_VALUE: dict[str, FetchStatusReason] = {value: value for value in get_args(FetchStatusReason)}
 
 # The rungs the ESCALATION runs, which is every route the direct fetch cannot produce itself.
 ESCALATION_RUNGS: frozenset[str] = _FETCH_ROUTES - {"direct", "meta_refresh", "pdf_local"}
@@ -287,14 +288,14 @@ def discover_presets(names: Sequence[str] | None) -> dict[str, LadderPolicy]:
     return {name: found[name] for name in names}
 
 
-def _validated(value: Any, allowed: frozenset[str], label: str, failures: list[str]) -> str | None:
+def _validated[Token](value: Any, tokens: Mapping[str, Token], label: str, failures: list[str]) -> Token | None:
     """``value`` when it is a member of a pinned token vocabulary, else None with a failure noted."""
     if value is None:
         return None
-    if not isinstance(value, str) or value not in allowed:
+    if not isinstance(value, str) or value not in tokens:
         failures.append(f"{label} is not a known token: {value!r}")
         return None
-    return value
+    return tokens[value]
 
 
 def _direct_from_attempts(attempts: Any) -> tuple[str | None, tuple[str, ...]]:
@@ -314,29 +315,31 @@ def _direct_from_attempts(attempts: Any) -> tuple[str | None, tuple[str, ...]]:
 
 
 def _fetcher_record(entry: dict[str, Any], qid: str, failures: list[str]) -> ArchivedFetch | None:
-    archived_status = _validated(entry.get("status"), _FETCH_STATUSES, "fetcher status", failures)
+    archived_status = _validated(entry.get("status"), _FETCH_STATUS_BY_VALUE, "fetcher status", failures)
     if archived_status is None:
         return None
     url = entry.get("url") or ""
     if archived_status == "success" and not (entry.get("text") or ""):
         failures.append(f"a success with no text violates the FetchResult invariant: {url}")
         return None
-    archived_route = _validated(entry.get("route"), _FETCH_ROUTES, "fetcher route", failures)
+    archived_route = _validated(entry.get("route"), _FETCH_ROUTE_BY_VALUE, "fetcher route", failures)
     notes = () if archived_route else ("the record predates the route field, so its route reads as direct",)
     from_status, attempt_notes = _direct_from_attempts(entry.get("rung_attempts"))
     served_bytes = archived_route in ESCALATION_RUNGS and archived_status == "success"
     if served_bytes:
         attempt_notes += (f"http_status is the {archived_route} rescue's own, so the direct fetch's is lost",)
-    direct_status = _validated(from_status, _FETCH_STATUSES, "escalation from_status", failures) or archived_status
+    direct_status = (
+        _validated(from_status, _FETCH_STATUS_BY_VALUE, "escalation from_status", failures) or archived_status
+    )
     reason = (
-        None if attempt_notes else _validated(entry.get("status_reason"), _FETCH_STATUS_REASONS, "reason", failures)
+        None if attempt_notes else _validated(entry.get("status_reason"), _FETCH_REASON_BY_VALUE, "reason", failures)
     )
     return ArchivedFetch(
         source="fetcher",
         qid=qid,
         url=url,
-        direct_status=direct_status,  # pyright: ignore[reportArgumentType]  # validated against get_args(FetchStatus)
-        status_reason=reason,  # pyright: ignore[reportArgumentType]  # validated against get_args(FetchStatusReason)
+        direct_status=direct_status,
+        status_reason=reason,
         http_status=None if served_bytes else entry.get("http_status"),
         content_type=entry.get("content_type"),
         archived_route=archived_route or "direct",

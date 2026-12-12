@@ -5,10 +5,11 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, TypedDict
 
 import httpx
 import openai
@@ -22,16 +23,86 @@ from metaculus_bot.credit_telemetry import TokenCounts
 from metaculus_bot.numeric.config import STANDARD_PERCENTILES
 
 
+class BatchRequestBody(TypedDict):
+    messages: list[dict[str, Any]]
+    max_tokens: int
+    reasoning: dict[str, str]
+    session_id: str
+
+
+class BatchRequest(TypedDict):
+    custom_id: str
+    body: BatchRequestBody
+
+
+class BatchProvider(TypedDict):
+    only: list[str]
+    allow_fallbacks: bool
+
+
+class BatchSubmission(TypedDict):
+    endpoint: str
+    model: str
+    provider: BatchProvider
+    completion_window: str
+    requests: list[BatchRequest]
+
+
+class BatchUsage(TypedDict, total=False):
+    prompt_tokens: int
+    completion_tokens: int
+    cost: float
+    is_byok: bool
+    cost_details: dict[str, float]
+
+
+class BatchMessage(TypedDict):
+    content: str
+
+
+class BatchChoice(TypedDict):
+    message: BatchMessage
+
+
+class BatchResultBody(TypedDict):
+    id: str
+    choices: list[BatchChoice]
+    usage: BatchUsage
+
+
+class BatchResultResponse(TypedDict):
+    status_code: int
+    body: BatchResultBody
+
+
+class BatchResultRow(TypedDict):
+    custom_id: str
+    error: dict[str, str] | None
+    response: BatchResultResponse | None
+
+
+def _batch_result(item: BatchRequest, prompt_tokens: int) -> BatchResultRow:
+    usage: BatchUsage = {"prompt_tokens": prompt_tokens, "completion_tokens": 5}
+    message: BatchMessage = {"content": item["body"]["session_id"]}
+    body: BatchResultBody = {
+        "id": item["custom_id"],
+        "choices": [{"message": message}],
+        "usage": usage,
+    }
+    response: BatchResultResponse = {"status_code": 200, "body": body}
+    return {"custom_id": item["custom_id"], "error": None, "response": response}
+
+
 @dataclass
 class FakeRound:
     perf_path: Path
     archive_dir: Path
-    fetch: Any
+    fetch: Callable[[int, int], MetaculusQuestion | list[MetaculusQuestion]]
     fetch_calls: list[tuple[int, int]]
 
 
 def _question(qid: int, post_id: int, qtype: str, title: str) -> MetaculusQuestion:
-    shared: dict[str, Any] = {
+    shared: dict[str, object] = {
         "question_text": title,
         "id_of_question": qid,
         "id_of_post": post_id,
@@ -44,10 +115,10 @@ def _question(qid: int, post_id: int, qtype: str, title: str) -> MetaculusQuesti
         "resolution_string": f"API resolution {qid}",
     }
     if qtype == "binary":
-        return BinaryQuestion(**shared)
+        return BinaryQuestion.model_validate(shared)
     if qtype == "multiple_choice":
-        return MultipleChoiceQuestion(options=["A", "B", "C"], **shared)
-    continuous = {
+        return MultipleChoiceQuestion.model_validate({"options": ["A", "B", "C"], **shared})
+    continuous: dict[str, object] = {
         "lower_bound": 0.0,
         "upper_bound": 100.0,
         "open_lower_bound": False,
@@ -58,8 +129,12 @@ def _question(qid: int, post_id: int, qtype: str, title: str) -> MetaculusQuesti
         "nominal_upper_bound": 100.0,
         "unit_of_measure": "units",
     }
-    cls = DiscreteQuestion if qtype == "discrete" else NumericQuestion
-    return cls(**continuous, **shared)
+    question_data = {**continuous, **shared}
+    if qtype == "discrete":
+        return DiscreteQuestion.model_validate(question_data)
+    if qtype == "numeric":
+        return NumericQuestion.model_validate(question_data)
+    raise ValueError(f"unknown question type {qtype!r}")
 
 
 def write_fake_round(tmp_path: Path) -> FakeRound:
@@ -140,11 +215,11 @@ def write_fake_round(tmp_path: Path) -> FakeRound:
     perf_path.write_text(json.dumps(perf_rows), encoding="utf-8")
     fetch_calls: list[tuple[int, int]] = []
 
-    def fetch(post_id: int, question_id: int) -> MetaculusQuestion:
+    def fetch(post_id: int, question_id: int) -> MetaculusQuestion | list[MetaculusQuestion]:
         fetch_calls.append((post_id, question_id))
         if question_id == 102:
             sibling = _question(109, post_id, "binary", "Sibling")
-            return [questions[102], sibling]  # type: ignore[return-value]
+            return [questions[102], sibling]
         return questions[question_id]
 
     return FakeRound(perf_path, archive_dir, fetch, fetch_calls)
@@ -260,7 +335,7 @@ class FakeBacktestModel:
 class FakeBatchServer:
     def __init__(self) -> None:
         self.requests: list[httpx.Request] = []
-        self.batches: dict[str, dict[str, Any]] = {}
+        self.batches: dict[str, BatchSubmission] = {}
         self.rate_limit = False
         self.fail_get = False
         self.fail_submit = False
@@ -294,29 +369,19 @@ class FakeBatchServer:
         payload = self.batches[batch_id]
         if request.url.path.endswith("/results"):
             rows = [
-                {
-                    "custom_id": item["custom_id"],
-                    "error": None,
-                    "response": {
-                        "status_code": 200,
-                        "body": {
-                            "id": item["custom_id"],
-                            "choices": [{"message": {"content": item["body"]["session_id"]}}],
-                            "usage": {
-                                "prompt_tokens": (payload["requests"].index(item) + 1) * 10,
-                                "completion_tokens": 5,
-                            },
-                        },
-                    },
-                }
+                _batch_result(item, (payload["requests"].index(item) + 1) * 10)
                 for item in reversed(payload["requests"])
             ]
             if self.item_cost:
                 for row in rows:
-                    row["response"]["body"]["usage"].update(self.usage_charging(0.02 / len(rows)))
+                    response = row["response"]
+                    assert response is not None
+                    response["body"]["usage"].update(self.usage_charging(0.02 / len(rows)))
             if self.bad_items:
                 rows[0]["error"], rows[0]["response"] = {"message": "item failed"}, None
-                rows[1]["response"]["body"]["choices"][0]["message"]["content"] = ""
+                response = rows[1]["response"]
+                assert response is not None
+                response["body"]["choices"][0]["message"]["content"] = ""
             offset = int(request.url.params.get("cursor", "0"))
             return httpx.Response(
                 200,
@@ -349,7 +414,13 @@ class FakeBatchServer:
             },
         )
 
-    def usage_charging(self, charge: float) -> dict[str, Any]:
+    def usage_charging(self, charge: float) -> BatchUsage:
         if self.byok:
-            return {"cost": 0, "is_byok": True, "cost_details": {"upstream_inference_cost": charge}}
-        return {"cost": charge}
+            byok_usage: BatchUsage = {
+                "cost": 0.0,
+                "is_byok": True,
+                "cost_details": {"upstream_inference_cost": charge},
+            }
+            return byok_usage
+        usage: BatchUsage = {"cost": charge}
+        return usage

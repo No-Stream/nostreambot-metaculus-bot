@@ -28,6 +28,7 @@ check that the two sides actually work in concert.
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -110,7 +111,7 @@ def _make_bot(strategy: AggregationStrategy, n_forecasters: int = 2, research_re
         predictions_per_research_report=1,
         publish_reports_to_metaculus=False,
         aggregation_strategy=strategy,
-        llms=llms,  # type: ignore[arg-type]
+        llms=llms,
         is_benchmarking=True,
     )
 
@@ -688,7 +689,14 @@ class TestForecastersUsedDisclosure:
         bot._pipeline.outcomes[12345] = "skipped"
         return bot
 
-    async def _run_fanout(self, bot, question, prediction_values: list[float]) -> ResearchWithPredictions:
+    async def _run_fanout(
+        self,
+        bot,
+        question,
+        prediction_values: list[float],
+        *,
+        stack_predictions_mock: AsyncMock | None = None,
+    ) -> ResearchWithPredictions:
         """Run the real _research_and_make_predictions once and return its collection.
 
         Everything outside ensemble-size bookkeeping is stubbed: research, the
@@ -700,6 +708,8 @@ class TestForecastersUsedDisclosure:
             ReasonedPrediction(prediction_value=value, reasoning=f"Model: openrouter/provider/m{i}\nbody")
             for i, value in enumerate(prediction_values)
         ]
+        if stack_predictions_mock is None:
+            stack_predictions_mock = AsyncMock(return_value=0.6)
         with (
             patch.object(
                 bot, "_get_notepad", new=AsyncMock(return_value=MagicMock(total_research_reports_attempted=0))
@@ -715,7 +725,7 @@ class TestForecastersUsedDisclosure:
             ),
             patch("metaculus_bot.stacking_route.extract_disagreement_crux", new=AsyncMock(return_value="the crux")),
             patch("metaculus_bot.stacking_route.run_targeted_search", new=AsyncMock(return_value="targeted research")),
-            patch.object(bot, "_aggregate_predictions", new=AsyncMock(return_value=0.6)),
+            patch.object(bot._pipeline, "stack_predictions", new=stack_predictions_mock),
         ):
             return await bot._research_and_make_predictions(question)
 
@@ -727,11 +737,20 @@ class TestForecastersUsedDisclosure:
         with patch.object(ForecastBot, "_create_unified_explanation", return_value=_BASE_EXPLANATION):
             return bot._create_unified_explanation(question, collections, 0.6, 0.01, 1.0)
 
-    async def _publish_via_pipeline(self, bot, question, prediction_values: list[float]):
+    async def _publish_via_pipeline(
+        self,
+        bot,
+        question,
+        prediction_values: list[float],
+        *,
+        stack_predictions_mock: AsyncMock | None = None,
+    ):
         """The producer path end to end: fan out, then build the comment from what the
         fan-out returned. Returns (collection, comment_text).
         """
-        collection = await self._run_fanout(bot, question, prediction_values)
+        collection = await self._run_fanout(
+            bot, question, prediction_values, stack_predictions_mock=stack_predictions_mock
+        )
         return collection, self._build_comment(bot, question, [collection])
 
     @pytest.mark.asyncio
@@ -743,12 +762,18 @@ class TestForecastersUsedDisclosure:
         """
         bot = _make_bot(AggregationStrategy.CONDITIONAL_STACKING, n_forecasters=3)
         q = _make_binary_question()
+        q.open_time = datetime(2025, 1, 1, tzinfo=UTC)
+        q.scheduled_resolution_time = datetime(2028, 1, 1, tzinfo=UTC)
+        stack_predictions = AsyncMock(return_value=0.6)
         # Binary range 0.75 >> the 0.15 threshold, so stacking fires.
-        collection, comment = await self._publish_via_pipeline(bot, q, [0.10, 0.50, 0.85])
+        collection, comment = await self._publish_via_pipeline(
+            bot, q, [0.10, 0.50, 0.85], stack_predictions_mock=stack_predictions
+        )
 
         assert bot._pipeline.counters.conditional_stacking_triggered_count == 1, (
             "precondition: stacking must have fired"
         )
+        stack_predictions.assert_awaited_once()
         assert len(collection.predictions) == 1, "precondition: stacking collapses the ensemble to one aggregate"
         match = FORECASTERS_USED_MARKER_RE.search(comment)
         assert match is not None
@@ -856,7 +881,7 @@ class TestForecastersUsedDisclosure:
             predictions_per_research_report=3,
             publish_reports_to_metaculus=False,
             aggregation_strategy=AggregationStrategy.MEAN,
-            llms={"default": test_llm, "parser": test_llm, "researcher": test_llm, "summarizer": test_llm},  # type: ignore[arg-type]
+            llms={"default": test_llm, "parser": test_llm, "researcher": test_llm, "summarizer": test_llm},
             is_benchmarking=True,
         )
         assert not bot._forecaster_llms, "precondition: this is the delegated path"

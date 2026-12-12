@@ -32,7 +32,7 @@ from metaculus_bot.tool_runner import FEATURE_FLAG_ENV, TYPES_ENV
 
 def _make_bot(strategy: AggregationStrategy) -> TemplateForecaster:
     test_llm = GeneralLlm(model="test-model", temperature=0.0)
-    llms: dict = {
+    llms: dict[str, str | GeneralLlm | list[GeneralLlm] | None] = {
         "forecasters": [test_llm, test_llm],
         "stacker": test_llm,
         "analyzer": test_llm,
@@ -46,7 +46,7 @@ def _make_bot(strategy: AggregationStrategy) -> TemplateForecaster:
         predictions_per_research_report=1,
         publish_reports_to_metaculus=False,
         aggregation_strategy=strategy,
-        llms=llms,  # type: ignore[arg-type]
+        llms=llms,
         is_benchmarking=True,
     )
 

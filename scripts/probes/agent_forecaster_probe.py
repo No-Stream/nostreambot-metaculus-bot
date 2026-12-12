@@ -15,11 +15,12 @@ from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 from unittest.mock import patch
 
-from forecasting_tools import MetaculusApi, MetaculusQuestion
+from forecasting_tools import GeneralLlm, MetaculusQuestion
 from forecasting_tools.ai_models import general_llm as ft_general_llm
+from forecasting_tools.helpers.metaculus_client import MetaculusClient
 
 from metaculus_bot.aggregation_strategies import AggregationStrategy
 from metaculus_bot.cli import _forecast_with_callback_drain
@@ -45,11 +46,32 @@ from metaculus_bot.research import agentic_gap_fill
 from metaculus_bot.research.agentic import llm as agentic_llm
 from metaculus_bot.research.agentic import peer_transcript as peer_transcript_renderer
 from metaculus_bot.research.agentic.loop_state import cache_token_usage
-from metaculus_bot.research.agentic.types import LoopResult, LoopTelemetry
+from metaculus_bot.research.agentic.types import LoopResult, LoopTelemetry, ResearchLoopResult
 from metaculus_bot.research.persistence import ResearchPersistenceWriter
+from metaculus_bot.time_budget import QuestionTimeBudget
 from scripts.download_research import SOURCE_ARTIFACT, record_source
 
 logger = logging.getLogger(__name__)
+METACULUS_CLIENT = MetaculusClient()
+
+
+class ProbeReport(Protocol):
+    explanation: str
+
+    def to_json(self) -> dict[str, Any]: ...
+
+
+class ProbeForecaster(Protocol):
+    @property
+    def _forecaster_llms(self) -> Sequence[GeneralLlm]: ...
+
+    async def forecast_questions(self, questions: Sequence[MetaculusQuestion]) -> Sequence[ProbeReport]: ...
+
+    async def run_research_with_loop(
+        self, question: MetaculusQuestion, time_budget: QuestionTimeBudget | None = None
+    ) -> tuple[str, ResearchLoopResult | None]: ...
+
+
 ARCHIVE_DIR = Path("backtests/research_archive/by_qid")
 DEFAULT_OUTPUT_DIR = Path("scratch_agent_probe")
 APPROX_CHARS_PER_TOKEN = 4
@@ -106,14 +128,14 @@ def load_question_by_qid(qid: int, archive_dir: Path = ARCHIVE_DIR) -> Metaculus
     record = max(artifacts, key=lambda item: item["timestamp"])
     if record["qid"] != qid or not record["page_url"]:
         raise ValueError(f"Archive record does not identify question {qid}")
-    question = MetaculusApi.get_question_by_url(record["page_url"])
+    question = METACULUS_CLIENT.get_question_by_url(record["page_url"])
     if question.id_of_question != qid:
         raise ValueError(f"Requested question {qid}, but archive URL resolved to {question.id_of_question}")
     return question
 
 
 def load_question_by_post_id(post_id: int) -> MetaculusQuestion:
-    question = MetaculusApi.get_question_by_post_id(post_id)
+    question = METACULUS_CLIENT.get_question_by_post_id(post_id)
     if question.id_of_post != post_id:
         raise ValueError(f"Requested post {post_id}, but API returned post {question.id_of_post}")
     return question
@@ -162,11 +184,11 @@ def _message_is_continuation(messages: list[dict[str, Any]]) -> bool:
 
 @dataclass
 class _CallCapture:
-    bot: TemplateForecaster
+    bot: ProbeForecaster
     original_loop: Callable[..., Awaitable[LoopResult]]
     original_completion: Callable[..., Awaitable[Any]]
     original_member_completion: Callable[..., Awaitable[Any]]
-    original_research: Callable[..., Awaitable[tuple[str, Any]]]
+    original_research: Callable[..., Awaitable[tuple[str, ResearchLoopResult | None]]]
     loop_results: list[LoopResult] = field(default_factory=list)
     turn_output_tokens: list[int] = field(default_factory=list)
     continuation_calls: list[dict[str, Any]] = field(default_factory=list)
@@ -231,7 +253,7 @@ class _CallCapture:
             self.research_wall_seconds.append(time.monotonic() - phase_started)
 
 
-async def run_question(bot: TemplateForecaster, question: MetaculusQuestion) -> dict[str, Any]:
+async def run_question(bot: ProbeForecaster, question: MetaculusQuestion) -> dict[str, Any]:
     capture = _CallCapture(
         bot,
         agentic_gap_fill.run_agentic_loop,
@@ -264,6 +286,7 @@ async def run_question(bot: TemplateForecaster, question: MetaculusQuestion) -> 
     if loop_result is not None:
         peer_transcript = peer_transcript_renderer.render_peer_transcript(transcript, loop_result.initial_files)
     report = reports[0]
+    role_rows = role_spend_rows()
     spend_rows = [
         {
             "role": row.role,
@@ -272,7 +295,7 @@ async def run_question(bot: TemplateForecaster, question: MetaculusQuestion) -> 
             "charged_usd": row.charged_usd,
             "calls": row.calls,
         }
-        for row in role_spend_rows()
+        for row in role_rows
     ]
     return {
         "question_id": question.id_of_question,
@@ -305,7 +328,7 @@ async def run_question(bot: TemplateForecaster, question: MetaculusQuestion) -> 
         "peer_transcript_chars": len(peer_transcript),
         "peer_transcript_approx_tokens": len(peer_transcript) // APPROX_CHARS_PER_TOKEN,
         "dollars_by_role": spend_rows,
-        "total_spend_usd": sum(row["charged_usd"] or 0.0 for row in spend_rows),
+        "total_spend_usd": sum(row.charged_usd or 0.0 for row in role_rows),
         "mean_prediction": report.to_json()["prediction"],
         "comment": report.explanation,
         "peer_transcript": peer_transcript,

@@ -22,6 +22,9 @@ from __future__ import annotations
 
 from typing import Any
 
+from google import genai
+from google.genai import types as genai_types
+
 from metaculus_bot.research.gemini_client_config import build_gemini_http_options, gemini_thinking_config
 from metaculus_bot.research.gemini_usage import log_gemini_usage
 from metaculus_bot.research.url_context_telemetry import extract_url_context_telemetry
@@ -80,9 +83,6 @@ def run_url_context_read(
     NOTHING by default (``retry_args(None)`` is ``stop_after_attempt(1)``), which is how two
     production reads died outright on a ``503 UNAVAILABLE``.
     """
-    from google import genai  # noqa: PLC0415  # HARNESS-SCAN-EXEMPT-function-level-import
-    from google.genai import types as genai_types  # noqa: PLC0415  # HARNESS-SCAN-EXEMPT-function-level-import
-
     client = genai.Client(
         api_key=api_key,
         http_options=build_gemini_http_options(timeout_ms=timeout_ms, attempts=attempts),

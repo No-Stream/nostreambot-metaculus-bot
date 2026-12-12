@@ -9,7 +9,7 @@ from __future__ import annotations
 import pytest
 
 from metaculus_bot.research.known_api import adapters
-from metaculus_bot.research.known_api.result import KnownApiResult
+from metaculus_bot.research.known_api.result import KnownApiResult, KnownApiStatus
 
 
 def _ok() -> KnownApiResult:
@@ -32,8 +32,8 @@ class TestToToolOutcome:
         assert outcome.links == ["https://fred.stlouisfed.org/series/DGS30"]
 
     @pytest.mark.parametrize("status", ["empty", "not_found", "error"])
-    def test_failure_statuses_pass_through(self, status: str):
-        result = KnownApiResult(status=status, content_markdown="nope", source_url="")  # type: ignore[arg-type]
+    def test_failure_statuses_pass_through(self, status: KnownApiStatus):
+        result = KnownApiResult(status=status, content_markdown="nope", source_url="")
         outcome = adapters.to_tool_outcome(result)
         assert outcome.status == status
         assert outcome.method == "known_api"

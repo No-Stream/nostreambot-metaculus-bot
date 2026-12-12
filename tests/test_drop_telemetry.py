@@ -19,6 +19,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from forecasting_tools import GeneralLlm, ReasonedPrediction
+from forecasting_tools.ai_models.ai_utils.openai_utils import VisionMessageData
 
 from main import TemplateForecaster
 from metaculus_bot.drop_telemetry import (
@@ -36,20 +37,23 @@ from metaculus_bot.exceptions import ValueExtractionError
 _LOGGER = "metaculus_bot.drop_telemetry"
 
 
-def _distinct_forecaster_llms(models: list[str]) -> list[MagicMock]:
+class DropTelemetryLlm(GeneralLlm):
+    """A no-network model with a distinct slug for each attribution test."""
+
+    async def invoke(
+        self, prompt: str | VisionMessageData | list[dict[str, str]], system_prompt: str | None = None
+    ) -> str:
+        return "mock reasoning"
+
+
+def _distinct_forecaster_llms(models: list[str]) -> list[GeneralLlm]:
     """Build mock GeneralLlm forecasters with DISTINCT model slugs so drop
     attribution can be asserted per model."""
-    out: list[MagicMock] = []
-    for slug in models:
-        llm = MagicMock(spec=GeneralLlm)
-        llm.model = slug
-        llm.invoke = AsyncMock(return_value="mock reasoning")
-        out.append(llm)
-    return out
+    return [DropTelemetryLlm(model=slug) for slug in models]
 
 
 def _bot_with_distinct_forecasters(models: list[str], **kwargs: Any) -> TemplateForecaster:
-    llms_config = {
+    llms_config: dict[str, str | GeneralLlm | list[GeneralLlm] | None] = {
         "forecasters": _distinct_forecaster_llms(models),
         "summarizer": "mock_summarizer_model",
         "parser": "mock_parser_model",

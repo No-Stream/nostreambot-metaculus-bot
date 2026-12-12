@@ -14,6 +14,7 @@ from metaculus_bot.constants import (
     GAP_FILL_V2_RESEARCH_MARGIN_S,
     env_flag_enabled,
 )
+from metaculus_bot.research import agentic_gap_fill
 from metaculus_bot.research.agentic_gap_fill import GapFillResult
 from metaculus_bot.time_budget import QuestionTimeBudget
 
@@ -77,13 +78,9 @@ async def _run_gap_fill_v2(
         errors += 1
 
     try:
-        from metaculus_bot.research.agentic_gap_fill import (  # noqa: PLC0415 reason: late binding for a patch surface
-            run_gap_fill_v2,
-        )
-
         # The research phase's remainder, on top of v2's own wall deadline (which has never bound in prod).
         findings = await asyncio.wait_for(
-            run_gap_fill_v2(
+            agentic_gap_fill.run_gap_fill_v2(
                 question,
                 research,
                 is_benchmarking=is_benchmarking,
@@ -103,9 +100,11 @@ async def _run_gap_fill_v2(
             getattr(question, "id_of_question", None),
         )
         return GapFillResult(), True, errors
-    except Exception:  # HARNESS-SCAN-EXEMPT-broad-except — gap-fill is optional; a failure (import error, unhandled raise) must never kill the forecast
+    except (
+        Exception
+    ):  # HARNESS-SCAN-EXEMPT-broad-except — any loop-stage failure must preserve first-pass research for forecasting
         logger.exception("Gap-fill v2 stage failed; proceeding without it")
-        # Path (c): an import failure or an escape past the seam's soft-fail, where no payload and no on_error fires.
+        # An invocation can fail before the seam reports through on_error.
         return GapFillResult(), False, errors + 1
 
 

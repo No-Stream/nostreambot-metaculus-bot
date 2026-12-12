@@ -7,10 +7,18 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from forecasting_tools import GeneralLlm
 from google.genai import types as genai_types
 
+from metaculus_bot.constants import (
+    GEMINI_SEARCH_HTTP_ATTEMPTS,
+    GEMINI_SEARCH_HTTP_TIMEOUT_MS,
+    GEMINI_SEARCH_THINKING_LEVEL,
+    GEMINI_SEARCH_TIMEOUT,
+)
 from metaculus_bot.research import gemini_search
 from metaculus_bot.research.gemini_search import _strip_model_citation_indices
+from metaculus_bot.research.orchestrator import ResearchOrchestrator
 from metaculus_bot.research.provider_diagnostics import _is_lost_source, pop_provider_detail
 
 _SEARCH_REDIRECT = "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQGsgBp9B9QB"
@@ -677,10 +685,6 @@ class TestParallelProviderSelectionGemini:
         monkeypatch.setenv("ASKNEWS_CLIENT_ID", "id")
         monkeypatch.setenv("ASKNEWS_SECRET", "secret")
 
-        from forecasting_tools import GeneralLlm
-
-        from metaculus_bot.research.orchestrator import ResearchOrchestrator
-
         mock_llm = GeneralLlm(model="test/model", temperature=0.0)
         orch = ResearchOrchestrator(default_llm=mock_llm, summarizer_llm=mock_llm)
         mock_provider = AsyncMock(return_value="primary research")
@@ -697,10 +701,6 @@ class TestParallelProviderSelectionGemini:
         monkeypatch.setenv("ASKNEWS_CLIENT_ID", "id")
         monkeypatch.setenv("ASKNEWS_SECRET", "secret")
 
-        from forecasting_tools import GeneralLlm
-
-        from metaculus_bot.research.orchestrator import ResearchOrchestrator
-
         mock_llm = GeneralLlm(model="test/model", temperature=0.0)
         orch = ResearchOrchestrator(default_llm=mock_llm, summarizer_llm=mock_llm)
         mock_provider = AsyncMock(return_value="primary research")
@@ -715,7 +715,6 @@ class TestGeminiClientConfigAndUsage:
     @pytest.mark.asyncio
     async def test_client_carries_the_timeout_and_retry_ladder(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("GOOGLE_API_KEY", "fake-key")
-        from metaculus_bot.constants import GEMINI_SEARCH_HTTP_ATTEMPTS, GEMINI_SEARCH_HTTP_TIMEOUT_MS
 
         fake_client = _make_client_with_response(_make_response("research text"))
         with patch("metaculus_bot.research.gemini_search.genai.Client", return_value=fake_client) as constructor:
@@ -728,14 +727,12 @@ class TestGeminiClientConfigAndUsage:
         assert 503 in (http_options.retry_options.http_status_codes or [])
 
     def test_per_attempt_timeout_stays_under_outer_deadline(self) -> None:
-        from metaculus_bot.constants import GEMINI_SEARCH_HTTP_TIMEOUT_MS, GEMINI_SEARCH_TIMEOUT
 
         assert GEMINI_SEARCH_HTTP_TIMEOUT_MS / 1000 < GEMINI_SEARCH_TIMEOUT
 
     @pytest.mark.asyncio
     async def test_thinking_level_is_set_explicitly(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("GOOGLE_API_KEY", "fake-key")
-        from metaculus_bot.constants import GEMINI_SEARCH_THINKING_LEVEL
 
         fake_client = _make_client_with_response(_make_response("research text"))
         with patch("metaculus_bot.research.gemini_search.genai.Client", return_value=fake_client):

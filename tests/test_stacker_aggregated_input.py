@@ -7,10 +7,12 @@ from unittest.mock import MagicMock
 import pytest
 from forecasting_tools import (
     BinaryQuestion,
+    GeneralLlm,
     MultipleChoiceQuestion,
     NumericQuestion,
     PredictedOptionList,
 )
+from forecasting_tools.ai_models.general_llm import ModelInputType
 from forecasting_tools.data_models.multiple_choice_report import PredictedOption
 from forecasting_tools.data_models.numeric_report import Percentile
 
@@ -64,6 +66,19 @@ def _make_numeric_q() -> NumericQuestion:
 
 
 AGG_BLOCK = "0.412 0.379 0.451"
+
+
+class FakeStackerLLM(GeneralLlm):
+    def __init__(self, response: str, captured_prompts: list[str]) -> None:
+        super().__init__(model="stacker", temperature=0.0)
+        self.response = response
+        self.captured_prompts = captured_prompts
+
+    async def invoke(self, prompt: ModelInputType, system_prompt: str | None = None) -> str:
+        assert isinstance(prompt, str)
+        await asyncio.sleep(0)
+        self.captured_prompts.append(prompt)
+        return self.response
 
 
 class TestStackingPromptInjection:
@@ -124,23 +139,12 @@ class TestRunStackingBinaryThreading:
         prompt_builder = MagicMock(wraps=stacking_binary_prompt)
         monkeypatch.setattr(stacking, "stacking_binary_prompt", prompt_builder)
 
-        class FakeStackerLLM:
-            model = "stacker"
-
-            async def invoke(self, prompt: str) -> str:
-                await asyncio.sleep(0)
-                captured_prompts.append(prompt)
-                return "reasoning... Probability: 42%"
-
-        class FakeParserLLM:
-            model = "parser"
-
         monkeypatch.setattr("metaculus_bot.stacking.extract_binary", _make_binary_extract(0.42))
 
         asyncio.run(
             stacking.run_stacking_binary(
-                stacker_llm=FakeStackerLLM(),  # type: ignore[arg-type]
-                parser_llm=FakeParserLLM(),  # type: ignore[arg-type]
+                stacker_llm=FakeStackerLLM("reasoning... Probability: 42%", captured_prompts),
+                parser_llm=GeneralLlm(model="parser"),
                 question=_make_binary_q(),
                 research="R",
                 base_texts=["m1"],
@@ -160,17 +164,6 @@ class TestRunStackingMcThreading:
         prompt_builder = MagicMock(wraps=stacking_multiple_choice_prompt)
         monkeypatch.setattr(stacking, "stacking_multiple_choice_prompt", prompt_builder)
 
-        class FakeStackerLLM:
-            model = "stacker"
-
-            async def invoke(self, prompt: str) -> str:
-                await asyncio.sleep(0)
-                captured_prompts.append(prompt)
-                return "Option_A: 50%\nOption_B: 50%"
-
-        class FakeParserLLM:
-            model = "parser"
-
         mc_pol = PredictedOptionList(
             predicted_options=[
                 PredictedOption(option_name="Red", probability=0.5),
@@ -181,8 +174,8 @@ class TestRunStackingMcThreading:
 
         asyncio.run(
             stacking.run_stacking_mc(
-                stacker_llm=FakeStackerLLM(),  # type: ignore[arg-type]
-                parser_llm=FakeParserLLM(),  # type: ignore[arg-type]
+                stacker_llm=FakeStackerLLM("Option_A: 50%\nOption_B: 50%", captured_prompts),
+                parser_llm=GeneralLlm(model="parser"),
                 question=_make_mc_q(),
                 research="R",
                 base_texts=["m1"],
@@ -201,17 +194,6 @@ class TestRunStackingNumericThreading:
         prompt_builder = MagicMock(wraps=stacking_numeric_prompt)
         monkeypatch.setattr(stacking, "stacking_numeric_prompt", prompt_builder)
 
-        class FakeStackerLLM:
-            model = "stacker"
-
-            async def invoke(self, prompt: str) -> str:
-                await asyncio.sleep(0)
-                captured_prompts.append(prompt)
-                return "percentiles..."
-
-        class FakeParserLLM:
-            model = "parser"
-
         percentiles = [
             Percentile(percentile=0.025, value=1.0),
             Percentile(percentile=0.05, value=2.0),
@@ -229,8 +211,8 @@ class TestRunStackingNumericThreading:
 
         asyncio.run(
             stacking.run_stacking_numeric(
-                stacker_llm=FakeStackerLLM(),  # type: ignore[arg-type]
-                parser_llm=FakeParserLLM(),  # type: ignore[arg-type]
+                stacker_llm=FakeStackerLLM("percentiles...", captured_prompts),
+                parser_llm=GeneralLlm(model="parser"),
                 question=_make_numeric_q(),
                 research="R",
                 base_texts=["m1"],

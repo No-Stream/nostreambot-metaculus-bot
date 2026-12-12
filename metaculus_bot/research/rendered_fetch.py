@@ -44,6 +44,9 @@ from dataclasses import dataclass
 from typing import Any, Literal
 from urllib.parse import urlparse
 
+from playwright.async_api import Error as PlaywrightError
+from playwright.async_api import async_playwright
+
 from metaculus_bot.constants import RENDERED_DOM_MAX_CHARS
 from metaculus_bot.research.fetch_ladder import guard
 from metaculus_bot.research.http_fetch import BROWSER_HEADERS, headers_for_host
@@ -1024,12 +1027,10 @@ async def render_page(
     The failure boundary around the browser is split three ways, and the split is the point.
     Playwright's own ``Error`` keeps the once-per-process latch: a launch that cannot find the
     executable is "the renderer is unavailable" and one line per run is the right volume.
-    Anything else is a bug in this module or a dependency behaving unexpectedly, and it is
-    logged with a full traceback EVERY time — one line per run and then silence was how a
-    programming error in the render path hid behind the latch (2026-09-03). It is still
-    swallowed rather than raised, because a raise here propagates out of the Tier-1 provider's
-    ``gather`` and cancels the question's OTHER pages, which is the one thing a rung failure
-    must never do.
+    Runtime errors from the driver and OS-level launch failures are logged with a full traceback
+    every time. They are swallowed because a raise here propagates out of the Tier-1 provider's
+    ``gather`` and cancels the question's other pages. Other unexpected exceptions propagate, so
+    a bug in this module cannot be mistaken for an unavailable renderer.
 
     ``host_gate`` is the caller's own per-host politeness semaphore for this URL — passed in
     rather than derived, because the two fetch paths keep separate maps (Tier-1's is
@@ -1053,15 +1054,6 @@ async def render_page(
         raise RenderTimeout(
             f"a render of {urlparse(url).netloc} already ran to no DOM this run: cut off, or a failed navigation"
         )
-    try:
-        from playwright.async_api import (  # noqa: PLC0415  # HARNESS-SCAN-EXEMPT-function-level-import
-            Error as PlaywrightError,
-        )
-        from playwright.async_api import async_playwright  # noqa: PLC0415  # HARNESS-SCAN-EXEMPT-function-level-import
-    except Exception as exc:  # noqa: BLE001  # HARNESS-SCAN-EXEMPT-broad-except  # optional-dep import boundary: playwright missing/broken degrades the rendered rung, never the run
-        _warn_playwright_unavailable_once(exc)
-        return None
-
     # Pin Chromium's DNS to a single pre-vetted public IP BEFORE launch. If the host can't be
     # resolved to a public address, fail closed: skip Chromium and let the caller's ladder fall
     # back (same graceful-failure signal as a playwright-unavailable / render-error return).
@@ -1123,7 +1115,7 @@ async def render_page(
     except PlaywrightError as exc:
         _warn_playwright_unavailable_once(exc)
         return None
-    except Exception:  # HARNESS-SCAN-EXEMPT-broad-except  # soft-fail boundary for the rendered rung: a raise here cancels the question's sibling pages (see the docstring); logged in full every time so it can never be silent
+    except (OSError, RuntimeError):
         logger.exception(
             "rendered fetch failed unexpectedly for %s; leaving the plain result standing", urlparse(url).netloc
         )

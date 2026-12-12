@@ -28,6 +28,7 @@ from dataclasses import dataclass, field
 from itertools import accumulate
 from pathlib import Path
 from statistics import mean, median
+from typing import Literal, TypedDict
 
 from metaculus_bot.api_preflight import verify_metaculus_api_identity
 from metaculus_bot.constants import PMF_ABOVE_RANGE_KEY, PMF_BELOW_RANGE_KEY
@@ -55,6 +56,15 @@ from scripts.telemetry.archive import load_marker_records
 
 logger = logging.getLogger(__name__)
 OPUS_FORECASTER_MODEL = OPUS_FORECASTER.model
+_OpusSkipReason = Literal["fallback", "single_call", "unmatched"]
+
+
+class _OpusTally(TypedDict):
+    unmatched: int
+    fallback: int
+    single_call: int
+    incomplete_tail_coverage: int
+    by_type: dict[str, list[float]]
 
 
 def _score_binary(ghost: dict, record: dict) -> dict | None:
@@ -331,7 +341,7 @@ def _pre_raw_value(qtype: str, payload: dict, record: dict) -> object:
     return None
 
 
-def _select_opus_member(candidates: list[dict]) -> tuple[dict | None, str | None]:
+def _select_opus_member(candidates: list[dict]) -> tuple[dict | None, _OpusSkipReason | None]:
     if any(member.get("forecast_method") == "fallback" for member in candidates):
         return None, "fallback"
     if any(
@@ -400,7 +410,7 @@ def _members_by_post_run(member_forecasts: list[dict], records: list[dict]) -> d
     return members_by_pair
 
 
-def _summarize_opus_tally(tally: dict) -> dict:
+def _summarize_opus_tally(tally: _OpusTally) -> dict:
     type_stats = {
         qtype: {
             "n": len(deltas),
@@ -433,7 +443,13 @@ def _score_opus_continuations(pre_ghosts: list[dict], member_forecasts: list[dic
     """Pair pre-research values with same-run Opus continuation values in raw form."""
     resolved_records_by_post_id = records_by_post_id(records)
     members_by_pair = _members_by_post_run(member_forecasts, records)
-    tally = {"unmatched": 0, "fallback": 0, "single_call": 0, "incomplete_tail_coverage": 0, "by_type": {}}
+    tally: _OpusTally = {
+        "unmatched": 0,
+        "fallback": 0,
+        "single_call": 0,
+        "incomplete_tail_coverage": 0,
+        "by_type": {},
+    }
     for pre_record in pre_ghosts:
         pre = normalize_json_ghost(pre_record)
         if pre is None or not isinstance(pre.get("run_id"), str):

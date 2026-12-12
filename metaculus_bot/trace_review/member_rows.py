@@ -192,7 +192,7 @@ def _prob_on_outcome(value: MemberValue, record: dict) -> float | None:
     if value.value_kind == KIND_PROBABILITY and isinstance(resolution, bool):
         return float(value.value) if resolution else 1.0 - float(value.value)
     if value.value_kind == KIND_OPTION_PROBS and isinstance(resolution, str):
-        total = sum(float(p) for p in value.value.values())
+        total = sum((float(p) for p in value.value.values()), 0.0)
         return float(value.value[resolution]) / total if resolution in value.value and total > 0 else None
     return None
 

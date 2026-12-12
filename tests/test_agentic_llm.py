@@ -48,6 +48,14 @@ def _messages() -> list[dict[str, Any]]:
     return [{"role": "system", "content": "sys"}, {"role": "user", "content": "brief"}]
 
 
+def _authentication_error(message: str = "401 unauthorized: invalid api key") -> litellm_exc.AuthenticationError:
+    return litellm_exc.AuthenticationError(
+        message=message,
+        llm_provider="openai",
+        model=_config().model,
+    )
+
+
 def _last_kwargs(mock: AsyncMock) -> Any:
     assert mock.await_args is not None
     return mock.await_args.kwargs
@@ -143,7 +151,7 @@ class TestKeyRouting:
         _set_keys(monkeypatch, donated=_DONATED, personal=_PERSONAL)
         monkeypatch.setattr(agentic_llm, "should_route_via_donated_key", lambda model: True)
         monkeypatch.setattr(agentic_llm, "should_retry_with_general_key", lambda exc: True)
-        acompletion.side_effect = [RuntimeError("401 unauthorized: invalid api key"), {"ok": True}]
+        acompletion.side_effect = [_authentication_error(), {"ok": True}]
 
         call = agentic_llm.build_default_llm_call(_config())
         result = await call(_messages(), None)
@@ -159,7 +167,7 @@ class TestKeyRouting:
         _set_keys(monkeypatch, donated=_DONATED, personal=_PERSONAL)
         monkeypatch.setattr(agentic_llm, "should_route_via_donated_key", lambda model: True)
         monkeypatch.setattr(agentic_llm, "should_retry_with_general_key", lambda exc: True)
-        acompletion.side_effect = [RuntimeError("401 unauthorized: invalid api key"), {"ok": True}]
+        acompletion.side_effect = [_authentication_error(), {"ok": True}]
         tools = [{"type": "function", "function": {"name": "fetch"}}]
 
         await agentic_llm.build_default_llm_call(_config())(_messages(), tools)
@@ -176,7 +184,7 @@ class TestKeyRouting:
         _set_keys(monkeypatch, donated=_DONATED, personal=_PERSONAL)
         monkeypatch.setattr(agentic_llm, "should_route_via_donated_key", lambda model: True)
         monkeypatch.setattr(agentic_llm, "should_retry_with_general_key", lambda exc: True)
-        acompletion.side_effect = [RuntimeError("401 unauthorized: invalid api key"), {"ok": True}]
+        acompletion.side_effect = [_authentication_error(), {"ok": True}]
 
         await agentic_llm.build_default_llm_call(_config())(_messages(), None)
 
@@ -230,7 +238,7 @@ class TestKeyRouting:
         _set_keys(monkeypatch, donated=_DONATED, personal=_PERSONAL)
         monkeypatch.setattr(agentic_llm, "should_route_via_donated_key", lambda model: True)
         monkeypatch.setattr(agentic_llm, "should_retry_with_general_key", lambda exc: True)
-        acompletion.side_effect = [RuntimeError("401 unauthorized: invalid api key"), {"ok": True}]
+        acompletion.side_effect = [_authentication_error(), {"ok": True}]
         fallback_openrouter.reset_generic_key_fallback_count()
         fallback_openrouter.reset_credit_key_fallback_count()
 
@@ -254,7 +262,15 @@ class TestKeyRouting:
         _set_keys(monkeypatch, donated=_DONATED, personal=_PERSONAL)
         monkeypatch.setattr(agentic_llm, "should_route_via_donated_key", lambda model: True)
         monkeypatch.setattr(agentic_llm, "should_retry_with_general_key", lambda exc: True)
-        acompletion.side_effect = [RuntimeError("402 payment required: insufficient credits"), {"ok": True}]
+        acompletion.side_effect = [
+            litellm_exc.APIError(
+                402,
+                "payment required: insufficient credits",
+                llm_provider="openai",
+                model=_config().model,
+            ),
+            {"ok": True},
+        ]
         fallback_openrouter.reset_generic_key_fallback_count()
         fallback_openrouter.reset_credit_key_fallback_count()
 
@@ -272,11 +288,11 @@ class TestKeyRouting:
         _set_keys(monkeypatch, donated=_DONATED, personal=_PERSONAL)
         monkeypatch.setattr(agentic_llm, "should_route_via_donated_key", lambda model: True)
         monkeypatch.setattr(agentic_llm, "should_retry_with_general_key", lambda exc: False)
-        acompletion.side_effect = RuntimeError("403 forbidden: moderation")
+        acompletion.side_effect = _authentication_error("403 forbidden: moderation")
         fallback_openrouter.reset_generic_key_fallback_count()
 
         call = agentic_llm.build_default_llm_call(_config())
-        with pytest.raises(RuntimeError):
+        with pytest.raises(litellm_exc.AuthenticationError):
             await call(_messages(), None)
 
         assert fallback_openrouter.get_generic_key_fallback_count() == 0
@@ -288,10 +304,10 @@ class TestKeyRouting:
         _set_keys(monkeypatch, donated=_DONATED, personal=_PERSONAL)
         monkeypatch.setattr(agentic_llm, "should_route_via_donated_key", lambda model: True)
         monkeypatch.setattr(agentic_llm, "should_retry_with_general_key", lambda exc: False)
-        acompletion.side_effect = RuntimeError("403 forbidden: moderation")
+        acompletion.side_effect = _authentication_error("403 forbidden: moderation")
 
         call = agentic_llm.build_default_llm_call(_config())
-        with pytest.raises(RuntimeError, match="moderation"):
+        with pytest.raises(litellm_exc.AuthenticationError, match="moderation"):
             await call(_messages(), None)
 
         acompletion.assert_awaited_once()
@@ -304,13 +320,27 @@ class TestKeyRouting:
         _set_keys(monkeypatch, donated=_PERSONAL, personal=_PERSONAL)
         monkeypatch.setattr(agentic_llm, "should_route_via_donated_key", lambda model: True)
         monkeypatch.setattr(agentic_llm, "should_retry_with_general_key", lambda exc: True)
-        acompletion.side_effect = RuntimeError("401 unauthorized")
+        acompletion.side_effect = _authentication_error("401 unauthorized")
 
         call = agentic_llm.build_default_llm_call(_config())
-        with pytest.raises(RuntimeError, match="401"):
+        with pytest.raises(litellm_exc.AuthenticationError, match="401"):
             await call(_messages(), None)
 
         acompletion.assert_awaited_once()  # same key twice would be pointless; the != guard skips the retry
+
+    @pytest.mark.asyncio
+    async def test_unexpected_transport_failure_does_not_use_key_fallback(
+        self, acompletion: AsyncMock, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _set_keys(monkeypatch, donated=_DONATED, personal=_PERSONAL)
+        monkeypatch.setattr(agentic_llm, "should_route_via_donated_key", lambda model: True)
+        monkeypatch.setattr(agentic_llm, "should_retry_with_general_key", lambda exc: True)
+        acompletion.side_effect = RuntimeError("unexpected transport state")
+
+        with pytest.raises(RuntimeError, match="unexpected transport state"):
+            await agentic_llm.build_default_llm_call(_config())(_messages(), None)
+
+        acompletion.assert_awaited_once()
 
     @pytest.mark.asyncio
     async def test_donated_only_uses_donated_without_fallback(

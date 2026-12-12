@@ -6,7 +6,8 @@ import sys
 from collections.abc import Awaitable, Callable, Iterable
 from typing import Any, Literal, NamedTuple, get_args
 
-from forecasting_tools import ForecastReport, MetaculusApi
+from forecasting_tools import ForecastReport
+from forecasting_tools.helpers.metaculus_client import MetaculusClient
 
 from metaculus_bot.aggregation_strategies import AggregationStrategy
 from metaculus_bot.api_preflight import verify_api_identity, verify_metaculus_api_identity
@@ -65,6 +66,7 @@ from metaculus_bot.research.persistence import ResearchPersistenceWriter
 from metaculus_bot.run_status import RUN_STATUS, record_cli_failure, write_run_status_from_environment
 
 logger = logging.getLogger(__name__)
+METACULUS_CLIENT = MetaculusClient()
 
 
 RunMode = Literal["tournament", "minibench", "quarterly_cup", "metaculus_cup", "test_questions", "mantic"]
@@ -180,7 +182,9 @@ def _parse_cli_args() -> CliArgs:
     return CliArgs(run_mode=run_mode, only_posts=only_posts)
 
 
-async def _forecast_with_callback_drain(start_forecast: Callable[[], Awaitable[list[Any]]]) -> list[Any]:
+async def _forecast_with_callback_drain[ForecastResult](
+    start_forecast: Callable[[], Awaitable[ForecastResult]],
+) -> ForecastResult:
     """Run one forecast coroutine, then drain litellm's success callbacks on the SAME loop.
 
     The ``CREDIT_ROLE_SPEND`` ledger is fed by a litellm callback that the logging worker
@@ -220,7 +224,7 @@ def _test_questions_source(template_bot: TemplateForecaster) -> Callable[[], Awa
             "TEST_QUESTIONS_OVERRIDE set: forecasting %d override question(s) instead of the evergreen set",
             len(override_urls),
         )
-    questions = [MetaculusApi.get_question_by_url(url) for url in question_urls]
+    questions = [METACULUS_CLIENT.get_question_by_url(url) for url in question_urls]
     return lambda: template_bot.forecast_questions(questions, return_exceptions=True)
 
 
@@ -291,7 +295,7 @@ def _question_source(
     if run_mode == "minibench":
         # to not risk explosive spend, we won't update preds.
         template_bot.skip_previously_forecasted_questions = True
-        return _tournament_source(template_bot, MetaculusApi.CURRENT_MINIBENCH_ID, only_posts)
+        return _tournament_source(template_bot, MetaculusClient.CURRENT_MINIBENCH_ID, only_posts)
     if run_mode in ("quarterly_cup", "metaculus_cup"):
         # Regularly open questions; to not risk explosive spend, we won't update preds.
         template_bot.skip_previously_forecasted_questions = True
@@ -333,7 +337,7 @@ def persisted_tournament_id(run_mode: RunMode) -> str:
     if run_mode in ("tournament", "test_questions"):
         return TOURNAMENT_ID
     if run_mode == "minibench":
-        return str(MetaculusApi.CURRENT_MINIBENCH_ID)
+        return str(MetaculusClient.CURRENT_MINIBENCH_ID)
     if run_mode in ("quarterly_cup", "metaculus_cup"):
         return METACULUS_CUP_ID
     if run_mode == "mantic":

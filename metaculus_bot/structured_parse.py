@@ -15,7 +15,7 @@ from typing import get_args, get_origin
 
 from forecasting_tools import GeneralLlm, structure_output
 from forecasting_tools.data_models.numeric_report import DatePercentile, Percentile
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, TypeAdapter, field_validator
 
 from metaculus_bot.constants import OPENROUTER_OUTPUT_TOKEN_LIMIT
 from metaculus_bot.fallback_openrouter import build_llm_with_openrouter_fallback
@@ -105,6 +105,12 @@ def _get_wrapper_type(output_type: type) -> tuple[type[BaseModel], str] | None:
     return _LIST_WRAPPERS.get(item_type)
 
 
+def _model_type(output_type: object) -> type[BaseModel] | None:
+    if isinstance(output_type, type) and issubclass(output_type, BaseModel):
+        return output_type
+    return None
+
+
 def _build_constrained_llm(response_format_model: type[BaseModel], parser_model: str) -> GeneralLlm:
     """Build a parser LLM with strict json_schema response_format.
 
@@ -160,10 +166,13 @@ async def parse_structured[T](
     """
     # Why: response_format needs a single BaseModel, so a list[X] output type is parsed through its wrapper.
     wrapper = _get_wrapper_type(output_type)
-    schema_model: type[BaseModel] = output_type if wrapper is None else wrapper[0]  # type: ignore[assignment]
 
     # --- Primary path: constrained json_schema ---
     try:
+        schema_model = wrapper[0] if wrapper is not None else _model_type(output_type)
+        if schema_model is None:
+            raise TypeError(f"Unsupported constrained output type: {output_type!r}")
+
         constrained_llm = _build_constrained_llm(schema_model, parser_llm.model)
 
         # Why: constrained decoding enforces the schema, so the prompt carries only the text and the notes.
@@ -176,14 +185,14 @@ async def parse_structured[T](
         prompt = "\n".join(prompt_parts)
 
         raw_response = await constrained_llm.invoke(prompt)
-        parsed = schema_model.model_validate_json(raw_response)
         if wrapper is None:
-            return parsed  # type: ignore[return-value]
+            return TypeAdapter[T](output_type).validate_json(raw_response)
+        parsed = schema_model.model_validate_json(raw_response)
         _, list_field = wrapper
         return getattr(parsed, list_field)
 
     # Why: constrained decoding is an optimization, so ANY failure degrades to the fallback below.
-    except Exception as exc:  # noqa: BLE001  # HARNESS-SCAN-EXEMPT-broad-except  # intentional: catch-all → graceful fallback
+    except Exception as exc:  # noqa: BLE001  # HARNESS-SCAN-EXEMPT-broad-except  # every constrained-path failure must reach parser fallback
         logger.info(
             "Constrained parse failed (%s: %s); falling back to structure_output",
             type(exc).__name__,

@@ -7,16 +7,16 @@ repos:
         # behavior (SIM108 rewrites, RUF005 concat) and belong in reviewed edits.
         args: [--fix]
       - id: ruff-format
-  # NOTE: a local `basedpyright` hook is added back once the codebase is
-  # type-clean (Phase 4); enforcing it now would block all commits.
 
-  # The default suite, gated on push rather than commit: a full run adds friction
-  # per commit (agents commit often) but is the right price per push, which is
-  # where a red run first becomes a reviewer's problem. Same command CI runs, so
-  # a local pass and a CI pass cannot diverge on invocation. Needs
-  # `pre-commit install --hook-type pre-push` (done by `make precommit_install`).
   - repo: local
     hooks:
+      - id: typecheck
+        name: ty and basedpyright
+        entry: make typecheck
+        language: system
+        stages: [pre-push]
+        pass_filenames: false
+        always_run: true
       - id: pytest-full-suite
         name: pytest (default suite, same command as CI)
         entry: uv run --frozen pytest -n auto --cov=metaculus_bot

@@ -20,8 +20,7 @@ import zlib
 from typing import cast
 
 import pytest
-from pypdf import PdfReader, PdfWriter
-from pypdf import filters as pypdf_filters
+from pypdf import PdfReader, PdfWriter, get_configuration
 from pypdf.errors import PdfReadError
 from pypdf.generic import Destination, Fit, NullObject
 
@@ -340,25 +339,16 @@ class TestUnreadableDocuments:
 
 
 class TestDecodedStreamCap:
-    """One page's decode work is bounded by pypdf's decoded-output caps, which this module lowers.
+    """One page's decode work is bounded by the pypdf configuration used during local parsing.
 
     The bound that matters is not the file size: a 27 KB PDF can carry 9 MB of decompressed
     operators, which pypdf parses into Python objects at roughly 0.5-0.8 s of CPU and 35-55 MB of
     RSS per decoded megabyte. Neither the caller's body-size limit (compressed bytes), nor
     ``max_pages`` (one page can hold the whole stream), nor ``max_seconds`` (read between pages)
-    reaches inside a single page, so the module sets pypdf's own limits at import.
+    reaches inside a single page, so extraction applies pypdf's typed limits while parsing.
     """
 
     OPERATOR = b"BT /F1 12 Tf 72 720 Td (alpha) Tj ET\n"
-
-    def test_the_cap_is_installed_on_every_decoded_output_knob(self) -> None:
-        for name in (
-            "ZLIB_MAX_OUTPUT_LENGTH",
-            "LZW_MAX_OUTPUT_LENGTH",
-            "RUN_LENGTH_MAX_OUTPUT_LENGTH",
-            "MAX_ARRAY_BASED_STREAM_OUTPUT_LENGTH",
-        ):
-            assert getattr(pypdf_filters, name) == PDF_MAX_DECODED_STREAM_BYTES, name
 
     def test_a_page_decoding_past_the_cap_costs_that_page_and_bounded_work(self) -> None:
         """The breach arrives as a pypdf error, so it reads exactly like any failed decode."""
@@ -367,10 +357,12 @@ class TestDecodedStreamCap:
         body = build_flate_page_pdf(oversized)
         assert len(body) < 100_000, "the point of the fixture is that the compressed file is small"
 
+        configuration_before = get_configuration()
         started = time.monotonic()
         result = _extract(body)
         elapsed = time.monotonic() - started
 
+        assert get_configuration() is configuration_before
         assert result.pages == ("",), "an over-large page costs that page, like any decode failure"
         assert result.page_count == 1
         assert result.pages_read == 1
@@ -407,12 +399,12 @@ class TestOutline:
         for _ in range(depth):
             nested = [nested]
         reader = cast(PdfReader, _FakeReader(outline=[_FakeDestination("root"), nested]))
-        assert document_text._walk_outline(reader, reader.outline) == [("root", 1), ("leaf", 1)]  # pyright: ignore[reportPrivateUsage]
+        assert document_text._walk_outline(reader, reader.outline) == [("root", 1), ("leaf", 1)]
 
     def test_a_pathologically_wide_outline_is_capped(self) -> None:
         wide: list[object] = [_FakeDestination(f"b{i}") for i in range(document_text.OUTLINE_MAX_ENTRIES_WALKED + 50)]
         reader = cast(PdfReader, _FakeReader(outline=wide))
-        assert len(document_text._walk_outline(reader, reader.outline)) == document_text.OUTLINE_MAX_ENTRIES_WALKED  # pyright: ignore[reportPrivateUsage]
+        assert len(document_text._walk_outline(reader, reader.outline)) == document_text.OUTLINE_MAX_ENTRIES_WALKED
 
     def test_no_outline_is_an_empty_tuple(self) -> None:
         result = _extract(build_text_pdf([["no bookmarks here"]]))
@@ -638,7 +630,7 @@ class TestSelectPassages:
         assert "17,180" in passages[0].text, "the resolving row is what the digest exists to carry"
 
     def test_stopwords_are_dropped_from_the_scoring_terms_only(self) -> None:
-        assert document_text._unique_tokens(  # pyright: ignore[reportPrivateUsage]
+        assert document_text._unique_tokens(
             "This question resolves according to the total capacity published on the source page"
         ) == ["total", "capacity"]
 
@@ -651,7 +643,7 @@ class TestSelectPassages:
         """
         text = "The committee will resolve the matter at its next sitting.\n\nUnrelated appendix."
 
-        assert document_text._unique_tokens("will it resolve") == [  # pyright: ignore[reportPrivateUsage]
+        assert document_text._unique_tokens("will it resolve") == [
             "will",
             "it",
             "resolve",

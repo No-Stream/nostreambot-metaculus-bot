@@ -325,7 +325,7 @@ async def invoke_with_transient_retry[T](
         # (never swallows) — not a silent failure.
         try:
             return await asyncio.wait_for(make_awaitable(), timeout=wall_timeout)
-        except Exception as exc:  # HARNESS-SCAN-EXEMPT-broad-except
+        except Exception as exc:  # HARNESS-SCAN-EXEMPT-broad-except: retry policy classifies every provider failure
             elapsed = time.monotonic() - start
             is_last = attempt == total_attempts - 1
             retryable = should_retry(exc)

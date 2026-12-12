@@ -74,7 +74,7 @@ def apply_platt_calibration(
                 binary_platt_params.slope,
                 PLATT_BINARY_MAX_ABS_DEVIATION,
             )
-        return calibrated  # type: ignore[return-value]
+        return calibrated
 
     if isinstance(prediction, PredictedOptionList):
         raw_summary = {o.option_name: round(o.probability, 4) for o in prediction.predicted_options}
@@ -126,4 +126,4 @@ def maybe_snap_to_integers(
     if snapped is None:
         logger.info("Discrete snap returned None for Q %s (guard condition), keeping original", question.id_of_question)
         return prediction
-    return snapped  # type: ignore[return-value]
+    return snapped

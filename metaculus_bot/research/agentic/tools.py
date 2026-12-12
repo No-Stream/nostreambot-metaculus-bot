@@ -12,7 +12,9 @@ from time import monotonic
 from typing import Any
 from urllib.parse import urlparse
 
+import httpx
 from asknews_sdk.errors import APIError
+from google.genai import errors as genai_errors
 
 from metaculus_bot.constants import (
     ASKNEWS_BACKOFF_SECS,  # noqa: F401  # re-export: tests read the AskNews retry ladder's constants off this module
@@ -79,6 +81,8 @@ from metaculus_bot.research.fetch_ladder.policy import (
 )
 from metaculus_bot.research.http_fetch import pdf_parse_semaphore
 from metaculus_bot.research.image_leads import render_image_leads
+from metaculus_bot.research.known_api import backends, wiring
+from metaculus_bot.research.known_api import tools as known_api_tools
 from metaculus_bot.research.resolution_fetch_result import FetchResult
 from metaculus_bot.research.robots_policy import ROBOTS_FETCH_TIMEOUT_S, google_extended_blocks_url, robots_host
 from metaculus_bot.research.source_documents import (
@@ -280,7 +284,7 @@ async def search_news(query: str) -> ToolOutcome:
             research_providers.mark_asknews_out_of_credits()
             return _asknews_disabled_outcome()
         return _format_fetch_error(f"AskNews search failed: {type(exc).__name__}: {exc}", method="news")
-    except Exception as exc:  # noqa: BLE001  # HARNESS-SCAN-EXEMPT-broad-except  # tool-handler soft-fail boundary: a dead provider becomes a tool result the driver can read, never a loop crash
+    except httpx.HTTPError as exc:
         return _format_fetch_error(f"AskNews search failed: {type(exc).__name__}: {exc}", method="news")
     return ToolOutcome(
         content_markdown=_format_asknews_results(articles),
@@ -293,7 +297,7 @@ async def search_web(query: str, end_published_date: str | None = None) -> ToolO
         return _format_fetch_error(f"Exa API key is not configured; set {EXA_API_KEY_ENV}.", method="search")
     try:
         results = await _call_exa_search(query, end_published_date)
-    except Exception as exc:  # noqa: BLE001  # HARNESS-SCAN-EXEMPT-broad-except  # tool-handler soft-fail boundary: a dead provider becomes a tool result the driver can read, never a loop crash
+    except (ValueError, httpx.HTTPError) as exc:
         return _format_fetch_error(f"Exa search failed: {type(exc).__name__}: {exc}", method="search")
     return ToolOutcome(
         content_markdown=_format_exa_results(results),
@@ -899,7 +903,7 @@ async def _fetch_robots_txt(robots_url: str, *, ctx: LadderContext | None = None
             _fetch_via_ladder(robots_url, query="", pol=GAP_FILL_DIRECT_POLICY, ctx=ctx, record=False),
             timeout=ROBOTS_FETCH_TIMEOUT_S,
         )
-    except Exception as exc:  # noqa: BLE001  # HARNESS-SCAN-EXEMPT-broad-except  # pre-check soft-fail boundary: a robots.txt we cannot read must degrade to paying, never to failing the read
+    except TimeoutError as exc:
         logger.debug("agentic robots.txt pre-check failed for %s: %s: %s", robots_url, type(exc).__name__, exc)
         return None
     if result.status == "ok" and result.method in ("plain", "cache"):
@@ -1083,7 +1087,7 @@ async def _remote_document(url: str, ask: str, ctx: LadderContext | None, starte
         )
     except TimeoutError:
         return _format_fetch_error("Document read timed out.", method="document")
-    except Exception as exc:  # noqa: BLE001  # HARNESS-SCAN-EXEMPT-broad-except  # tool-handler soft-fail boundary: a dead reader becomes a tool result the driver can read, never a loop crash
+    except (genai_errors.APIError, httpx.HTTPError) as exc:
         return _format_fetch_error(f"Document read failed: {type(exc).__name__}: {exc}", method="document")
     if n_url_success == 0:
         logger.warning(f"AGENTIC_DOCUMENT_UNGROUNDED_SUPPRESSED: url={url} statuses={','.join(statuses) or 'none'}")
@@ -1236,11 +1240,6 @@ def build_gap_fill_tools(question_topic: str, *, ctx: LadderContext | None = Non
 
     if research_providers.asknews_out_of_credits():
         tools = [tool for tool in tools if tool.name != "search_news"]
-
-    # Importing known_api.tools at module scope would complete the agentic package import through
-    # agentic.types while agentic.__init__ is still importing this module.
-    from metaculus_bot.research.known_api import backends, wiring  # noqa: PLC0415  # real circular import
-    from metaculus_bot.research.known_api import tools as known_api_tools  # noqa: PLC0415  # real circular import
 
     if ctx is None:
         known_api_budget = backends.KalshiGetBudget()

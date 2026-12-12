@@ -10,6 +10,8 @@ import pytest
 from forecasting_tools.data_models.numeric_report import Percentile
 from forecasting_tools.data_models.questions import NumericQuestion
 
+from main import TemplateForecaster
+from metaculus_bot.numeric import config as cfg
 from metaculus_bot.numeric.discrete_snap import OutcomeTypeResult
 from metaculus_bot.numeric.tail_widening import widen_declared_percentiles
 from metaculus_bot.value_extraction import ExtractionOutcome
@@ -529,14 +531,11 @@ class TestTailWideningIntegration:
     @pytest.mark.asyncio
     async def test_integration_discrete_enabled(self, monkeypatch):
         # Enable tail widening globally for this test
-        from metaculus_bot.numeric import config as cfg
 
         monkeypatch.setattr(cfg, "TAIL_WIDENING_ENABLE", True, raising=False)
         monkeypatch.setattr(cfg, "TAIL_WIDEN_K_TAIL", 1.35, raising=False)
         monkeypatch.setattr(cfg, "TAIL_WIDEN_TAIL_START", 0.2, raising=False)
         monkeypatch.setattr(cfg, "TAIL_WIDEN_SPAN_FLOOR_GAMMA", 1.0, raising=False)
-
-        from main import TemplateForecaster
 
         bot = TemplateForecaster(
             llms={
@@ -589,11 +588,11 @@ class TestTailWideningIntegration:
             result = await bot._run_forecast_on_numeric(cast(NumericQuestion, nq), "", llm)
 
         # Ensure declared percentiles changed (tails widened)
-        out_decl = [p.value for p in result.prediction_value.declared_percentiles]  # type: ignore[attr-defined]
+        out_decl = [p.value for p in result.prediction_value.declared_percentiles]
         assert out_decl[0] <= baseline_vals[0] - 1e-6 or out_decl[-1] >= baseline_vals[-1] + 1e-6
 
         # CDF is produced and monotone
-        cdf = result.prediction_value.cdf  # type: ignore[attr-defined]
+        cdf = result.prediction_value.cdf
         probs = [p.percentile for p in cdf]
         assert len(cdf) == 101
         assert all(a <= b for a, b in pairwise(probs))

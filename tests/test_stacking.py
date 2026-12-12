@@ -5,6 +5,7 @@ from datetime import datetime, timedelta
 from typing import cast
 from unittest.mock import AsyncMock, Mock, patch
 
+import litellm.exceptions as litellm_exc
 import pytest
 from forecasting_tools import (
     BinaryQuestion,
@@ -17,15 +18,23 @@ from forecasting_tools import (
 )
 from forecasting_tools.data_models.data_organizer import PredictionTypes
 from forecasting_tools.data_models.multiple_choice_report import PredictedOption
+from forecasting_tools.data_models.numeric_report import NumericDistribution as FTNumericDistribution
 from forecasting_tools.data_models.numeric_report import Percentile
+from forecasting_tools.data_models.questions import ConditionalQuestion
 
 from main import TemplateForecaster
+from main import TemplateForecaster as BenchmarkForecaster
 from metaculus_bot.aggregation_strategies import AggregationStrategy
+from metaculus_bot.llm_configs import STACKER_FALLBACK_LLM
+from metaculus_bot.llm_retry import TRANSIENT_RETRY_MAX_ELAPSED_S
+from metaculus_bot.numeric.config import STANDARD_PERCENTILES_CSV
 from metaculus_bot.prompts import (
     stacking_binary_prompt,
     stacking_multiple_choice_prompt,
     stacking_numeric_prompt,
 )
+from metaculus_bot.stacking import run_stacking_binary, run_stacking_numeric
+from metaculus_bot.value_extraction import ExtractionOutcome
 from tests.conftest import gather_predictions_stub
 
 # Type alias matching ForecastBot.__init__'s `llms` parameter. The bot also accepts a
@@ -470,7 +479,6 @@ class TestStackingIntegration:
     @pytest.mark.asyncio
     async def test_stacking_fallback_behavior(self):
         """Test fallback behavior when stacking fails."""
-        from metaculus_bot.llm_configs import STACKER_FALLBACK_LLM
 
         test_llm = GeneralLlm(model="test-model", temperature=0.0)
 
@@ -533,7 +541,6 @@ class TestStackingIntegration:
         failing. This asserts the counters reflect "one failure, one successful
         recovery, no MEDIAN fallback needed".
         """
-        from metaculus_bot.llm_configs import STACKER_FALLBACK_LLM
 
         test_llm = GeneralLlm(model="test-model", temperature=0.0)
 
@@ -745,9 +752,6 @@ class TestStackingMethods:
             mock_mc.assert_not_called()
             mock_numeric.assert_called_once()
             # Numeric path returns a NumericDistribution
-            from forecasting_tools.data_models.numeric_report import (
-                NumericDistribution as FTNumericDistribution,
-            )
 
             assert isinstance(result, FTNumericDistribution)
 
@@ -773,7 +777,6 @@ class TestStackingMethods:
 
         # A conditional question is the one framework type the bot never stacks (date
         # questions stack through the numeric path since 2026-09).
-        from forecasting_tools.data_models.questions import ConditionalQuestion
 
         unsupported_question = Mock(spec=ConditionalQuestion)
         unsupported_question.id_of_question = 104
@@ -934,8 +937,6 @@ class TestStackingBenchmarkConfiguration:
 
     def test_benchmark_stacking_configuration(self):
         """Test that stacking bots are properly configured for benchmarking."""
-        from main import TemplateForecaster as BenchmarkForecaster
-        from metaculus_bot.aggregation_strategies import AggregationStrategy
 
         # Exercise stacking with this representative configuration
         test_llm = GeneralLlm(model="test-model", temperature=0.0)
@@ -1206,9 +1207,6 @@ class TestStackerTransientRetry:
     @pytest.mark.asyncio
     async def test_fast_stacker_blip_retries_then_succeeds(self) -> None:
         """A fast litellm.Timeout on the stacker invoke is retried; the next call wins."""
-        import litellm.exceptions as litellm_exc
-
-        from metaculus_bot.stacking import run_stacking_binary
 
         stacker = Mock(spec=GeneralLlm)
         stacker.invoke = AsyncMock(
@@ -1216,8 +1214,6 @@ class TestStackerTransientRetry:
         )
         stacker.model = "stub-stacker"
         parser = Mock(spec=GeneralLlm)
-
-        from metaculus_bot.value_extraction import ExtractionOutcome
 
         with (
             patch("metaculus_bot.llm_retry.asyncio.sleep", new=AsyncMock()),
@@ -1247,10 +1243,6 @@ class TestStackerTransientRetry:
         must surface the exception (one invoke) so the pipeline's fallback chain
         engages rather than the wrapper silently retrying a multi-minute stall.
         """
-        import litellm.exceptions as litellm_exc
-
-        from metaculus_bot.llm_retry import TRANSIENT_RETRY_MAX_ELAPSED_S
-        from metaculus_bot.stacking import run_stacking_binary
 
         stacker = Mock(spec=GeneralLlm)
         stacker.invoke = AsyncMock(side_effect=litellm_exc.Timeout("stall", model="m", llm_provider="openrouter"))
@@ -1302,8 +1294,6 @@ class TestStackingNumericParseNotes:
     @staticmethod
     async def _capture_parse_notes(question: "NumericQuestion") -> str:
         """Run run_stacking_numeric with the extraction ladder stubbed and return the parser notes."""
-        from metaculus_bot.stacking import run_stacking_numeric
-        from metaculus_bot.value_extraction import ExtractionOutcome
 
         stacker = Mock(spec=GeneralLlm)
         stacker.invoke = AsyncMock(return_value="meta text")
@@ -1333,7 +1323,6 @@ class TestStackingNumericParseNotes:
     @pytest.mark.asyncio
     async def test_numeric_parse_notes_list_all_13_generated(self) -> None:
         """run_stacking_numeric passes a parser instruction naming all 13 labels (incl. 1 and 99)."""
-        from metaculus_bot.numeric.config import STANDARD_PERCENTILES_CSV
 
         notes = await self._capture_parse_notes(self._numeric_question())
         assert STANDARD_PERCENTILES_CSV in notes

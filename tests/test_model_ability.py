@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, date, datetime, timedelta
-from typing import Any
+from typing import Any, TypedDict
 
 import arviz as az
 import numpy as np
@@ -78,7 +78,16 @@ QUESTIONS_PER_WINDOW = 100
 MEMBERS_PER_WINDOW = 3
 START = datetime(2026, 1, 1, tzinfo=UTC)
 FIT_SETTINGS: dict[str, Any] = {"draws": 2000, "tune": 1000, "chains": 4}
-POOLED_SETTINGS = {**FIT_SETTINGS, "spec": Spec.POOLED}
+
+
+class PooledFitSettings(TypedDict):
+    draws: int
+    tune: int
+    chains: int
+    spec: Spec
+
+
+POOLED_SETTINGS: PooledFitSettings = {"draws": 2000, "tune": 1000, "chains": 4, "spec": Spec.POOLED}
 CHAIN_TYPE_MIX = {"numeric": 0.4, "multiple_choice": 0.3, "discrete": 0.3}
 SMALL_CHAIN_MODELS = ("grok-d", "claude-f")
 CHAIN_RELEASES = {
@@ -729,3 +738,17 @@ class TestHierarchySensitivityOptions:
         log_jacobian = transform.log_abs_det_jacobian(normal, base["value"])
         expected = dist.Normal(0.0, 1.0).log_prob(normal)
         assert np.allclose(base["fn"].log_prob(base["value"]) + log_jacobian, expected)
+
+
+def test_linking_graph_keeps_models_without_shared_questions() -> None:
+    times = pd.to_datetime(["2026-01-01", "2026-02-01"], utc=True)
+    table = pd.DataFrame(
+        {"model": ["early", "late"], "vendor": ["OpenAI", "OpenAI"], "first_submitted": times, "last_submitted": times}
+    )
+    links = pd.DataFrame({"model_a": ["early"], "model_b": ["late"], "shared_questions": [0]})
+    figure = plots.linking_graph(table, links, title="disjoint")
+    try:
+        assert not figure.axes[0].lines
+        assert len(figure.axes[0].collections) == len(table)
+    finally:
+        plt.close(figure)

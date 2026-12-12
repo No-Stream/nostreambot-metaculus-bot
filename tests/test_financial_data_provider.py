@@ -10,6 +10,7 @@ import pandas as pd
 import pytest
 from forecasting_tools import GeneralLlm
 from pandas.tseries.holiday import USFederalHolidayCalendar
+from yfinance.exceptions import YFException
 
 from metaculus_bot.constants import (
     FINANCIAL_VARIANCE_RATIO_FLOOR,
@@ -198,7 +199,7 @@ class TestFetchYfinanceData:
 
     def test_yfinance_exception_returns_empty_string(self) -> None:
         with patch("metaculus_bot.research.financial_data.yfinance") as mock_yf:
-            mock_yf.Ticker.side_effect = Exception("Network error")
+            mock_yf.Ticker.side_effect = YFException("Network error")
 
             result = _fetch_yfinance_data("INVALID")
 
@@ -652,7 +653,8 @@ class TestVolatilityHorizonsAndNoiseFlag:
 
     @staticmethod
     def _fetch(close: pd.Series, ticker: str = "TEST") -> str:
-        with patch("metaculus_bot.research.financial_data.yfinance", _yfinance_by_symbol({ticker: close})):
+        closes = {ticker: close, "ZAR=X": _clean_close(seed=3)}
+        with patch("metaculus_bot.research.financial_data.yfinance", _yfinance_by_symbol(closes)):
             return _fetch_yfinance_data(ticker)
 
     def test_a_clean_series_prints_short_then_long_with_no_flag(self) -> None:
@@ -914,7 +916,7 @@ class TestFinancialDataProviderIntegration:
         good_ticker.info = {"shortName": "Apple Inc.", "regularMarketPrice": 200.0}
 
         bad_ticker = MagicMock()
-        bad_ticker.history.side_effect = Exception("Ticker not found")
+        bad_ticker.history.side_effect = YFException("Ticker not found")
 
         def ticker_factory(symbol: str) -> MagicMock:
             if symbol == "AAPL":

@@ -30,8 +30,8 @@ Quick sanity checks (all free, no paid APIs):
 make test            # default suite in parallel (self-contained, needs no keys)
 make test_slow       # computationally intensive tests
 make test_all        # default and slow tests, excluding live and backtest parity
-make lint            # ruff check
-make typecheck       # basedpyright (must stay at 0 errors)
+make lint            # Ruff and broad exception checks
+make typecheck       # ty and basedpyright
 make check_credits   # print OpenRouter balances for both keys
 ```
 
@@ -40,7 +40,7 @@ make check_credits   # print OpenRouter balances for both keys
 `make precommit_install` installs both hook types (`pre-commit` alone installs only
 the first):
 
-- **at commit**: the ruff hooks (check with `--fix --unsafe-fixes`, then format), plus
+- **at commit**: the ruff hooks (check with `--fix`, then format), plus
   `no-commit-to-main`, which refuses a commit whose HEAD is `main`. `main` is
   ruleset-protected on GitHub (PR required, `lint` + `test` required), so a direct push is
   rejected, but only at push time, once the commits already sit on local `main` and have
@@ -49,7 +49,7 @@ the first):
   --no-verify` bypass; `scripts/hooks/no_commit_to_main.sh` is a `language: script` hook,
   so it must stay executable in the index (mode `100755`, which `tests/test_no_commit_to_main_hook.py`
   asserts, along with the behavior on a feature branch and on a detached HEAD).
-- **at push**: the default pytest suite, `uv run --frozen pytest -n auto --cov=metaculus_bot`,
+- **at push**: both type checkers and the default pytest suite, `uv run --frozen pytest -n auto --cov=metaculus_bot`,
   which is the command `.github/workflows/ci.yaml` runs. Slow tests run separately on a weekly
   schedule, on demand, and when sampler modules or their tests change.
 

@@ -754,9 +754,12 @@ async def test_real_litellm_openrouter_boundary_accepts_materialized_pixels_on_c
     assert body["messages"][0]["tool_calls"][0]["function"]["name"] == "view_image"
     assert body["messages"][1]["tool_call_id"] == "view1"
     image_content = body["messages"][2]["content"]
+    assert image_content is not None
     assert [block["type"] for block in image_content] == ["text", "text", "image_url"]
     assert image_content[-1]["image_url"]["url"].startswith("data:image/png;base64,")
-    assert references[-1]["content"][-1] == {"type": "image_reference", "image_id": image.image_id}
+    reference_content = references[-1]["content"]
+    assert reference_content is not None
+    assert reference_content[-1] == {"type": "image_reference", "image_id": image.image_id}
 
 
 async def _async_true() -> bool:

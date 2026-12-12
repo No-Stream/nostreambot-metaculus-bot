@@ -2,10 +2,10 @@ import asyncio
 import logging
 import time
 from collections import defaultdict
-from collections.abc import Callable, Coroutine, Sequence
+from collections.abc import Callable, Coroutine, Mapping, Sequence
 from contextvars import ContextVar
 from datetime import UTC, datetime
-from typing import Any, cast, override
+from typing import Any, Literal, cast, overload, override
 
 from forecasting_tools import (
     BinaryQuestion,
@@ -74,7 +74,7 @@ from metaculus_bot.forecaster_runners import (
     run_numeric_forecast,
 )
 from metaculus_bot.llm_configs import MANTIC_FALLBACK_FORECASTER, OPUS_FORECASTER, forecaster_role
-from metaculus_bot.llm_setup import prepare_llm_config
+from metaculus_bot.llm_setup import LlmRole, prepare_llm_config
 from metaculus_bot.member_forecast import (
     NUMERIC_COMBINE_METHOD_UNRECORDED,
     continuation_cache_usage,
@@ -282,7 +282,7 @@ class TemplateForecaster(CompactLoggingForecastBot):
         publish_reports_to_metaculus: bool = False,
         folder_to_save_reports_to: str | None = None,
         skip_previously_forecasted_questions: bool = False,
-        llms: dict[str, str | GeneralLlm] | None = None,
+        llms: Mapping[str, LlmRole] | None = None,
         aggregation_strategy: AggregationStrategy = AggregationStrategy.MEAN,
         research_provider: ResearchCallable | None = None,
         max_questions_per_run: int | None = 10,
@@ -304,7 +304,7 @@ class TemplateForecaster(CompactLoggingForecastBot):
 
         self._forecaster_llms: list[GeneralLlm] = setup.forecaster_llms
         self._analyzer_llm: GeneralLlm | None = setup.analyzer_llm
-        normalized_llms: dict[str, str | GeneralLlm] = setup.normalized_llms
+        normalized_llms: dict[str, str | GeneralLlm | None] = setup.normalized_llms
         predictions_per_research_report = setup.predictions_per_report
 
         self._custom_research_provider: ResearchCallable | None = research_provider
@@ -370,7 +370,7 @@ class TemplateForecaster(CompactLoggingForecastBot):
             publish_reports_to_metaculus=publish_reports_to_metaculus,
             folder_to_save_reports_to=folder_to_save_reports_to,
             skip_previously_forecasted_questions=skip_previously_forecasted_questions,
-            llms=normalized_llms,  # type: ignore[arg-type]  # dict value type lacks None but parent expects Optional
+            llms=normalized_llms,
             # Off so our guard is the sole arbiter of a degraded publish; see docs/architecture.md "4. Min-forecasters guard".
             required_successful_predictions=0.0,
             # None keeps the framework's default Metaculus client; mantic mode injects a ManticClient.
@@ -472,7 +472,22 @@ class TemplateForecaster(CompactLoggingForecastBot):
             self._pipeline.stacking_spread_thresholds,
         )
 
-    async def forecast_questions(  # pyright: ignore[reportIncompatibleMethodOverride]  # matches base's broadest @overload; base declares Literal overloads we deliberately don't replicate
+    @overload
+    async def forecast_questions(
+        self, questions: Sequence[MetaculusQuestion], return_exceptions: Literal[False] = False
+    ) -> list[ForecastReport]: ...
+
+    @overload
+    async def forecast_questions(
+        self, questions: Sequence[MetaculusQuestion], return_exceptions: Literal[True] = True
+    ) -> list[ForecastReport | BaseException]: ...
+
+    @overload
+    async def forecast_questions(
+        self, questions: Sequence[MetaculusQuestion], return_exceptions: bool = False
+    ) -> list[ForecastReport] | list[ForecastReport | BaseException]: ...
+
+    async def forecast_questions(
         self,
         questions: Sequence[MetaculusQuestion],
         return_exceptions: bool = False,
@@ -1263,7 +1278,9 @@ class TemplateForecaster(CompactLoggingForecastBot):
         if computed_md:
             prediction.reasoning = f"{prediction.reasoning}\n\n## Computed quantities\n{computed_md}"
 
-        return prediction  # type: ignore[return-value]  # each branch narrows T; the framework carries the same ignore
+        return ReasonedPrediction[PredictionTypes](
+            prediction_value=prediction.prediction_value, reasoning=prediction.reasoning
+        )
 
     # The PLR0917 noqa is permanent: forecasting-tools calls the first two params POSITIONALLY; the rest are ours.
     async def _aggregate_predictions(  # noqa: PLR0917  # signature is fixed by the ft base class, see comment above
@@ -1323,59 +1340,79 @@ class TemplateForecaster(CompactLoggingForecastBot):
             return None
         return _session_charts.pop(qid, None)
 
-    async def _run_forecast_on_binary(  # pyright: ignore[reportIncompatibleMethodOverride]  # extra params: ensemble fan-out passes a specific LLM + optional chart per call
+    async def _run_forecast_on_binary(
         self,
         question: BinaryQuestion,
         research: str,
-        llm_to_use: GeneralLlm,
+        llm_to_use: GeneralLlm | None = None,
         chart_b64: str | None = None,
         *,
         peer_images: tuple[ImageView, ...] = (),
     ) -> ReasonedPrediction[float]:
         return await run_binary_forecast(
-            question, research, llm_to_use, self.get_llm("parser", "llm"), chart_b64=chart_b64, peer_images=peer_images
+            question,
+            research,
+            llm_to_use or self.get_llm("default", "llm"),
+            self.get_llm("parser", "llm"),
+            chart_b64=chart_b64,
+            peer_images=peer_images,
         )
 
-    async def _run_forecast_on_multiple_choice(  # pyright: ignore[reportIncompatibleMethodOverride]  # extra params: ensemble fan-out passes a specific LLM + optional chart per call
+    async def _run_forecast_on_multiple_choice(
         self,
         question: MultipleChoiceQuestion,
         research: str,
-        llm_to_use: GeneralLlm,
+        llm_to_use: GeneralLlm | None = None,
         chart_b64: str | None = None,
         *,
         peer_images: tuple[ImageView, ...] = (),
     ) -> ReasonedPrediction[PredictedOptionList]:
         return await run_mc_forecast(
-            question, research, llm_to_use, self.get_llm("parser", "llm"), chart_b64=chart_b64, peer_images=peer_images
+            question,
+            research,
+            llm_to_use or self.get_llm("default", "llm"),
+            self.get_llm("parser", "llm"),
+            chart_b64=chart_b64,
+            peer_images=peer_images,
         )
 
-    async def _run_forecast_on_numeric(  # pyright: ignore[reportIncompatibleMethodOverride]  # extra params: ensemble fan-out passes a specific LLM + optional chart per call
+    async def _run_forecast_on_numeric(
         self,
         question: NumericQuestion,
         research: str,
-        llm_to_use: GeneralLlm,
+        llm_to_use: GeneralLlm | None = None,
         chart_b64: str | None = None,
         *,
         peer_images: tuple[ImageView, ...] = (),
     ) -> ReasonedPrediction[NumericDistribution]:
         prediction, discrete_vote = await run_numeric_forecast(
-            question, research, llm_to_use, self.get_llm("parser", "llm"), chart_b64=chart_b64, peer_images=peer_images
+            question,
+            research,
+            llm_to_use or self.get_llm("default", "llm"),
+            self.get_llm("parser", "llm"),
+            chart_b64=chart_b64,
+            peer_images=peer_images,
         )
         qid = question.id_of_question
         if qid is not None and discrete_vote is not None:
             self._pipeline.discrete_integer_votes[qid].append(discrete_vote)
         return prediction
 
-    async def _run_forecast_on_date(  # pyright: ignore[reportIncompatibleMethodOverride]  # extra params: ensemble fan-out passes a specific LLM + optional chart per call
+    async def _run_forecast_on_date(
         self,
         question: DateQuestion,
         research: str,
-        llm_to_use: GeneralLlm,
+        llm_to_use: GeneralLlm | None = None,
         chart_b64: str | None = None,
         *,
         peer_images: tuple[ImageView, ...] = (),
     ) -> ReasonedPrediction[NumericDistribution]:
         """The date runner on the epoch-seconds axis; no discrete-integer vote, since snapping there is meaningless."""
         return await run_date_forecast(
-            question, research, llm_to_use, self.get_llm("parser", "llm"), chart_b64=chart_b64, peer_images=peer_images
+            question,
+            research,
+            llm_to_use or self.get_llm("default", "llm"),
+            self.get_llm("parser", "llm"),
+            chart_b64=chart_b64,
+            peer_images=peer_images,
         )

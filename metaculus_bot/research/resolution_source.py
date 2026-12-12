@@ -41,6 +41,7 @@ from metaculus_bot.research import fetch_markers, resolution_datawrapper, resolu
 from metaculus_bot.research.fetch_ladder import classify, context, guard, ladder, policy, run_cache
 from metaculus_bot.research.fetch_ladder.policy import LADDER_CALLER_RESOLUTION_SOURCE
 from metaculus_bot.research.http_fetch import DatawrapperChartRef, datawrapper_live_data_url, host_semaphores
+from metaculus_bot.research.known_api import backends, wiring
 from metaculus_bot.research.provider_diagnostics import record_provider_detail
 from metaculus_bot.research.providers import ResearchCallable
 from metaculus_bot.research.raw_log import record_raw_research
@@ -204,10 +205,6 @@ async def fetch_resolution_sources(
     hop is awaited directly, so cancellation reaches its active fetch before
     the same session closes.
     """
-    # backends imports market_retrieval settlement helpers, which import this module's public URL
-    # extractor. Keep the known-API wiring at the call boundary to break that genuine cycle.
-    from metaculus_bot.research.known_api import backends, wiring  # noqa: PLC0415  # real circular import
-
     host_sems = host_semaphores()
     tasks: list[asyncio.Task[FetchResult]] = []
     started = time.monotonic()

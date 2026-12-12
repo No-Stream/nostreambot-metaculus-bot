@@ -9,7 +9,7 @@ from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, Literal, cast
+from typing import Any, Literal, TypedDict, cast
 
 from metaculus_bot.backtest.ensemble import mean_forecast, median_forecast, production_forecast, score_forecast
 from metaculus_bot.backtest.manifest import (
@@ -40,6 +40,14 @@ from metaculus_bot.llm_configs import PARSER_LLM
 from metaculus_bot.performance_analysis.paired_comparison import PairedScoreRow, compare_paired
 
 logger = logging.getLogger(__name__)
+
+
+class LevelQuestion(TypedDict):
+    question_id: int
+    qtype: str
+    peer_points: float
+    published_peer_points: float
+    after_release: bool
 
 
 def first_rows(rows: Sequence[CallRow], models: Sequence[str]) -> dict[str, dict[int, dict[int, CallRow]]]:
@@ -321,27 +329,26 @@ def _run_analysis(
     allow_diagnostics_warnings: bool,
     group_weights: dict[str, float] | None = None,
 ) -> dict[str, Any]:
-    fit_options = {
-        "draws": draws,
-        "tune": tune,
-        "chains": chains,
-        "seed": seed,
-        "allow_diagnostics_warnings": allow_diagnostics_warnings,
-        "thresholds": (2.0,),
-        "group_weights": group_weights,
-    }
-
     def paired_records(rows: Sequence[dict[str, Any]]) -> list[PairedScoreRow]:
         fields = ("unit_id", "cluster_id", "group", "replicate", "difference")
         return [PairedScoreRow(**{key: row[key] for key in fields}, member=row.get("member")) for row in rows]
 
+    def compare(rows: Sequence[PairedScoreRow]) -> dict[str, Any]:
+        return compare_paired(
+            rows,
+            draws=draws,
+            tune=tune,
+            chains=chains,
+            seed=seed,
+            allow_diagnostics_warnings=allow_diagnostics_warnings,
+            thresholds=(2.0,),
+            group_weights=group_weights,
+        )
+
     member_rows = paired_records(results["member_paired_rows"])
-    pooled_fit = compare_paired(member_rows, **fit_options)
-    per_model = {
-        model: compare_paired(paired_records(block["paired_rows"]), **fit_options)
-        for model, block in results["by_model"].items()
-    }
-    ensemble_fit = compare_paired(paired_records(results["ensemble"]["paired_rows"]), **fit_options)
+    pooled_fit = compare(member_rows)
+    per_model = {model: compare(paired_records(block["paired_rows"])) for model, block in results["by_model"].items()}
+    ensemble_fit = compare(paired_records(results["ensemble"]["paired_rows"]))
     result: dict[str, Any] = {
         "type_weights_requested": group_weights,
         "pooled_by_model": pooled_fit,
@@ -351,7 +358,7 @@ def _run_analysis(
     after_ids = {str(entry.question_id) for entry in manifest.questions if entry.after_release}
     after = [row for row in member_rows if row.unit_id in after_ids]
     if len({row.unit_id for row in after}) >= 10:
-        result["pooled_by_model_after_release"] = compare_paired(after, **fit_options)
+        result["pooled_by_model_after_release"] = compare(after)
     return result
 
 
@@ -417,7 +424,7 @@ def _level_results(inputs: ReportInputs, runs: list[RunData]) -> dict[str, Any]:
     by_model: dict[str, Any] = {}
     for model, by_question in selected.items():
         _validate_scored_rows(by_question, inputs.reference_arm)
-        levels = []
+        levels: list[LevelQuestion] = []
         excluded = []
         for question_id, entry in entries.items():
             scores = [row.score for row in by_question.get(question_id, {}).values() if _scored(row)]
@@ -450,7 +457,7 @@ def _level_results(inputs: ReportInputs, runs: list[RunData]) -> dict[str, Any]:
         }
     if inputs.ensemble_method != "production":
         return {"models": list(inputs.models), "by_model": by_model, "level_report": True}
-    ensemble_levels = []
+    ensemble_levels: list[LevelQuestion] = []
     excluded = []
     for question_id, entry in entries.items():
         members = [

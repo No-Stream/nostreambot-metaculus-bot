@@ -28,6 +28,8 @@ from docx.text.pagebreak import RenderedPageBreak
 from docx.text.paragraph import Paragraph
 from lxml.etree import XMLSyntaxError
 from openpyxl import load_workbook
+from openpyxl.cell.cell import Cell
+from openpyxl.cell.read_only import ReadOnlyCell
 from openpyxl.utils.cell import range_boundaries
 from openpyxl.utils.exceptions import InvalidFileException
 from xlrd.biffh import XLRDError
@@ -675,18 +677,18 @@ def _format_xlsx_cell(value_cell: Any, formula_cell: Any) -> tuple[str, bool]:
     return f"{_format_openpyxl_value(value_cell)} [cached result]", True
 
 
-def _format_openpyxl_value(cell: object) -> str:
-    value = cell.value  # type: ignore[attr-defined]
+def _format_openpyxl_value(cell: Cell | ReadOnlyCell) -> str:
+    value = cell.value
     if value is None:
         return "[blank]"
-    if cell.data_type == "e":  # type: ignore[attr-defined]
+    if cell.data_type == "e":
         return f"[Excel error: {_safe_cell_text(str(value))}]"
     if isinstance(value, (datetime, date, time)):
         return value.isoformat()
     if isinstance(value, bool):
         return str(value)
     if isinstance(value, (int, float)):
-        return _format_number(value, cell.number_format)  # type: ignore[attr-defined]
+        return _format_number(value, cell.number_format)
     return _safe_cell_text(str(value))
 
 
@@ -832,7 +834,7 @@ def _render_word_container(content: Iterable[Paragraph | Table], budget: _ReadBu
     lines: list[str] = []
     paragraph_number = 0
     table_number = 0
-    for item in content:  # type: ignore[union-attr]
+    for item in content:
         if isinstance(item, Paragraph):
             paragraph_number += 1
             text, omissions = _paragraph_text(item)
@@ -848,7 +850,7 @@ def _render_word_container(content: Iterable[Paragraph | Table], budget: _ReadBu
 
 def _render_word_table(table: Table, label: str, budget: _ReadBudget) -> list[str]:
     lines: list[str] = []
-    for row_number, row in enumerate(table.rows, start=1):  # type: ignore[attr-defined]
+    for row_number, row in enumerate(table.rows, start=1):
         budget.add_cells(len(row.cells))
         for column_number, cell in enumerate(row.cells, start=1):
             cell_label = f"{label} row {row_number} cell {column_number}"

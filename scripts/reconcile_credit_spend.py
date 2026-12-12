@@ -246,7 +246,7 @@ def _print_role_table(role_records: list[dict], run_ids: set[str]) -> None:
     if not totals:
         print("\nno credit_role_spend rows for the selected runs")
         return
-    grand = sum(total.charged_usd or 0.0 for total in totals)
+    grand = sum((total.charged_usd or 0.0 for total in totals), 0.0)
     print(f"\n{'role':24} {'key':9} {'calls':>6} {'costed':>6} {'charged':>8} {'share':>6}")
     for total in totals:
         share = "   n/a" if total.charged_usd is None or grand <= 0 else f"{total.charged_usd / grand:6.0%}"

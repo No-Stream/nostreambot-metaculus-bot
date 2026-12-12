@@ -8,7 +8,7 @@ from metaculus_bot.aggregation_strategies import AggregationStrategy
 from metaculus_bot.llm_setup import prepare_llm_config
 
 
-def _base_llms() -> dict[str, object]:
+def _base_llms() -> dict[str, llm_setup.LlmRole]:
     sentinel = GeneralLlm(model="sentinel", temperature=0.0)
     return {
         "default": sentinel,
@@ -37,7 +37,7 @@ def test_prepare_llm_config_with_forecasters_updates_predictions():
 
 
 def test_prepare_llm_config_requires_core_roles():
-    with pytest.raises(ValueError, match="Missing required LLM purposes"):
+    with pytest.raises(ValueError, match=r"parser.*researcher.*summarizer"):
         prepare_llm_config(
             llms={"default": GeneralLlm(model="a", temperature=0.0)},
             aggregation_strategy=AggregationStrategy.MEAN,
@@ -79,4 +79,4 @@ def test_prepare_llm_config_logs_invalid_stacker(monkeypatch, caplog):
     )
 
     assert setup.stacker_llm is None
-    assert "must be a GeneralLlm" in caplog.text
+    assert any(record.name == test_logger.name and record.levelno == logging.WARNING for record in caplog.records)

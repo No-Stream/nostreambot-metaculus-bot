@@ -422,10 +422,7 @@ async def fetch_market_snapshot(
                 # one, which already alerts.
                 _bump_source_loss()
                 return MarketSnapshot(matches=[], sources={"snapshot": "error(timeout)"})
-    except Exception as e:  # HARNESS-SCAN-EXEMPT-broad-except
-        # Outer safety net; should not normally fire -- investigate if seen. Re-raising after
-        # logging would defeat the soft-fail contract the rest of the bot depends on, so we
-        # swallow + log here. Inner narrow handlers in the venue helpers cover the common paths.
+    except Exception as e:  # HARNESS-SCAN-EXEMPT-broad-except: preserve a source-loss record for any failed snapshot
         logger.warning("Prediction-market snapshot FAILED (soft-fail returning empty)", exc_info=True)
         _bump_source_loss()
         return MarketSnapshot(matches=[], sources={"snapshot": f"error({type(e).__name__})"})

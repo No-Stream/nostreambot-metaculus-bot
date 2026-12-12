@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import os
+from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -21,8 +23,16 @@ from metaculus_bot.llm_configs import ASTRA_FORECASTER, OPUS_FORECASTER, SOL_FOR
 from metaculus_bot.research import agentic_gap_fill
 from metaculus_bot.research.agentic import llm as agentic_llm
 from metaculus_bot.research.agentic.tool_schemas import PRIVATE_FORECAST
-from metaculus_bot.research.agentic.types import CallUsage, ContinuationContext, LoopConfig, LoopResult, LoopTelemetry
+from metaculus_bot.research.agentic.types import (
+    CallUsage,
+    ContinuationContext,
+    LoopConfig,
+    LoopResult,
+    LoopTelemetry,
+    ResearchLoopResult,
+)
 from metaculus_bot.research.persistence import ResearchPersistenceWriter
+from metaculus_bot.time_budget import QuestionTimeBudget
 from scripts.probes.agent_forecaster_probe import (
     PRODUCTION_RESEARCH_FLAGS,
     _CallCapture,
@@ -37,6 +47,15 @@ from scripts.probes.agent_forecaster_probe import (
 from tests.agentic_fakes import prior_call, response, tool_call
 from tests.pipeline_test_helpers import CANNED_BINARY_REASONING, make_e2e_bot, make_real_binary_question
 from tests.test_agentic_gap_fill import _fake_tools
+
+
+@dataclass
+class _FakeForecastReport:
+    explanation: str
+    prediction: float
+
+    def to_json(self) -> dict[str, Any]:
+        return {"prediction": self.prediction}
 
 
 class TestAgentForecasterProbe:
@@ -117,10 +136,10 @@ class TestAgentForecasterProbe:
         )
         monkeypatch.setattr("scripts.probes.agent_forecaster_probe.record_source", lambda _: "artifact")
         monkeypatch.setattr(
-            "scripts.probes.agent_forecaster_probe.MetaculusApi.get_question_by_url", lambda url: question
+            "scripts.probes.agent_forecaster_probe.METACULUS_CLIENT.get_question_by_url", lambda url: question
         )
         monkeypatch.setattr(
-            "scripts.probes.agent_forecaster_probe.MetaculusApi.get_question_by_post_id", lambda post_id: question
+            "scripts.probes.agent_forecaster_probe.METACULUS_CLIENT.get_question_by_post_id", lambda post_id: question
         )
 
         assert load_question_by_qid(12, tmp_path) == question
@@ -253,10 +272,12 @@ class TestAgentForecasterProbe:
             def __init__(self) -> None:
                 self._forecaster_llms = [OPUS_FORECASTER]
 
-            async def run_research_with_loop(self, *args: Any, **kwargs: Any) -> tuple[str, None]:
+            async def run_research_with_loop(
+                self, question: MetaculusQuestion, time_budget: QuestionTimeBudget | None = None
+            ) -> tuple[str, ResearchLoopResult | None]:
                 return "research", None
 
-            async def forecast_questions(self, questions: list[BinaryQuestion]) -> list[object]:
+            async def forecast_questions(self, questions: Sequence[MetaculusQuestion]) -> list[_FakeForecastReport]:
                 await agentic_gap_fill.run_agentic_loop("system", "brief", [], LoopConfig(model="test"))
                 await agentic_llm.acompletion(
                     model="openrouter/anthropic/claude-opus-5.5",
@@ -271,7 +292,7 @@ class TestAgentForecasterProbe:
                 )
                 from_peer = [{"role": "user", "content": "Public research evidence"}]
                 await general_llm.acompletion(model=OPUS_FORECASTER.model, messages=from_peer)
-                return [SimpleNamespace(explanation="# Comment", to_json=lambda: {"prediction": 0.6})]
+                return [_FakeForecastReport(explanation="# Comment", prediction=0.6)]
 
         async def no_callback_drain(factory: Any) -> Any:
             return await factory()
@@ -287,7 +308,7 @@ class TestAgentForecasterProbe:
             lambda: [SimpleNamespace(role="agent", key_alias="donated", usd=0.4, charged_usd=0.4, calls=1)],
         )
 
-        result = await run_question(FakeBot(), question)  # type: ignore[arg-type]
+        result = await run_question(FakeBot(), question)
         assert result["private_capture"]["research_transcript"] == loop_result.transcript
 
         assert result["loop_telemetry"]["per_call_usage"][0]["prompt_tokens"] == 100
@@ -421,7 +442,7 @@ class TestCallCapture:
         async def unused(*args: Any, **kwargs: Any) -> Any:
             return None
 
-        capture = _CallCapture(SimpleNamespace(), unused, litellm_shaped, unused, unused)  # type: ignore[arg-type]
+        capture = _CallCapture(build_forecaster(loop_only=True), unused, litellm_shaped, unused, unused)
         await capture.capture_completion(
             model="openrouter/anthropic/claude-opus-5.5", messages=[{"role": "user", "content": "q"}], tools=[]
         )

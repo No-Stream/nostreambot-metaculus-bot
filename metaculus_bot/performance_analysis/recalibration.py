@@ -13,7 +13,7 @@ from typing import Literal
 import numpy as np
 import statsmodels.api as sm
 from scipy.optimize import isotonic_regression
-from scipy.special import expit, logsumexp
+from scipy.special import logsumexp
 from statsmodels.discrete.conditional_models import ConditionalLogit
 from statsmodels.tools.sm_exceptions import PerfectSeparationWarning
 
@@ -38,7 +38,13 @@ class PlattFit:
     slope: float
 
     def predict(self, probability: float) -> float:
-        return _binary_floor(float(expit(self.intercept + self.slope * logit(probability))))
+        log_odds = self.intercept + self.slope * logit(probability)
+        if log_odds >= 0:
+            calibrated = 1 / (1 + math.exp(-log_odds))
+        else:
+            odds = math.exp(log_odds)
+            calibrated = odds / (1 + odds)
+        return _binary_floor(calibrated)
 
 
 @dataclass(frozen=True, slots=True)

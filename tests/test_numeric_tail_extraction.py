@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime, timedelta
+from typing import Literal
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -14,7 +15,7 @@ from metaculus_bot.structured_output_schema import DateStructured, NumericStruct
 from metaculus_bot.value_extraction import TailProbabilities, TailProbability, extract_date, extract_numeric
 
 
-def _payload(question_type: str, **tails: object) -> dict[str, object]:
+def _payload(question_type: Literal["numeric", "date"], **tails: object) -> dict[str, object]:
     values = (
         [
             (datetime(2026, 1, 1, tzinfo=UTC) + timedelta(days=index)).isoformat()
@@ -39,20 +40,22 @@ def _rationale(payload: dict[str, object], *, trailing_comma: bool = False) -> s
 
 @pytest.mark.parametrize("question_type", ["numeric", "date"])
 class TestOptionalTailSchema:
-    def test_accepts_explicit_probabilities(self, question_type: str) -> None:
+    def test_accepts_explicit_probabilities(self, question_type: Literal["numeric", "date"]) -> None:
         block = parse_structured_payload(
             json.dumps(_payload(question_type, prob_below_lower_bound=0.0, prob_above_upper_bound=0.2)),
-            question_type,  # type: ignore[arg-type]
+            question_type,
         )
         assert isinstance(block, (NumericStructured, DateStructured))
         assert block.prob_below_lower_bound == 0.0
         assert block.prob_above_upper_bound == 0.2
 
     @pytest.mark.parametrize("value", [None, True, "unknown", [], {}, -0.1, 1.0, float("inf"), float("nan")])
-    def test_unusable_tail_does_not_discard_percentiles(self, question_type: str, value: object) -> None:
+    def test_unusable_tail_does_not_discard_percentiles(
+        self, question_type: Literal["numeric", "date"], value: object
+    ) -> None:
         block = parse_structured_payload(
             json.dumps(_payload(question_type, prob_below_lower_bound=value)),
-            question_type,  # type: ignore[arg-type]
+            question_type,
         )
         assert isinstance(block, (NumericStructured, DateStructured))
         assert block.declared_percentiles is not None
@@ -62,7 +65,7 @@ class TestOptionalTailSchema:
 @pytest.mark.parametrize("question_type", ["numeric", "date"])
 @pytest.mark.asyncio
 class TestTailExtraction:
-    async def test_valid_and_missing_sides_are_separate(self, question_type: str) -> None:
+    async def test_valid_and_missing_sides_are_separate(self, question_type: Literal["numeric", "date"]) -> None:
         extract = extract_numeric if question_type == "numeric" else extract_date
         with patch("metaculus_bot.value_extraction.parse_structured", new=AsyncMock()) as salvage:
             outcome = await extract(_rationale(_payload(question_type, prob_above_upper_bound=0.2)), MagicMock())
@@ -85,7 +88,7 @@ class TestTailExtraction:
         ],
     )
     async def test_tail_value_preserves_other_side(
-        self, question_type: str, value: object, expected: TailProbability
+        self, question_type: Literal["numeric", "date"], value: object, expected: TailProbability
     ) -> None:
         extract = extract_numeric if question_type == "numeric" else extract_date
         with patch("metaculus_bot.value_extraction.parse_structured", new=AsyncMock()) as salvage:
@@ -100,7 +103,9 @@ class TestTailExtraction:
         salvage.assert_not_awaited()
 
     @pytest.mark.parametrize("value", [-0.1, 1.0, 1.2, float("inf"), float("nan")])
-    async def test_out_of_range_tail_keeps_stated_number(self, question_type: str, value: float) -> None:
+    async def test_out_of_range_tail_keeps_stated_number(
+        self, question_type: Literal["numeric", "date"], value: float
+    ) -> None:
         extract = extract_numeric if question_type == "numeric" else extract_date
         with patch("metaculus_bot.value_extraction.parse_structured", new=AsyncMock()) as salvage:
             outcome = await extract(_rationale(_payload(question_type, prob_below_lower_bound=value)), MagicMock())
@@ -117,7 +122,7 @@ class TestTailExtraction:
 
     @pytest.mark.parametrize(("below", "above"), [(0.4, 0.6), (0.8, 0.4)])
     async def test_no_interior_mass_invalidates_both_tails(
-        self, question_type: str, below: float, above: float
+        self, question_type: Literal["numeric", "date"], below: float, above: float
     ) -> None:
         extract = extract_numeric if question_type == "numeric" else extract_date
         with patch("metaculus_bot.value_extraction.parse_structured", new=AsyncMock()) as salvage:
@@ -130,7 +135,7 @@ class TestTailExtraction:
         )
         salvage.assert_not_awaited()
 
-    async def test_zero_is_valid_and_sum_below_one_is_valid(self, question_type: str) -> None:
+    async def test_zero_is_valid_and_sum_below_one_is_valid(self, question_type: Literal["numeric", "date"]) -> None:
         extract = extract_numeric if question_type == "numeric" else extract_date
         with patch("metaculus_bot.value_extraction.parse_structured", new=AsyncMock()) as salvage:
             outcome = await extract(
@@ -142,7 +147,9 @@ class TestTailExtraction:
         )
         salvage.assert_not_awaited()
 
-    async def test_repaired_final_candidate_supplies_percentiles_and_tails(self, question_type: str) -> None:
+    async def test_repaired_final_candidate_supplies_percentiles_and_tails(
+        self, question_type: Literal["numeric", "date"]
+    ) -> None:
         extract = extract_numeric if question_type == "numeric" else extract_date
         draft = _rationale(_payload(question_type, prob_below_lower_bound=0.1))
         final = _rationale(_payload(question_type, prob_below_lower_bound=0.3), trailing_comma=True)
@@ -155,7 +162,7 @@ class TestTailExtraction:
 
     @pytest.mark.parametrize(("open_lower", "open_upper"), [(False, True), (True, False), (False, False)])
     async def test_closed_side_cannot_invalidate_open_side(
-        self, question_type: str, open_lower: bool, open_upper: bool
+        self, question_type: Literal["numeric", "date"], open_lower: bool, open_upper: bool
     ) -> None:
         extract = extract_numeric if question_type == "numeric" else extract_date
         with patch("metaculus_bot.value_extraction.parse_structured", new=AsyncMock()) as salvage:

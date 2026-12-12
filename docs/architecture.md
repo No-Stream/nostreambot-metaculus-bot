@@ -1139,44 +1139,13 @@ unchanged.
 
 ## Import conventions
 
-Imports go at module top, and `forecaster.py` has none inside functions. A
-function-scoped import needs one of exactly three real justifications, and its
-`# noqa: PLC0415` comment must name which:
+Use module-level imports throughout the package, scripts and tests. Import the module
+and look up its attributes at call time when a test patches the source. For example,
+use `constants.FETCH_GET_RETRIES` when the caller should see a changed retry limit.
 
-1. **Genuinely optional dependency**: matplotlib behind an `ImportError` guard
-   (`research/timeseries_anchor.py`, `calibration/fit_platt_cli.py`). matplotlib is in
-   the dev group and prod installs `uv sync --no-dev`, so it is the one package that is
-   genuinely absent at runtime, and the `DEP004` entry in `pyproject.toml` is where that
-   exemption is declared to deptry. `rapidfuzz`, `yfinance` and `asknews` are all declared
-   runtime dependencies, so a function-scoped import never protected against their
-   absence.
-2. **Late binding for a patch surface**: a test patches the name on its SOURCE module
-   and the consumer must resolve it at call time. Hoisting a `from x import y` here binds
-   the unpatched object at import time and silently defeats the test; this repo has
-   shipped that bug. Live cases: `numeric.pchip_cdf.*` from `numeric/pchip_processing.py` and
-   `scripts/score_ghosts.py`; `asknews_sdk.AsyncAskNewsSDK` and
-   `constants.NATIVE_SEARCH_WALL_TIMEOUT` from `research/providers.py`;
-   `constants.FETCH_GET_RETRIES` from `fetch_hardening.py`;
-   `fallback_openrouter.build_llm_with_openrouter_fallback`.
-3. **A real circular import**: verify it by hoisting and importing, do not assume.
-   Prefer fixing the module layout over keeping the lazy import.
-
-Cold start is not a justification on its own. `import metaculus_bot.forecaster` costs
-about 4.2 s, nearly all of it `forecasting_tools` and `litellm`; the four hoists done in
-2026-08 added about 124 ms (2.7%), of which 105 ms is yfinance arriving via
-`timeseries_anchor` → `ts_fetch`. matplotlib does not come along, because
-`timeseries_anchor` imports `ts_chart` inside its own render guard. Re-measure with
-`python -X importtime` if you add a top-level import that pulls scipy-, matplotlib- or
-browser-weight machinery onto this path; the bar for a lazy import is a couple of hundred
-milliseconds, not ten.
-
-"The formatter would strip it" is also not a justification. Ruff only strips an import
-with no usage, so add the import and its usage in the SAME edit and it survives.
-
-Whichever applies, keep the `# noqa: PLC0415` and state the reason inline. Never add a
-`# noqa` or a `HARNESS-SCAN-EXEMPT` marker to silence a linter or the smell scanner without one
-of these three justifications. Deleting a marker by fixing the import it excused is always
-welcome.
+If hoisting an import demonstrates a cycle, first move the shared definitions or import
+the module instead of a name. Only an unavoidable cycle justifies a local import.
+Explain the cycle beside the `# noqa: PLC0415` exemption.
 
 ## Where the pieces live
 

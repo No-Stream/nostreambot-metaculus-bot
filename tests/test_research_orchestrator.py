@@ -667,7 +667,7 @@ class TestIntegrationWithTemplateForecaster:
             llms={"default": sentinel, "parser": sentinel, "researcher": sentinel, "summarizer": sentinel},
             aggregation_strategy=AggregationStrategy.MEAN,
         )
-        bot.run_research = AsyncMock(return_value="patched result")  # ty: ignore[invalid-assignment]
+        bot.run_research = AsyncMock(return_value="patched result")
         result = await bot.run_research(question)
         assert result == "patched result"
 

@@ -137,10 +137,9 @@ def _crop_tuple(crop: list[int] | tuple[int, ...] | None) -> tuple[int, int, int
         return None
     if len(crop) != 4:
         raise ImageReadError("crop must contain exactly four integer coordinates")
-    values = tuple(crop)
-    if any(not isinstance(value, int) or isinstance(value, bool) for value in values):
+    if any(not isinstance(value, int) or isinstance(value, bool) for value in crop):
         raise ImageReadError("crop must contain exactly four integer coordinates")
-    return values  # type: ignore[return-value]
+    return crop[0], crop[1], crop[2], crop[3]
 
 
 async def view_image(

@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeGuard
 
 import requests
 
@@ -778,7 +778,7 @@ def save_dataset(data: list[dict], path: str) -> None:
 _SCORE_FIELDS = ("brier_score", "log_score", "numeric_log_score", "mc_log_score")
 
 
-def _rescorable(record: object) -> bool:
+def _rescorable(record: object) -> TypeGuard[dict[str, Any]]:
     """Whether a cached record carries every field ``_compute_scores`` reads.
 
     ``_compute_scores`` stays fail-fast for the fresh-build path (``_process_post``
@@ -796,7 +796,7 @@ def _rescorable(record: object) -> bool:
     return q_type not in ("numeric", "discrete") or all(k in record for k in ("open_lower_bound", "open_upper_bound"))
 
 
-def rescore_records(records: list[dict]) -> int:
+def rescore_records(records: Sequence[object]) -> int:
     """Recompute every record's score fields from its own stored inputs, in place.
 
     Scores are pure functions of fields the record already carries (type,

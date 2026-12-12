@@ -65,6 +65,14 @@ def _question(
     )
 
 
+def _binary_report(*, close_time: datetime, qid: int = 45085) -> BinaryReport:
+    return BinaryReport(
+        question=_question(close_time=close_time, qid=qid),
+        prediction=0.5,
+        explanation="# pin",
+    )
+
+
 def _publishable_reports() -> list[BinaryReport | NumericReport | MultipleChoiceReport]:
     """One real report per published question type, ready to drive ft's own publish body.
 
@@ -249,22 +257,18 @@ class TestGateRidesTheRealPublishSeam:
             BinaryReport.__dict__[publish_hardening._PUBLISH_METHOD],
         )
 
-    class _Report:
-        def __init__(self, question: BinaryQuestion) -> None:
-            self.question = question
-
     @pytest.mark.asyncio
     async def test_closed_question_never_reaches_the_post(self, offloaded_publish: list[Any]) -> None:
-        report = self._Report(_question(close_time=datetime(2020, 1, 1, tzinfo=UTC)))
-        result = await BinaryReport.publish_report_to_metaculus(report)  # type: ignore[arg-type]
+        report = _binary_report(close_time=datetime(2020, 1, 1, tzinfo=UTC))
+        result = await report.publish_report_to_metaculus()
         assert result is None, "a skipped publish returns None, matching ft's own return type"
         assert offloaded_publish == [], "the closed question must not have been POSTed"
         assert publish_gate.publish_skipped_closed_count() == 1
 
     @pytest.mark.asyncio
     async def test_open_question_publishes_unchanged(self, offloaded_publish: list[Any]) -> None:
-        report = self._Report(_question(close_time=datetime.now(UTC) + timedelta(days=1)))
-        result = await BinaryReport.publish_report_to_metaculus(report)  # type: ignore[arg-type]
+        report = _binary_report(close_time=datetime.now(UTC) + timedelta(days=1))
+        result = await report.publish_report_to_metaculus()
         assert result == "published", "an open question must take the pre-gate path verbatim"
         assert offloaded_publish == [report]
         assert publish_gate.publish_skipped_closed_count() == 0
@@ -285,11 +289,13 @@ class TestGateRidesTheRealPublishSeam:
             monkeypatch.setattr(report_type, publish_hardening._PUBLISH_METHOD, recording_publish)
         publish_hardening.apply_report_publish_offload()
         try:
-            closed = self._Report(_question(close_time=datetime(2020, 1, 1, tzinfo=UTC)))
-            for report_type in publish_hardening._PATCHED_REPORT_TYPES:
-                await report_type.publish_report_to_metaculus(closed)  # type: ignore[arg-type]
+            reports = _publishable_reports()
+            for report in reports:
+                report.question.close_time = datetime(2020, 1, 1, tzinfo=UTC)
+            for report in reports:
+                await report.publish_report_to_metaculus()
             assert posted == [], f"these report types published a closed question: {posted}"
-            assert publish_gate.publish_skipped_closed_count() == len(publish_hardening._PATCHED_REPORT_TYPES)
+            assert publish_gate.publish_skipped_closed_count() == len(reports)
         finally:
             for report_type in publish_hardening._PATCHED_REPORT_TYPES:
                 monkeypatch.setattr(
@@ -344,9 +350,9 @@ class TestGateRidesTheRealPublishSeam:
     async def test_a_skip_does_not_stop_the_next_question(self, offloaded_publish: list[Any]) -> None:
         # The whole point of skipping rather than raising: q45085 took its run's
         # end-of-run summary down with it. Siblings must be unaffected.
-        closed = self._Report(_question(close_time=datetime(2020, 1, 1, tzinfo=UTC), qid=45085))
-        still_open = self._Report(_question(close_time=datetime.now(UTC) + timedelta(days=1), qid=45093))
-        await BinaryReport.publish_report_to_metaculus(closed)  # type: ignore[arg-type]
-        await BinaryReport.publish_report_to_metaculus(still_open)  # type: ignore[arg-type]
+        closed = _binary_report(close_time=datetime(2020, 1, 1, tzinfo=UTC), qid=45085)
+        still_open = _binary_report(close_time=datetime.now(UTC) + timedelta(days=1), qid=45093)
+        await closed.publish_report_to_metaculus()
+        await still_open.publish_report_to_metaculus()
         assert offloaded_publish == [still_open]
         assert publish_gate.publish_skipped_closed_count() == 1

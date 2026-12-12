@@ -69,6 +69,7 @@ import requests
 from forecasting_tools.helpers import metaculus_client as _ft_metaculus_client
 from forecasting_tools.helpers.metaculus_client import MetaculusClient
 
+from metaculus_bot import constants as bot_constants
 from metaculus_bot.constants import (
     FETCH_GET_BACKOFF_BASE,
     FETCH_GET_BACKOFF_JITTER,
@@ -110,14 +111,21 @@ def _install_get_timeout_default(timeout_s: float) -> None:
     defense-in-depth: it bites bare GETs (e.g. ``get_current_user_id``) that omit
     a timeout, and is a no-op where one is already supplied.
     """
-    original_get = _ft_metaculus_client.requests.get
+    wrapped = _get_with_timeout(_ft_metaculus_client.requests.get, timeout_s)
+    # ty requires the original function identity even with an identical callable signature.
+    _ft_metaculus_client.requests.get = wrapped  # ty: ignore[invalid-assignment]
+
+
+def _get_with_timeout[**P](
+    original_get: Callable[P, requests.Response], timeout_s: float
+) -> Callable[P, requests.Response]:
 
     @functools.wraps(original_get)
-    def get_with_timeout(*args: Any, **kwargs: Any) -> Any:
+    def get_with_timeout(*args: Any, **kwargs: Any) -> requests.Response:
         kwargs.setdefault("timeout", timeout_s)
         return original_get(*args, **kwargs)
 
-    _ft_metaculus_client.requests.get = get_with_timeout
+    return get_with_timeout
 
 
 def _is_retryable(exc: BaseException) -> bool:
@@ -167,17 +175,14 @@ def _wrap_with_retry(method_name: str, original: Callable[..., Any]) -> Callable
 
     @functools.wraps(original)
     def wrapper(*args: Any, **kwargs: Any) -> Any:
-        # Read at call time so test monkeypatching of FETCH_GET_RETRIES works.
-        from metaculus_bot.constants import (  # noqa: PLC0415  # HARNESS-SCAN-EXEMPT-function-level-import  # late read: tests patch this constant on the constants module
-            FETCH_GET_RETRIES as _retries,
-        )
-
-        attempts = _retries + 1
+        retries = bot_constants.FETCH_GET_RETRIES
+        assert retries >= 0, "FETCH_GET_RETRIES must be non-negative"
+        attempts = retries + 1
 
         for attempt in range(1, attempts + 1):
             try:
                 return original(*args, **kwargs)
-            except Exception as exc:  # HARNESS-SCAN-EXEMPT-broad-except: retry-then-reraise, re-raised below on non-retryable / last attempt
+            except requests.RequestException as exc:
                 if not _is_retryable(exc) or attempt == attempts:
                     raise
                 sleep_s = _backoff_seconds(attempt)
@@ -191,10 +196,7 @@ def _wrap_with_retry(method_name: str, original: Callable[..., Any]) -> Callable
                 )
                 time.sleep(sleep_s)
 
-        # HARNESS-SCAN-EXEMPT-shouldnt-happen-silent-fallback: unreachable while
-        # attempts >= 1 — the loop either returns, re-raises, or retries. Spelled out
-        # because RET503 wants the fall-through explicit; behavior is unchanged.
-        return None
+        raise AssertionError("fetch retry loop exited without a result")
 
     return wrapper
 

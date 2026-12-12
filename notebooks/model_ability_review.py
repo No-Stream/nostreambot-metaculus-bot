@@ -129,7 +129,7 @@ def _(inference, trend):
     _peak = trend.loc[trend["mean"].idxmax()]
     _rise = _peak["mean"] - trend.iloc[0]["mean"]
     _fig = plots.model_diagram(
-        _spreads.to_dict(),
+        {str(term): float(value) for term, value in _spreads.items()},
         f"rises {_rise:.0f} pts to {_peak['released']:%b %Y}",
         title="Each score = question difficulty + model ability + era deviation + noise",
     )

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TypedDict
 
 import numpy as np
 
@@ -10,13 +10,18 @@ from metaculus_bot import performance_analysis
 from tests.performance_analysis_fakes import _binary_record, _numeric_record
 
 
-def _parse_report(report: str) -> dict[str, dict[str, Any]]:
-    sections: dict[str, dict[str, Any]] = {"": {"fields": {}, "tables": []}}
-    current = sections[""]
+class ReportSection(TypedDict):
+    fields: dict[str, str]
+    tables: list[list[str]]
+
+
+def _parse_report(report: str) -> dict[str, ReportSection]:
+    sections: dict[str, ReportSection] = {"": {"fields": {}, "tables": []}}
+    current: ReportSection = sections[""]
 
     for line in report.splitlines():
         if line.startswith("## "):
-            current = {"fields": {}, "tables": []}
+            current = ReportSection(fields={}, tables=[])
             sections[line[3:]] = current
         elif line.startswith("|"):
             cells = [cell.strip() for cell in line.strip("|").split("|")]

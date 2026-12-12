@@ -31,7 +31,7 @@ class TestProviderResult:
     def test_is_frozen(self) -> None:
         result = ProviderResult(name="asknews", status="ok", chars=1, latency_ms=1)
         with pytest.raises(FrozenInstanceError):
-            result.status = "errored"  # type: ignore[misc]
+            result.status = "errored"  # pyright: ignore[reportAttributeAccessIssue]  # ty: ignore[invalid-assignment]
 
     def test_details_default_is_independent_per_instance(self) -> None:
         first = ProviderResult(name="a", status="ok", chars=1, latency_ms=1)

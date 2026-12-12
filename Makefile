@@ -28,6 +28,7 @@ lock:
 
 lint:
 	uv run ruff check .
+	uv run python scripts/check_exception_handlers.py
 
 # Dependency hygiene (deptry): an import of a package nothing declares, or a dev-only
 # package imported by the shipped code. The second class is the one that bites — CI
@@ -47,11 +48,11 @@ format:
 	uv run ruff format .
 	uv run ruff check . --fix
 
-typecheck:
-	uv run basedpyright
+typecheck: typecheck_ty
+	uv run basedpyright --warnings
 
 typecheck_ty:
-	uv run ty check
+	uv run ty check --error-on-warning
 
 cov:
 	$(call RUN_UNBUFFERED,-m pytest --cov=metaculus_bot --cov-report=term-missing)

@@ -309,12 +309,17 @@ def _install_post_timeout_override(timeout_s: float) -> None:
     Idempotent by construction: the only caller is ``apply_publish_hardening``,
     which is itself sentinel-guarded, so no double-wrapping.
     """
-    original_post = _ft_metaculus_client.requests.post
+    wrapped = _wrap_post_with_timeout(_ft_metaculus_client.requests.post, timeout_s)
+    # ParamSpec preserves the runtime signature; ty cannot match module-level monkey-patching.
+    _ft_metaculus_client.requests.post = wrapped  # ty: ignore[invalid-assignment]
 
+
+def _wrap_post_with_timeout[**P](
+    original_post: Callable[P, requests.Response], timeout_s: float
+) -> Callable[P, requests.Response]:
     @functools.wraps(original_post)
-    def post_with_timeout(*args: Any, **kwargs: Any) -> Any:
-        # ft always passes the URL positionally (metaculus_client.py's four publish
-        # POSTs), but read the kwarg too so a future keyword call still scopes right.
+    def post_with_timeout(*args: Any, **kwargs: Any) -> requests.Response:
+        # ft normally passes the URL positionally, but preserve its keyword form too.
         url = args[0] if args else kwargs.get("url", "")
         if isinstance(url, bytes):
             url = url.decode("utf-8", errors="replace")
@@ -324,7 +329,7 @@ def _install_post_timeout_override(timeout_s: float) -> None:
             kwargs["timeout"] = timeout_s
         return original_post(*args, **kwargs)
 
-    _ft_metaculus_client.requests.post = post_with_timeout
+    return post_with_timeout
 
 
 def _wrap_with_timeout_retry(method_name: str, original: Callable[..., Any]) -> Callable[..., Any]:

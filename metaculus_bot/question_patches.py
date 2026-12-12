@@ -28,6 +28,7 @@ metaculus_bot/__init__.py once no consumer reads the raw tuple's zero_point.
 """
 
 import logging
+from typing import Any
 
 from forecasting_tools.data_models.questions import BoundedQuestionMixin
 
@@ -50,7 +51,9 @@ def apply_question_patches() -> None:
 
     _original_func = BoundedQuestionMixin._get_bounds_from_api_json.__func__
 
-    def _patched(cls, api_json: dict) -> tuple[bool, bool, float, float, float | None]:
+    def _patched(
+        cls: type[BoundedQuestionMixin], api_json: dict[str, Any]
+    ) -> tuple[bool, bool, float, float, float | None]:
         scaling = api_json.get("question", {}).get("scaling", {})
         zero_point = scaling.get("zero_point")
         if isinstance(zero_point, int):
@@ -59,7 +62,6 @@ def apply_question_patches() -> None:
 
     setattr(_patched, "_zero_point_patch_installed", True)  # noqa: B010  # re-patch guard marker
 
-    # Monkey-patch: reattach the classmethod descriptor. setattr keeps ty from
-    # nominally comparing the two method types (the # type: ignore covers pyright).
-    setattr(BoundedQuestionMixin, "_get_bounds_from_api_json", classmethod(_patched))  # type: ignore[assignment]  # noqa: B010
+    # The runtime descriptor preserves subclass binding; the class annotation models only its bound callable.
+    BoundedQuestionMixin._get_bounds_from_api_json = classmethod(_patched)  # pyright: ignore[reportAttributeAccessIssue]  # ty: ignore[invalid-assignment]
     logger.info("Patched BoundedQuestionMixin._get_bounds_from_api_json for zero_point int→float coercion")

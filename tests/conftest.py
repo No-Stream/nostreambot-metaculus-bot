@@ -16,8 +16,10 @@ from litellm.litellm_core_utils.logging_worker import GLOBAL_LOGGING_WORKER
 # checkout is fine. See `_block_native_egress` for why the guard needs this class specifically.
 from playwright._impl._browser_type import BrowserType as PlaywrightBrowserType
 
+from metaculus_bot.llm_configs import PARSER_LLM, RESEARCHER_LLM, SUMMARIZER_LLM
 from metaculus_bot.publish_gate import reset_publish_skipped_closed
 from metaculus_bot.publish_hardening import reset_publish_attempt_failures
+from metaculus_bot.research import gemini_search as gsp
 from metaculus_bot.research import page_digest
 from metaculus_bot.research.degradation_views import reset_run_degradation_counters
 from metaculus_bot.research.fetch_ladder import run_cache
@@ -464,7 +466,6 @@ def _clear_gemini_client_cache():
     cost is negligible — leaving the autouse global is the simpler,
     safer choice.
     """
-    from metaculus_bot.research import gemini_search as gsp
 
     gsp._cached_client_for_key.cache_clear()
     yield
@@ -514,7 +515,6 @@ def _isolate_alertable_counters() -> Iterator[None]:
 @pytest.fixture
 def test_llms():
     """Shared LLM config with a mock default and real parser/researcher/summarizer."""
-    from metaculus_bot.llm_configs import PARSER_LLM, RESEARCHER_LLM, SUMMARIZER_LLM
 
     return {
         "default": MagicMock(),

@@ -10,7 +10,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import sys
 from datetime import UTC, datetime
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -44,6 +43,10 @@ BUNDLE = "## News Articles (AskNews)\nSome first-pass research prose about unemp
 
 
 _SOURCE_URL = "https://www.bls.gov/news.release/empsit.nr0.htm"
+
+
+class _GapFillInvocationFailure(Exception):
+    pass
 
 
 def _happy_path_llm() -> FakeLlm:
@@ -347,12 +350,18 @@ class TestOrchestratorAgenticResearch:
         assert "First-pass research" in research
 
     @pytest.mark.asyncio
-    async def test_agentic_import_failure_keeps_first_pass(self, mock_llm, monkeypatch):
+    async def test_agentic_unanticipated_invocation_failure_keeps_first_pass(self, mock_llm, monkeypatch):
         monkeypatch.setenv("GAP_FILL_V2_ENABLED", "true")
-        monkeypatch.setitem(sys.modules, "metaculus_bot.research.agentic_gap_fill", None)
         orch = ResearchOrchestrator(default_llm=mock_llm, summarizer_llm=mock_llm)
         provider = AsyncMock(return_value="First-pass research")
-        with patch.object(orch, "_select_research_providers", return_value=[(provider, "native_search")]):
+        with (
+            patch.object(orch, "_select_research_providers", return_value=[(provider, "native_search")]),
+            patch(
+                "metaculus_bot.research.agentic_gap_fill.run_gap_fill_v2",
+                new_callable=AsyncMock,
+                side_effect=_GapFillInvocationFailure("research invocation failed"),
+            ),
+        ):
             research = await orch.run_research(make_real_binary_question())
         assert "First-pass research" in research
         assert orch.gap_fill_v2_error_count == 1

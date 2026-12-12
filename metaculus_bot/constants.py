@@ -12,7 +12,7 @@ from __future__ import annotations
 import logging
 import os
 from datetime import UTC, date, datetime, timedelta
-from typing import NamedTuple
+from typing import Final, NamedTuple
 
 from metaculus_bot.config import load_environment
 from metaculus_bot.time_utils import _as_utc
@@ -506,7 +506,7 @@ RESOLUTION_SOURCE_IMPERSONATE_ENABLED_ENV: str = "RESOLUTION_SOURCE_IMPERSONATE_
 # A spent budget still gets a token attempt. Receipt: docs/constants.md "RESOLUTION_SOURCE_MIN_HOP_TIMEOUT_S".
 RESOLUTION_SOURCE_MIN_HOP_TIMEOUT_S: float = 0.5
 # Pinned, not the floating "chrome" alias. Receipt: docs/constants.md "IMPERSONATE_BROWSER_TARGET".
-IMPERSONATE_BROWSER_TARGET: str = "chrome146"
+IMPERSONATE_BROWSER_TARGET: Final = "chrome146"
 # --- Wayback Machine snapshots ---
 
 # The one free route whose egress is not ours. Receipt: docs/constants.md "Wayback Machine snapshots".

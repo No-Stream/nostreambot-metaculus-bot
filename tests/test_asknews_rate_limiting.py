@@ -4,8 +4,10 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from asknews_sdk.errors import BadRequestError, ConcurrencyLimitExceededError, RateLimitExceededError
 
 from metaculus_bot.research.providers import _asknews_provider
+from tests.asknews_fakes import asknews_error
 
 
 def _make_q(text: str) -> MagicMock:
@@ -145,7 +147,7 @@ class TestAskNewsPhaseRetryBudget:
             strategy = kwargs["strategy"]
             attempts.append(strategy)
             if strategy == "latest news" and attempts.count("latest news") == 1:
-                raise RuntimeError("429 rate limit exceeded")
+                raise asknews_error(RateLimitExceededError, "429 rate limit exceeded")
             return TestAskNewsPhaseRetryBudget._empty_response()
 
         assert await self._run(search_news) == ""
@@ -157,9 +159,9 @@ class TestAskNewsPhaseRetryBudget:
 
         async def search_news(*_args, **kwargs):
             attempts.append(kwargs["strategy"])
-            raise RuntimeError("400 malformed query")
+            raise asknews_error(BadRequestError, "malformed query")
 
-        with pytest.raises(RuntimeError, match="malformed query"):
+        with pytest.raises(BadRequestError, match="malformed query"):
             await self._run(search_news)
         assert attempts == ["latest news"]
 
@@ -169,9 +171,12 @@ class TestAskNewsPhaseRetryBudget:
 
         async def search_news(*_args, **kwargs):
             attempts.append(kwargs["strategy"])
-            raise RuntimeError(f"concurrency limit hit #{len(attempts)}")
+            raise asknews_error(
+                ConcurrencyLimitExceededError,
+                f"concurrency limit hit #{len(attempts)}",
+            )
 
-        with pytest.raises(RuntimeError, match="#3"):
+        with pytest.raises(ConcurrencyLimitExceededError, match="#3"):
             await self._run(search_news, tries=3)
         assert attempts == ["latest news"] * 3
 
@@ -184,12 +189,12 @@ class TestAskNewsPhaseRetryBudget:
             strategy = kwargs["strategy"]
             attempts.append(strategy)
             if strategy == "latest news" and attempts.count("latest news") == 1:
-                raise RuntimeError("429 rate limit")
+                raise asknews_error(RateLimitExceededError, "429 rate limit")
             if strategy == "news knowledge":
-                raise RuntimeError("429 rate limit")
+                raise asknews_error(RateLimitExceededError, "429 rate limit")
             return TestAskNewsPhaseRetryBudget._empty_response()
 
-        with pytest.raises(RuntimeError, match="429"):
+        with pytest.raises(RateLimitExceededError, match="429"):
             await self._run(search_news, tries=3)
         assert attempts.count("latest news") == 2
         assert attempts.count("news knowledge") == 2

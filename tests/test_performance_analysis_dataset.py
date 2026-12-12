@@ -72,7 +72,7 @@ class TestRescoreRecords:
         assert loaded["numeric_log_score"] == pytest.approx(loaded["metaculus_scores"]["spot_baseline_score"], abs=1e-9)
 
     def test_malformed_record_is_skipped(self):
-        assert rescore_records([{"no_type": True}, "not-a-dict"]) == 0  # type: ignore[list-item]
+        assert rescore_records([{"no_type": True}, "not-a-dict"]) == 0
 
     def test_partial_records_are_skipped_not_crashed(self):
         """Rescoring takes arbitrary cached JSON, so every record missing a field that

@@ -11,10 +11,12 @@ import re
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, cast
 
+import openai
 import pandas as pd
 import yfinance
 from forecasting_tools import GeneralLlm
 from forecasting_tools.data_models.questions import MetaculusQuestion
+from yfinance.exceptions import YFException, YFNotImplementedError
 
 from metaculus_bot.constants import (
     FINANCIAL_CLASSIFIER_MODEL,
@@ -315,7 +317,7 @@ async def _classify_financial_question(
             wall_timeout=FINANCIAL_CLASSIFIER_TIMEOUT,
             label="financial_classifier",
         )
-    except Exception as exc:  # HARNESS-SCAN-EXEMPT-broad-except  # provider soft-fail boundary, logged
+    except (TimeoutError, openai.APIError, RuntimeError) as exc:
         logger.warning("Financial classifier LLM call failed", exc_info=True)
         return (None, type(exc).__name__)
 
@@ -568,53 +570,51 @@ def _render_yfinance_block(ticker: str, *, as_of: datetime | None = None, is_ben
     resolved months ago. The latest price then comes from the last ceilinged close,
     and every derived stat (returns / vol / 52wk) computes off that frame.
     """
+    if is_benchmarking:
+        assert as_of is not None, "benchmarking yfinance fetch requires as_of"
+    window_end = as_of if as_of is not None else datetime.now(UTC)
     try:
         ticker_obj = yfinance.Ticker(ticker)
-        if is_benchmarking:
-            assert as_of is not None, "benchmarking yfinance fetch requires as_of"
-        window_end = as_of if as_of is not None else datetime.now(UTC)
         history = _yfinance_history(ticker_obj, window_end, is_benchmarking=is_benchmarking)
-
         if history.empty:
             logger.warning(f"yfinance returned empty history for {ticker=}")
             return ""
-
         # Skip the live `.info` call under benchmarking (no historical mode → leakage).
         info: dict = {} if is_benchmarking else (ticker_obj.info or {})
-        # Yahoo can serve a bar whose close is null (a consolidation hole); yfinance's
-        # keepna=False default usually deletes the row, but a NaN that does arrive would
-        # poison every tail-anchored stat below, so drop them here too.
-        close = history["Close"].dropna()
-        if close.empty:
-            logger.warning(f"yfinance returned no non-null closes for {ticker=}")
-            return ""
-        # yfinance serves listed-asset bars on a tz-aware exchange-local index while
-        # window_end is UTC; the two dates disagree for part of every day, so age and
-        # the partial-bar check compare in the index's own timezone (a 00:03 UTC cron
-        # would otherwise inflate every US-equity age by one).
-        index_tz = cast(pd.DatetimeIndex, close.index).tz
-        reference_date = window_end.astimezone(index_tz).date() if index_tz is not None else window_end.date()
-
-        periods_per_year = observed_periods_per_year(close.index)
-        parts = _yfinance_latest_lines(
-            ticker,
-            close,
-            reference_date,
-            name=info.get("shortName", ""),
-            periods_per_year=periods_per_year,
-            is_benchmarking=is_benchmarking,
-        )
-        # Before the stats, because it changes how every one of them reads.
-        peg = peg_for_ticker(ticker)
-        if peg is not None:
-            parts.extend(peg_disclosure_lines(peg))
-        parts.extend(_yfinance_stats_lines(close, periods_per_year, symbol=ticker))
-        parts.extend(_yfinance_fundamentals_lines(close, info, is_benchmarking=is_benchmarking))
-        return "\n".join(parts)
-
-    except Exception:  # HARNESS-SCAN-EXEMPT-broad-except  # provider soft-fail boundary, logged
-        logger.warning(f"yfinance fetch failed for {ticker=}", exc_info=True)
+    except (YFException, YFNotImplementedError, TimeoutError, OSError) as exc:
+        logger.warning(f"yfinance fetch failed for {ticker=}: {type(exc).__name__}: {exc}", exc_info=True)
         return ""
+
+    # Yahoo can serve a bar whose close is null (a consolidation hole); yfinance's
+    # keepna=False default usually deletes the row, but a NaN that does arrive would
+    # poison every tail-anchored stat below, so drop them here too.
+    close = history["Close"].dropna()
+    if close.empty:
+        logger.warning(f"yfinance returned no non-null closes for {ticker=}")
+        return ""
+    # yfinance serves listed-asset bars on a tz-aware exchange-local index while
+    # window_end is UTC; the two dates disagree for part of every day, so age and
+    # the partial-bar check compare in the index's own timezone (a 00:03 UTC cron
+    # would otherwise inflate every US-equity age by one).
+    index_tz = cast(pd.DatetimeIndex, close.index).tz
+    reference_date = window_end.astimezone(index_tz).date() if index_tz is not None else window_end.date()
+
+    periods_per_year = observed_periods_per_year(close.index)
+    parts = _yfinance_latest_lines(
+        ticker,
+        close,
+        reference_date,
+        name=info.get("shortName", ""),
+        periods_per_year=periods_per_year,
+        is_benchmarking=is_benchmarking,
+    )
+    # Before the stats, because it changes how every one of them reads.
+    peg = peg_for_ticker(ticker)
+    if peg is not None:
+        parts.extend(peg_disclosure_lines(peg))
+    parts.extend(_yfinance_stats_lines(close, periods_per_year, symbol=ticker))
+    parts.extend(_yfinance_fundamentals_lines(close, info, is_benchmarking=is_benchmarking))
+    return "\n".join(parts)
 
 
 # Annualization bases for a daily-bar series: exchange-traded assets print ~252

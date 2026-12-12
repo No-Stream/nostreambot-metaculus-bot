@@ -9,6 +9,8 @@ import asyncio
 import atexit
 import logging
 import weakref
+from collections.abc import Callable
+from typing import Concatenate
 
 import aiohttp
 
@@ -17,14 +19,29 @@ logger: logging.Logger = logging.getLogger(__name__)
 _SENTINEL = "_metaculus_autoclose_wrapped"
 
 
+def _track_session_constructor[**SessionInitArguments](
+    original_init: Callable[Concatenate[aiohttp.ClientSession, SessionInitArguments], None],
+    open_sessions: weakref.WeakSet[aiohttp.ClientSession],
+) -> Callable[Concatenate[aiohttp.ClientSession, SessionInitArguments], None]:
+    def tracking_init(
+        self: aiohttp.ClientSession,
+        /,
+        *args: SessionInitArguments.args,
+        **kwargs: SessionInitArguments.kwargs,
+    ) -> None:
+        original_init(self, *args, **kwargs)
+        open_sessions.add(self)
+
+    return tracking_init
+
+
 async def _close_all(to_close: list[aiohttp.ClientSession]) -> None:
-    """Close every session, letting one failure never strand the rest."""
+    """Close every session, continuing after expected socket and loop shutdown errors."""
     for s in to_close:
         try:
             await s.close()
-        # Boundary: best-effort cleanup during interpreter shutdown. A raise here would
-        # both skip the remaining sessions and surface as a noisy atexit traceback.
-        except Exception as e:  # noqa: BLE001  # HARNESS-SCAN-EXEMPT-broad-except  # pragma: no cover
+        # Known socket and loop shutdown errors should not strand sessions or add atexit tracebacks.
+        except (OSError, RuntimeError) as e:  # pragma: no cover
             logger.debug(f"Error closing aiohttp session at exit: {e}")
 
 
@@ -71,13 +88,10 @@ def enable_aiohttp_session_autoclose() -> None:
         return
 
     open_sessions: weakref.WeakSet[aiohttp.ClientSession] = weakref.WeakSet()
-    original_init = aiohttp.ClientSession.__init__
-
-    def tracking_init(self: aiohttp.ClientSession, *args, **kwargs):  # type: ignore[no-untyped-def]
-        original_init(self, *args, **kwargs)
-        open_sessions.add(self)
-
-    aiohttp.ClientSession.__init__ = tracking_init  # type: ignore[assignment]
+    # ParamSpec preserves calls but cannot retain aiohttp's explicit parameter names.
+    aiohttp.ClientSession.__init__ = (  # pyright: ignore[reportAttributeAccessIssue]  # ty: ignore[invalid-assignment]
+        _track_session_constructor(aiohttp.ClientSession.__init__, open_sessions)
+    )
 
     atexit.register(_close_open_sessions, open_sessions)
     setattr(aiohttp.ClientSession, _SENTINEL, True)

@@ -67,21 +67,13 @@ async def test_numeric_aggregation_configurable():
         Percentile(value=v, percentile=p**2) for v, p in zip(x_axis, np.linspace(0, 1, 11)[1:-1], strict=False)
     ]
 
-    common_args = {
-        "open_lower_bound": question.open_lower_bound,
-        "open_upper_bound": question.open_upper_bound,
-        "lower_bound": question.lower_bound,
-        "upper_bound": question.upper_bound,
-        "zero_point": question.zero_point,
-    }
-
-    pred1 = NumericDistribution(declared_percentiles=dist1_percentiles, **common_args)
-    pred2 = NumericDistribution(declared_percentiles=dist2_percentiles, **common_args)
-    pred3 = NumericDistribution(declared_percentiles=dist3_percentiles, **common_args)
+    pred1 = NumericDistribution.from_question(dist1_percentiles, question)
+    pred2 = NumericDistribution.from_question(dist2_percentiles, question)
+    pred3 = NumericDistribution.from_question(dist3_percentiles, question)
     predictions: list[PredictionTypes] = [pred1, pred2, pred3]
 
     # Initialize two forecaster instances with different aggregation methods.
-    llms_min: dict[str, str | GeneralLlm] = {
+    llms_min: dict[str, str | GeneralLlm | list[GeneralLlm]] = {
         "default": "mock",
         "parser": "mock",
         "researcher": "mock",

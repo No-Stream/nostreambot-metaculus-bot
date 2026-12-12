@@ -154,7 +154,9 @@ class FakeCurl:
         if not self.script:
             raise AssertionError(f"no scripted response for {url}")
         entry = self.script.pop(0)
-        return entry(url) if callable(entry) and not isinstance(entry, FakeResponse) else entry
+        if isinstance(entry, FakeResponse | BaseException):
+            return entry
+        return entry(url)
 
     @property
     def resolve_operands(self) -> list[list[str] | str]:
@@ -508,13 +510,14 @@ class TestSessionOptions:
 
         assert curl.sessions[0].kwargs["impersonate"] == IMPERSONATE_BROWSER_TARGET
 
-    async def test_redirects_are_manual_and_trust_is_certifi(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def test_redirects_are_manual_and_trust_uses_certifi(self, monkeypatch: pytest.MonkeyPatch) -> None:
         curl = install_fake_curl(monkeypatch, _page())
 
         await _fetch()
 
         assert curl.sessions[0].kwargs["allow_redirects"] is False
-        assert curl.sessions[0].kwargs["verify"] == certifi.where()
+        assert curl.sessions[0].kwargs["verify"] is True
+        assert curl.sessions[0].kwargs["curl_options"][CurlOpt.CAINFO] == certifi.where()
 
     async def test_cookies_are_discarded(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """The session is single-use and nothing reads its jar, and curl_cffi parses each
@@ -1130,7 +1133,9 @@ class TestPinAssertion:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         curl = install_fake_curl(monkeypatch, _redirect("https://www.example.com/next"), _page())
-        curl.script[0].primary_ip = "1.2.3.4"  # type: ignore[union-attr]  # the scripted entry is a response
+        entry = curl.script[0]
+        assert isinstance(entry, FakeResponse)
+        entry.primary_ip = "1.2.3.4"
 
         with pytest.raises(ImpersonatePinNotHeld):
             await _fetch()
@@ -1322,7 +1327,7 @@ class TestResponse:
         response = await _fetch()
 
         with pytest.raises(AttributeError):
-            response.status = 500  # type: ignore[misc]  # the assignment is the assertion
+            response.status = 500  # pyright: ignore[reportAttributeAccessIssue]  # ty: ignore[invalid-assignment]  # read-only assignment is the behavior under test
 
 
 # ---------------------------------------------------------------------------

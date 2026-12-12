@@ -32,6 +32,7 @@ from dataclasses import dataclass, field
 from itertools import pairwise
 from typing import Literal
 
+import openai
 from forecasting_tools import BinaryPrediction, GeneralLlm, PredictedOptionList
 from forecasting_tools.data_models.multiple_choice_report import PredictedOption
 from forecasting_tools.data_models.numeric_report import Percentile
@@ -366,7 +367,7 @@ async def _run_ladder[T](
     # --- Rung 3: LLM parser salvage ---------------------------------------
     try:
         value = validate(await llm_extract())
-    except Exception as exc:  # noqa: BLE001  # HARNESS-SCAN-EXEMPT-broad-except  # terminal rung: fold ANY parser failure into the typed ladder error so callers see one exception type
+    except (ValueError, TypeError, RuntimeError, TimeoutError, openai.APIError) as exc:
         failures.append(f"llm: {type(exc).__name__}: {exc}")
     else:
         logger.warning(

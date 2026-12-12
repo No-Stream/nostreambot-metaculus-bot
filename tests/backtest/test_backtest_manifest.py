@@ -8,7 +8,7 @@ from typing import Any, cast
 
 import pytest
 from forecasting_tools import BinaryQuestion, MultipleChoiceQuestion, NumericQuestion
-from forecasting_tools.data_models.questions import DiscreteQuestion, OutOfBoundsResolution
+from forecasting_tools.data_models.questions import DiscreteQuestion, MetaculusQuestion, OutOfBoundsResolution
 
 from metaculus_bot import prompts
 from metaculus_bot.backtest import manifest
@@ -200,18 +200,19 @@ def test_the_default_map_clusters_brazil_and_alaska_only() -> None:
 def test_fetch_selects_the_sub_question_by_id(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
     fake_round = write_fake_round(tmp_path)
     fetched_group = fake_round.fetch(202, 102)
+    assert isinstance(fetched_group, list)
     expected = fetched_group[0]
     calls: list[tuple[int, str]] = []
 
-    def fetch_post(post_id: int, *, group_question_mode: str) -> list[object]:
+    def fetch_post(post_id: int, *, group_question_mode: str) -> list[MetaculusQuestion]:
         calls.append((post_id, group_question_mode))
         return fetched_group
 
-    monkeypatch.setattr(manifest.MetaculusApi, "get_question_by_post_id", fetch_post)
+    monkeypatch.setattr(manifest._metaculus_client, "get_question_by_post_id", fetch_post)
     assert fetch_question(202, 102) is expected
     assert calls == [(202, "unpack_subquestions")]
     monkeypatch.setattr(
-        manifest.MetaculusApi,
+        manifest._metaculus_client,
         "get_question_by_post_id",
         lambda post_id, *, group_question_mode: [expected],
     )

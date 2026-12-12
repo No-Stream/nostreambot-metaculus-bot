@@ -20,10 +20,13 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
+import asknews_sdk
+import httpx
 from asknews_sdk.errors import APIError
 from forecasting_tools import GeneralLlm
 from forecasting_tools.data_models.questions import MetaculusQuestion
 
+from metaculus_bot import constants as bot_constants
 from metaculus_bot.constants import (
     ASKNEWS_BACKOFF_SECS,
     ASKNEWS_CLIENT_ID_ENV,
@@ -208,7 +211,7 @@ async def _asknews_phase(
             articles = response.as_dicts
             record_raw_research(qid=qid, provider="asknews", phase=phase, payload=articles)
             return articles, attempt_used
-        except Exception as e:  # HARNESS-SCAN-EXEMPT-broad-except  # retry-then-reraise: non-retryable and exhausted ladder both re-raise below
+        except (APIError, httpx.HTTPError) as e:
             last_exc = e
             if not _is_asknews_retryable(e):
                 raise
@@ -245,10 +248,6 @@ def _asknews_provider() -> ResearchCallable:
         async with _ASKNEWS_GLOBAL_SEMAPHORE:
             if asknews_out_of_credits():
                 return _asknews_disabled(qid)
-            from asknews_sdk import (  # noqa: PLC0415  # late import: tests patch asknews_sdk.AsyncAskNewsSDK at source
-                AsyncAskNewsSDK,
-            )
-
             client_id = os.getenv(ASKNEWS_CLIENT_ID_ENV)
             secret = os.getenv(ASKNEWS_SECRET_ENV)
             if not client_id or not secret:
@@ -258,7 +257,7 @@ def _asknews_provider() -> ResearchCallable:
                 f"AskNews: Using custom integration, client_id={client_id[:8]}..."  # HARNESS-SCAN-EXEMPT-subsampling: a log-line preview, not a data reduction
             )
 
-            async with AsyncAskNewsSDK(
+            async with asknews_sdk.AsyncAskNewsSDK(
                 client_id=client_id,
                 client_secret=secret,
                 scopes={"news"},
@@ -429,10 +428,6 @@ def _native_search_provider(
     """Research provider using models with native web search capability via OpenRouter :online suffix."""
 
     async def _fetch(question: MetaculusQuestion) -> str:
-        from metaculus_bot.constants import (  # noqa: PLC0415  # late read: tests patch this constant on the constants module
-            NATIVE_SEARCH_WALL_TIMEOUT,
-        )
-
         llm = build_native_search_llm(model_slug)
         prompt = web_research_prompt(
             question.question_text,
@@ -446,7 +441,7 @@ def _native_search_provider(
         logger.info(f"NativeSearch: Calling {llm.model} for research")
         # The wrapper owns the wall cap and recovers instant aiohttp blips without retrying a stall.
         result = await invoke_with_transient_retry(
-            lambda: llm.invoke(prompt), wall_timeout=NATIVE_SEARCH_WALL_TIMEOUT, label="native_search"
+            lambda: llm.invoke(prompt), wall_timeout=bot_constants.NATIVE_SEARCH_WALL_TIMEOUT, label="native_search"
         )
         logger.info(f"NativeSearch: Got {len(result)} chars from {llm.model}")
         record_raw_research(
@@ -592,7 +587,7 @@ def _dedup_articles_by_url(articles: list[Any]) -> list[Any]:
     seen: set[str] = set()
     result: list[Any] = []
     for item in articles:
-        url = item.get("article_url") if isinstance(item, dict) else getattr(item, "article_url", None)  # type: ignore[unreachable]
+        url = item.get("article_url") if isinstance(item, dict) else getattr(item, "article_url", None)
 
         if not url:
             result.append(item)

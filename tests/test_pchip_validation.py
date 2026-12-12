@@ -12,6 +12,7 @@ import pytest
 from forecasting_tools import GeneralLlm, NumericQuestion
 from forecasting_tools.data_models.numeric_report import Percentile
 
+from main import TemplateForecaster
 from metaculus_bot.constants import NUM_MAX_STEP, NUM_MIN_PROB_STEP
 from metaculus_bot.numeric.config import PCHIP_CDF_POINTS
 from metaculus_bot.numeric.discrete_snap import OutcomeTypeResult
@@ -33,7 +34,6 @@ class TestPchipValidation:
     def create_mock_template_forecaster(self):
         """Create a mock TemplateForecaster for testing validation."""
         # Import here to avoid circular imports in tests
-        from main import TemplateForecaster
 
         # The "default" forecaster LLM's .invoke must be an AsyncMock (awaitable):
         # run_numeric_forecast wraps it in invoke_with_broad_retry, which awaits the

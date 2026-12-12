@@ -43,7 +43,14 @@ from metaculus_bot.constants import (
 )
 from metaculus_bot.fallback_openrouter import _record_deprecation_if_matched
 from metaculus_bot.llm_retry import llm_error_fields
-from metaculus_bot.research import degradation_views
+from metaculus_bot.research import (
+    degradation_views,
+    financial_data,
+    gemini_search,
+    prediction_market,
+    resolution_source,
+    timeseries_anchor,
+)
 from metaculus_bot.research.agentic.types import ResearchLoopResult
 from metaculus_bot.research.asknews_summarization import summarize_asknews
 from metaculus_bot.research.gap_fill_stages import run_gap_fill_passes
@@ -304,48 +311,42 @@ class ResearchOrchestrator:
             )
 
         if not fast_path and env_flag_enabled(GEMINI_SEARCH_ENABLED_ENV):
-            from metaculus_bot.research.gemini_search import (  # noqa: PLC0415 reason: late binding for a patch surface
-                gemini_search_provider,
-            )
-
             gemini_model = os.getenv(GEMINI_SEARCH_MODEL_ENV)
             providers.append(
                 (
-                    gemini_search_provider(gemini_model, is_benchmarking=self._is_benchmarking),
+                    gemini_search.gemini_search_provider(gemini_model, is_benchmarking=self._is_benchmarking),
                     "gemini_search",
                 )
             )
 
         if env_flag_enabled(FINANCIAL_DATA_ENABLED_ENV):
-            from metaculus_bot.research.financial_data import (  # noqa: PLC0415 reason: late binding for a patch surface
-                financial_data_provider,
+            providers.append(
+                (financial_data.financial_data_provider(is_benchmarking=self._is_benchmarking), "financial_data")
             )
-
-            providers.append((financial_data_provider(is_benchmarking=self._is_benchmarking), "financial_data"))
 
         if env_flag_enabled(TS_ANCHOR_ENABLED_ENV):
-            from metaculus_bot.research.timeseries_anchor import (  # noqa: PLC0415 reason: late binding for a patch surface
-                timeseries_anchor_provider,
+            providers.append(
+                (
+                    timeseries_anchor.timeseries_anchor_provider(is_benchmarking=self._is_benchmarking),
+                    "timeseries_anchor",
+                )
             )
-
-            providers.append((timeseries_anchor_provider(is_benchmarking=self._is_benchmarking), "timeseries_anchor"))
 
         if env_flag_enabled(PREDICTION_MARKETS_ENABLED_ENV):
-            from metaculus_bot.research.prediction_market import (  # noqa: PLC0415 reason: late binding for a patch surface
-                prediction_market_provider,
+            providers.append(
+                (
+                    prediction_market.prediction_market_provider(is_benchmarking=self._is_benchmarking),
+                    "prediction_market",
+                )
             )
-
-            providers.append((prediction_market_provider(is_benchmarking=self._is_benchmarking), "prediction_market"))
 
         if env_flag_enabled(RESOLUTION_SOURCE_ENABLED_ENV):
-            from metaculus_bot.research.resolution_source import (  # noqa: PLC0415 reason: late binding for a patch surface
-                resolution_source_provider,
-            )
-
             # Stays on the fast path; the flag makes only its two expensive rungs decline.
             providers.append(
                 (
-                    resolution_source_provider(is_benchmarking=self._is_benchmarking, fast_path=fast_path),
+                    resolution_source.resolution_source_provider(
+                        is_benchmarking=self._is_benchmarking, fast_path=fast_path
+                    ),
                     "resolution_source",
                 )
             )
@@ -427,7 +428,7 @@ class ResearchOrchestrator:
                 # BaseException skips the drain below. See docs/research.md "Orchestrator implementation notes".
                 pop_provider_detail(qid, name)
                 raise
-            except Exception as e:  # noqa: BLE001  # HARNESS-SCAN-EXEMPT-broad-except — converted to a ProviderResult(status=errored/inactive); one provider failing never kills the research phase
+            except Exception as e:  # noqa: BLE001  # HARNESS-SCAN-EXEMPT-broad-except — isolate provider failures so sibling research and forecasting continue
                 # No stale entry may leak into a later call. See docs/research.md "Orchestrator implementation notes".
                 pop_provider_detail(qid, name)
                 latency_ms = int((time.monotonic() - started) * 1000)

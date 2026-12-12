@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import json
 import struct
 import zlib
 from typing import Any, cast
@@ -17,6 +18,7 @@ from metaculus_bot.constants import (
     GAP_FILL_IMAGE_MAX_SOURCE_PIXELS,
     RESOLUTION_SOURCE_MAX_RESPONSE_BYTES,
 )
+from metaculus_bot.research.agentic import image_tools
 from metaculus_bot.research.image_assets import ImageReadError, normalize_image
 
 
@@ -167,22 +169,23 @@ class TestNormalizeImage:
             normalize_image(body, source_url="a", final_url="b")
 
     @pytest.mark.parametrize(
-        "crop",
+        "crop_json",
         [
-            (True, 0, 1, 1),
-            (0, 0, 1),
-            (-1, 0, 2, 2),
-            (2, 0, 2, 2),
-            (0, 0, 5, 2),
-            (0, 0, 2.5, 2),
+            "[true, 0, 1, 1]",
+            "[0, 0, 1]",
+            "[-1, 0, 2, 2]",
+            "[2, 0, 2, 2]",
+            "[0, 0, 5, 2]",
+            "[0, 0, 2.5, 2]",
         ],
         ids=["boolean-coordinate", "wrong-arity", "negative", "empty", "out-of-bounds", "non-integer"],
     )
-    def test_invalid_crop_is_rejected(self, crop: tuple[int, ...]) -> None:
+    def test_invalid_crop_is_rejected(self, crop_json: str) -> None:
         body = _encode_image(Image.new("RGB", (4, 3), "white"), "PNG")
+        crop = json.loads(crop_json)
 
         with pytest.raises(ImageReadError, match="crop"):
-            normalize_image(body, source_url="a", final_url="b", crop=crop)  # type: ignore[arg-type]
+            normalize_image(body, source_url="a", final_url="b", crop=image_tools._crop_tuple(crop))
 
     def test_a_valid_crop_uses_explicit_source_coordinates_without_centering(self) -> None:
         image = Image.new("RGB", (6, 2), "white")

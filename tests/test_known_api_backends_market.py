@@ -8,7 +8,7 @@ are passed in (the per-question seam the loop wiring will fill).
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import Any, ClassVar
+from typing import Any, ClassVar, Literal
 
 import pytest
 
@@ -24,9 +24,14 @@ def anyio_backend() -> str:
     return "asyncio"
 
 
-def _match(title: str, prob: float, *, platform: str = "polymarket") -> MarketMatch:
+def _match(
+    title: str,
+    prob: float,
+    *,
+    platform: Literal["polymarket", "kalshi", "manifold", "predictit"] = "polymarket",
+) -> MarketMatch:
     return MarketMatch(
-        platform=platform,  # type: ignore[arg-type]
+        platform=platform,
         market_title=title,
         market_url=f"https://example.com/{title.replace(' ', '-')}",
         implied_prob_yes=prob,

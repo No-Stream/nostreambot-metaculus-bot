@@ -69,7 +69,7 @@ def test_archive_research_builds_production_prompt(tmp_path: Path, monkeypatch: 
         fetched_urls.append(url)
         return question
 
-    monkeypatch.setattr("scripts.probes.forecaster_timing_probe.MetaculusApi.get_question_by_url", fake_fetch)
+    monkeypatch.setattr("scripts.probes.forecaster_timing_probe.METACULUS_CLIENT.get_question_by_url", fake_fetch)
     result_question, prompt = load_probe_input(123, tmp_path)
     upper, lower = bound_messages(question)
     assert result_question == question
@@ -82,10 +82,10 @@ async def test_probe_invokes_one_forecaster_and_reports_usage(monkeypatch: pytes
 
     async def fake_completion(**kwargs: object) -> ModelResponse:
         calls.append(kwargs)
-        response = ModelResponse()
-        response.choices = [Choices(message=Message(role="assistant", content="answer"), finish_reason="stop", index=0)]
-        response.usage = Usage(prompt_tokens=10, completion_tokens=5, total_tokens=15, cost=0.82)  # type: ignore[attr-defined]
-        return response
+        return ModelResponse(
+            choices=[Choices(message=Message(role="assistant", content="answer"), finish_reason="stop", index=0)],
+            usage=Usage(prompt_tokens=10, completion_tokens=5, total_tokens=15, cost=0.82),
+        )
 
     monkeypatch.setattr(ft_general_llm, "acompletion", fake_completion)
     result = await run_probe(FORECASTER_LLMS[0], "production prompt")
@@ -99,10 +99,10 @@ async def test_probe_invokes_one_forecaster_and_reports_usage(monkeypatch: pytes
 
 async def test_probe_reports_empty_refusal(monkeypatch: pytest.MonkeyPatch) -> None:
     async def fake_completion(**kwargs: object) -> ModelResponse:
-        response = ModelResponse()
-        response.choices = [Choices(message=Message(role="assistant", content=None), finish_reason="refusal", index=0)]
-        response.usage = Usage(prompt_tokens=10, completion_tokens=0, total_tokens=10, cost=0.0)  # type: ignore[attr-defined]
-        return response
+        return ModelResponse(
+            choices=[Choices(message=Message(role="assistant", content=None), finish_reason="refusal", index=0)],
+            usage=Usage(prompt_tokens=10, completion_tokens=0, total_tokens=10, cost=0.0),
+        )
 
     monkeypatch.setattr(ft_general_llm, "acompletion", fake_completion)
     result = await run_probe(FORECASTER_LLMS[0], "production prompt")

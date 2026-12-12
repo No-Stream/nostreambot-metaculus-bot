@@ -17,7 +17,7 @@ from typing import Any
 from unittest.mock import patch
 
 import pytest
-from forecasting_tools import BinaryQuestion, MultipleChoiceQuestion, NumericQuestion
+from forecasting_tools import BinaryQuestion, ConditionalQuestion, MultipleChoiceQuestion, NumericQuestion
 from forecasting_tools.data_models.multiple_choice_report import PredictedOption, PredictedOptionList
 from forecasting_tools.data_models.numeric_report import Percentile
 
@@ -62,6 +62,16 @@ def _make_binary_question(**overrides: Any) -> BinaryQuestion:
     }
     defaults.update(overrides)
     return BinaryQuestion(**defaults)
+
+
+def _make_unsupported_question() -> ConditionalQuestion:
+    return ConditionalQuestion(
+        question_text="Will the outcome happen if its condition is met?",
+        parent=_make_binary_question(id_of_question=11),
+        child=_make_binary_question(id_of_question=12),
+        question_yes=_make_binary_question(id_of_question=13),
+        question_no=_make_binary_question(id_of_question=14),
+    )
 
 
 def _make_numeric_question(**overrides: Any) -> NumericQuestion:
@@ -796,22 +806,16 @@ Probability: 25%"""
 
 class TestUnsupportedType:
     def test_run_tools_unsupported_question_returns_empty(self):
-        class FakeQuestion:
-            pass
-
         result = run_tools_for_forecaster(
-            question=FakeQuestion(),  # type: ignore[arg-type]
+            question=_make_unsupported_question(),
             rationale=_wrap_json(_binary_payload()),
             forecaster_id="m",
         )
         assert result == ""
 
     def test_aggregation_unsupported_question_returns_empty(self):
-        class FakeQuestion:
-            pass
-
         result = build_cross_model_aggregation(
-            question=FakeQuestion(),  # type: ignore[arg-type]
+            question=_make_unsupported_question(),
             rationales=[],
             prediction_values=[],
         )

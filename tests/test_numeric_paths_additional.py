@@ -11,11 +11,12 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import numpy as np
 import pytest
-from forecasting_tools import GeneralLlm
+from forecasting_tools import BinaryQuestion, GeneralLlm
 from forecasting_tools.data_models.numeric_report import Percentile
 from forecasting_tools.data_models.questions import NumericQuestion
 from pydantic import ValidationError
 
+from main import TemplateForecaster
 from metaculus_bot.numeric.discrete_snap import OutcomeTypeResult
 from metaculus_bot.numeric.pipeline import _apply_jitter_and_clamp as apply_jitter_and_clamp
 from metaculus_bot.value_extraction import ExtractionOutcome
@@ -42,9 +43,6 @@ def _stub_resolve_time() -> datetime:
 
 
 def _make_forecaster():
-    from forecasting_tools import GeneralLlm
-
-    from main import TemplateForecaster
 
     mock_llms: dict[str, str | GeneralLlm] = {
         "default": MagicMock(),
@@ -119,7 +117,7 @@ async def test_pchip_fallback_success(mock_format, mock_generate, caplog):
     assert any("PCHIP CDF construction failed" in rec.message for rec in caplog.records)
 
     # Fallback NumericDistribution returns a cdf that is monotone
-    c = result.prediction_value.cdf  # type: ignore[attr-defined]
+    c = result.prediction_value.cdf
     probs = [p.percentile for p in c]
     assert all(a <= b for a, b in pairwise(probs))
 
@@ -212,7 +210,7 @@ async def test_smoothing_respects_open_bounds(mock_format, caplog):
     assert any("CDF ramp smoothing" in rec.message for rec in caplog.records)
 
     # Endpoints pinned for open bounds
-    c = result.prediction_value.cdf  # type: ignore[attr-defined]
+    c = result.prediction_value.cdf
     probs = [p.percentile for p in c]
     assert probs[0] >= 0.001
     assert probs[-1] <= 0.999
@@ -331,9 +329,6 @@ def test_lower_bound_adjacent_cluster(caplog):
 
 @pytest.mark.asyncio
 async def test_binary_parse_additional_instructions_capture():
-    from forecasting_tools import BinaryQuestion, GeneralLlm
-
-    from main import TemplateForecaster
 
     bot = TemplateForecaster(llms={"default": "m", "parser": "p", "researcher": "r", "summarizer": "s"})
     q = MagicMock(spec=BinaryQuestion)

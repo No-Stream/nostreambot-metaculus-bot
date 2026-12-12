@@ -1,9 +1,15 @@
+import asyncio
+import importlib
+import inspect
 import types
-from collections.abc import Callable
-from typing import Any
+from collections.abc import Awaitable, Callable
+from types import TracebackType
+from typing import Self
 from unittest.mock import MagicMock
 
 import pytest
+
+import metaculus_bot.research.providers as rp
 
 
 def _make_q(text: str) -> MagicMock:
@@ -14,36 +20,46 @@ def _make_q(text: str) -> MagicMock:
     return q
 
 
-def _install_asknews_stub(monkeypatch: pytest.MonkeyPatch, on_search: Callable[[str], object]) -> None:
-    """Install a minimal asknews_sdk stub that routes search calls to on_search.
+def _install_asknews_stub(
+    monkeypatch: pytest.MonkeyPatch,
+    on_search: Callable[[str], object | Awaitable[object]],
+) -> None:
+    """Replace the imported SDK constructor with a lightweight test double.
 
     The stub emulates only what our provider needs: async context manager and
     a .news.search_news coroutine returning an object with .as_dicts.
     """
 
-    module: Any = types.ModuleType("asknews_sdk")
-
     class _News:
-        async def search_news(self, *, query, n_articles, return_type, strategy):  # type: ignore[no-untyped-def]
-            import inspect
-
+        async def search_news(
+            self,
+            *,
+            query: str,
+            n_articles: int,
+            return_type: str,
+            strategy: str,
+        ) -> object:
             result = on_search(strategy)
             if inspect.isawaitable(result):
-                result = await result  # type: ignore[assignment]
+                return await result
             return result
 
     class AsyncAskNewsSDK:
-        def __init__(self, *_, **__):  # type: ignore[no-untyped-def]
+        def __init__(self, *args: object, **kwargs: object) -> None:
             self.news = _News()
 
-        async def __aenter__(self):  # pragma: no cover - trivial
+        async def __aenter__(self) -> Self:  # pragma: no cover - trivial
             return self
 
-        async def __aexit__(self, exc_type, exc, tb):  # pragma: no cover - trivial
+        async def __aexit__(
+            self,
+            exc_type: type[BaseException] | None,
+            exc: BaseException | None,
+            tb: TracebackType | None,
+        ) -> bool:  # pragma: no cover - trivial
             return False
 
-    module.AsyncAskNewsSDK = AsyncAskNewsSDK
-    monkeypatch.setitem(__import__("sys").modules, "asknews_sdk", module)
+    monkeypatch.setattr(rp.asknews_sdk, "AsyncAskNewsSDK", AsyncAskNewsSDK)
 
 
 @pytest.mark.asyncio
@@ -70,7 +86,6 @@ async def test_asknews_rate_gate_runs_before_both_calls(
         monkeypatch,
         on_search=lambda strategy: types.SimpleNamespace(as_dicts=[]),
     )
-    import metaculus_bot.research.providers as rp
 
     monkeypatch.setattr(rp, "_ASKNEWS_GLOBAL_SEMAPHORE", None, raising=False)
     monkeypatch.setattr(rp, "_ASKNEWS_LAST_CALL_TS", 0.0, raising=False)
@@ -101,14 +116,12 @@ async def test_global_semaphore_serializes_concurrent_requests(
         in_flight += 1
         max_in_flight = max(max_in_flight, in_flight)
         # Yield to allow other tasks to run
-        import asyncio as _a
 
-        await _a.sleep(0)  # cooperative yield only
+        await asyncio.sleep(0)  # cooperative yield only
         in_flight -= 1
         return types.SimpleNamespace(as_dicts=[])
 
     _install_asknews_stub(monkeypatch, on_search=_record)
-    import metaculus_bot.research.providers as rp
 
     # Force concurrency 1 and neutralize gating/sleeps to keep the test fast
     monkeypatch.setattr(rp, "ASKNEWS_MAX_CONCURRENCY", 1, raising=False)
@@ -117,15 +130,17 @@ async def test_global_semaphore_serializes_concurrent_requests(
     async def noop_gate() -> None:  # pragma: no cover - trivial
         return None
 
+    original_sleep = asyncio.sleep
+
     async def noop_sleep(_secs: float) -> None:  # pragma: no cover - trivial
-        return None
+        await original_sleep(0)
 
     monkeypatch.setattr(rp, "_asknews_rate_gate", noop_gate, raising=True)
     monkeypatch.setattr(rp.asyncio, "sleep", noop_sleep, raising=True)
 
     provider, _ = rp.choose_provider_with_name()
     # Launch multiple requests concurrently; each request does 2 sequential calls
-    await __import__("asyncio").gather(*(provider(_make_q(f"Q{i}")) for i in range(4)))
+    await asyncio.gather(*(provider(_make_q(f"Q{i}")) for i in range(4)))
 
     # Entire attempt is under the global semaphore -> at most 1 in-flight search
     assert max_in_flight == 1
@@ -144,7 +159,6 @@ async def test_rps_gate_sleeps_before_historical_call(
         monkeypatch,
         on_search=lambda strategy: types.SimpleNamespace(as_dicts=[]),
     )
-    import metaculus_bot.research.providers as rp
 
     # Use a low RPS so the second call must sleep
     monkeypatch.setattr(rp, "ASKNEWS_MAX_RPS", 0.5, raising=False)  # min interval = 2.0s
@@ -199,9 +213,6 @@ class TestRateGateLockLifecycle:
         would have (each loop would get its own lock and the RPS gate would stop
         serializing).
         """
-        import asyncio
-
-        import metaculus_bot.research.providers as rp
 
         monkeypatch.setattr(rp, "_ASKNEWS_RATE_LOCK", None, raising=False)
         monkeypatch.setattr(rp, "_ASKNEWS_LAST_CALL_TS", 0.0, raising=False)
@@ -227,9 +238,6 @@ class TestRateGateLockLifecycle:
         ``_ASKNEWS_RATE_LOCK = asyncio.Lock()`` at module scope fails this (verified by
         mutation) even though nothing contends.
         """
-        import importlib
-
-        import metaculus_bot.research.providers as rp
 
         reloaded = importlib.reload(rp)
         try:

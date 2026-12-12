@@ -296,9 +296,15 @@ class TestEndToEndReplay:
         )
         report = await replay_archive(archive, {"RESOLUTION_SOURCE_POLICY": ladder_policy.RESOLUTION_SOURCE_POLICY})
         by_url = {replay.record.url: replay for replay in report.replays}
-        assert by_url[_BLOCKED_403["url"]].sequence == ("impersonate", "wayback", "url_context")
-        assert by_url[_JS_WALL["url"]].sequence == ("derived_api", "rendered", "url_context")
-        assert by_url[_SUCCESS["url"]].sequence == ()
+        blocked_url = _BLOCKED_403["url"]
+        js_wall_url = _JS_WALL["url"]
+        success_url = _SUCCESS["url"]
+        assert isinstance(blocked_url, str)
+        assert isinstance(js_wall_url, str)
+        assert isinstance(success_url, str)
+        assert by_url[blocked_url].sequence == ("impersonate", "wayback", "url_context")
+        assert by_url[js_wall_url].sequence == ("derived_api", "rendered", "url_context")
+        assert by_url[success_url].sequence == ()
 
     @pytest.mark.asyncio
     async def test_every_replayed_status_equals_the_direct_status(self, tmp_path: Path) -> None:
@@ -362,4 +368,6 @@ class TestCli:
         archive = _write_archive(tmp_path / "archive", fetcher_payload=[_BLOCKED_403], transcript=[])
         main(["--archive-dir", str(archive), "--format", "json"])
         payload = json.loads(capsys.readouterr().out)
-        assert _BLOCKED_403["url"] in json.dumps(payload)
+        url = _BLOCKED_403["url"]
+        assert isinstance(url, str)
+        assert url in json.dumps(payload)

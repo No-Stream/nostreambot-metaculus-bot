@@ -1,7 +1,9 @@
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from contextlib import contextmanager
+from typing import Protocol
+from unittest.mock import patch
 
 import litellm
 from forecasting_tools import BinaryQuestion, MultipleChoiceQuestion, NumericQuestion
@@ -10,6 +12,10 @@ from forecasting_tools.data_models.questions import MetaculusQuestion
 from metaculus_bot import prompts as prompts_module
 from metaculus_bot.numeric.utils import bound_messages
 from metaculus_bot.prompts import binary_prompt, multiple_choice_prompt, numeric_prompt
+
+
+class WindowFormatter(Protocol):
+    def __call__(self, question: MetaculusQuestion, /) -> str: ...
 
 
 def render_prompt(question: MetaculusQuestion, research: str) -> str:
@@ -30,15 +36,14 @@ def count_tokens(model: str, text: str) -> int:
 
 
 @contextmanager
-def prompt_clock(window_for: Callable[[MetaculusQuestion], str], today: str) -> Iterator[None]:
+def prompt_clock(window_for: WindowFormatter, today: str) -> Iterator[None]:
     """Temporarily replace the production prompt clock and restore it even when prompt building fails."""
-    original_window = prompts_module._forecasting_window_str
-    original_today = prompts_module._today_str
 
-    prompts_module._forecasting_window_str = window_for
-    prompts_module._today_str = lambda: today
-    try:
+    def today_str() -> str:
+        return today
+
+    with (
+        patch.object(prompts_module, "_forecasting_window_str", window_for),
+        patch.object(prompts_module, "_today_str", today_str),
+    ):
         yield
-    finally:
-        prompts_module._forecasting_window_str = original_window
-        prompts_module._today_str = original_today

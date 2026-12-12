@@ -30,10 +30,13 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from asknews_sdk.dto.base import Entities
-from asknews_sdk.dto.news import SearchResponseDictItem
+from asknews_sdk.dto.news import SearchResponse, SearchResponseDictItem
 from forecasting_tools import MetaculusQuestion
 from google.genai import types as genai_types
 from pydantic import AnyUrl
+
+from metaculus_bot.research.gemini_search import gemini_search_provider, invoke_gemini_grounded
+from metaculus_bot.research.providers import _asknews_provider, _format_asknews_dual_sections
 
 
 def _rendered_citation_numbers(text: str) -> list[int]:
@@ -135,9 +138,7 @@ def _make_real_asknews_article(
         page_rank=1,
         domain_url="example.com",
         eng_title=eng_title,
-        # SDK declares every Entities field as Optional with a positional Field([]) default,
-        # which basedpyright/ty don't recognize as a default — all fields are optional at runtime.
-        entities=Entities(),  # pyright: ignore[reportCallIssue]
+        entities=Entities.model_validate({}),
         image_url=None,
         keywords=["topic", "example"],
         language=language,
@@ -212,8 +213,6 @@ class TestGeminiGroundedFormatterAgainstRealTypes:
                 ),
             ),
         ):
-            from metaculus_bot.research.gemini_search import invoke_gemini_grounded
-
             out = await invoke_gemini_grounded("prompt about apple and tesla")
 
         source_entries = _rendered_source_entries(out)
@@ -254,8 +253,6 @@ class TestGeminiGroundedFormatterAgainstRealTypes:
                 ),
             ),
         ):
-            from metaculus_bot.research.gemini_search import invoke_gemini_grounded
-
             out = await invoke_gemini_grounded("prompt")
 
         source_entries = _rendered_source_entries(out)
@@ -284,8 +281,6 @@ class TestGeminiGroundedFormatterAgainstRealTypes:
         client = _make_async_client(response)
 
         with patch("metaculus_bot.research.gemini_search.genai.Client", return_value=client):
-            from metaculus_bot.research.gemini_search import invoke_gemini_grounded
-
             out = await invoke_gemini_grounded("prompt")
 
         assert out == ""
@@ -309,8 +304,6 @@ class TestGeminiGroundedFormatterAgainstRealTypes:
         client = _make_async_client(response)
 
         with patch("metaculus_bot.research.gemini_search.genai.Client", return_value=client):
-            from metaculus_bot.research.gemini_search import invoke_gemini_grounded
-
             out = await invoke_gemini_grounded("prompt")
 
         assert out == ""
@@ -347,8 +340,6 @@ class TestGeminiGroundedFormatterAgainstRealTypes:
                 new=AsyncMock(return_value={blob: "https://example.com/source"}),
             ),
         ):
-            from metaculus_bot.research.gemini_search import invoke_gemini_grounded
-
             out = await invoke_gemini_grounded("prompt")
 
         assert out.startswith("The actual response body. Source [1]")
@@ -374,8 +365,6 @@ class TestGeminiToolWiringAgainstRealTypes:
         client = _make_async_client(response)
 
         with patch("metaculus_bot.research.gemini_search.genai.Client", return_value=client):
-            from metaculus_bot.research.gemini_search import gemini_search_provider
-
             provider = gemini_search_provider()
             q = MagicMock()
             q.question_text = "Will X happen?"
@@ -407,7 +396,6 @@ class TestAskNewsFormatterAgainstRealTypes:
     """
 
     def test_dual_section_formatter_renders_real_articles(self) -> None:
-        from metaculus_bot.research.providers import _format_asknews_dual_sections
 
         hist_old = _make_real_asknews_article(
             eng_title="title:historical-old",
@@ -446,7 +434,6 @@ class TestAskNewsFormatterAgainstRealTypes:
 
     def test_cross_section_url_dedup_drops_duplicate_hot_articles(self) -> None:
         """Hot article duplicating a historical URL is dropped; historical wins."""
-        from metaculus_bot.research.providers import _format_asknews_dual_sections
 
         url = "https://example.com/news/shared"
 
@@ -488,7 +475,6 @@ class TestAskNewsFormatterAgainstRealTypes:
         The sentence used to be the assertion here. It was the defect: chars>0 made the
         orchestrator report ``ok``, and the summarizer wrote a briefing from it.
         """
-        from metaculus_bot.research.providers import _format_asknews_dual_sections
 
         out = _format_asknews_dual_sections(hot_articles=[], historical_articles=[])
 
@@ -516,7 +502,6 @@ class TestAskNewsSDKResponseShapeContract:
         self,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        from asknews_sdk.dto.news import SearchResponse
 
         monkeypatch.setenv("ASKNEWS_CLIENT_ID", "test-id")
         monkeypatch.setenv("ASKNEWS_SECRET", "test-secret")
@@ -560,8 +545,6 @@ class TestAskNewsSDKResponseShapeContract:
             patch("metaculus_bot.research.providers.asyncio.sleep", new=_no_sleep),
             patch("metaculus_bot.research.providers._asknews_rate_gate", new=AsyncMock()),
         ):
-            from metaculus_bot.research.providers import _asknews_provider
-
             provider = _asknews_provider()
             # Provider duck-types `.question_text`; a SimpleNamespace stands in for the question.
             q = SimpleNamespace(question_text="Will the topic resolve YES?")

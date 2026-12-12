@@ -35,9 +35,15 @@ from datetime import UTC, datetime
 from typing import Any
 
 import aiohttp
+import brotli
 import certifi
 import pytest
 from aiohttp import hdrs, web
+
+if sys.version_info >= (3, 14):
+    from compression.zstd import compress as _compress_zstd
+else:
+    from backports.zstd import compress as _compress_zstd
 from aiohttp.abc import AbstractResolver
 from aiohttp.client_reqrep import ClientRequest
 from aiohttp.compression_utils import HAS_BROTLI, HAS_ZSTD
@@ -248,12 +254,7 @@ def _zstd_compress(payload: bytes) -> bytes:
     `backports.zstd` is the declared dependency that supplies it below that, which is where
     CI and every bot workflow sit (`python-version: "3.12"`).
     """
-    if sys.version_info >= (3, 14):
-        from compression.zstd import compress
-    else:
-        from backports.zstd import compress
-
-    return compress(payload)
+    return _compress_zstd(payload)
 
 
 @asynccontextmanager
@@ -319,8 +320,6 @@ class TestUnadvertisedContentEncoding:
         assert "zstd" not in accept_encodings[0], "the point is that BROWSER_HEADERS never asked for zstd"
 
     async def test_browser_headers_session_decodes_brotli_it_never_advertised(self):
-        import brotli
-
         async with (
             _encoded_body_server(brotli.compress(_REPLAYED_PAGE.encode()), "br") as (url, accept_encodings),
             build_session(timeout_s=5.0, headers=BROWSER_HEADERS) as session,

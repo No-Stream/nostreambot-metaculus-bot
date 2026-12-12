@@ -505,7 +505,7 @@ def _evaluate_pchip_on_grid(
 
     try:
         spline = PchipInterpolator(x_vals, percentiles, extrapolate=True)
-    except Exception:  # HARNESS-SCAN-EXEMPT-broad-except  # intentional: logged fallback to linear interp
+    except ValueError:
         logger.warning("PchipInterpolator failed, falling back to linear interpolation", exc_info=True)
 
         def spline(x):

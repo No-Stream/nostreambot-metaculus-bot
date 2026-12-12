@@ -91,7 +91,7 @@ class TestCliRoleSpendWiring:
         drained = AsyncMock()
 
         with (
-            patch("metaculus_bot.cli.MetaculusApi", MagicMock()),
+            patch("metaculus_bot.cli.METACULUS_CLIENT", MagicMock()),
             patch("metaculus_bot.cli.drain_litellm_callbacks", drained),
         ):
             assert _run_forecasts(bot, run_mode) == ["report"]
@@ -102,7 +102,11 @@ class TestCliRoleSpendWiring:
         """The invalid-mode guard has to fire while resolving the source, i.e. before the
         loop starts and before any question is fetched."""
         with pytest.raises(ValueError, match="Invalid run mode"):
-            _run_forecasts(MagicMock(), "not_a_mode")  # type: ignore[arg-type]
+            # Keep the unsupported input to exercise the pre-spend runtime guard.
+            _run_forecasts(
+                MagicMock(),
+                "not_a_mode",  # ty: ignore[invalid-argument-type]  # pyright: ignore[reportArgumentType]
+            )
 
     def test_a_forecast_failure_propagates_out_of_run_forecasts_unchanged(self) -> None:
         """A forecast exception keeps its own type through the consolidated dispatch, and the

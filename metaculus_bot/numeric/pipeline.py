@@ -104,7 +104,7 @@ def build_numeric_distribution(
             tail_diagnostics=tail_diagnostics,
         )
     # A failed stated-tail build is retried on the legacy path on every grid.
-    except Exception as exc:  # HARNESS-SCAN-EXEMPT-broad-except
+    except (RuntimeError, ValueError) as exc:
         if p_below_lower_bound is None and p_above_upper_bound is None:
             if question.cdf_size != PCHIP_CDF_POINTS:
                 raise

@@ -17,37 +17,33 @@ logger = logging.getLogger(__name__)
 
 def log_cdf_diagnostics_on_error(prediction: NumericDistribution, question: NumericQuestion, error: Exception) -> None:
     """Log rich diagnostics when CDF construction fails."""
-    try:
-        declared = getattr(prediction, "declared_percentiles", [])
-        bounds = {
-            "lower_bound": question.lower_bound,
-            "upper_bound": question.upper_bound,
-            "open_lower_bound": question.open_lower_bound,
-            "open_upper_bound": question.open_upper_bound,
-            "zero_point": question.zero_point,
-            "cdf_size": getattr(question, "cdf_size", None),
-        }
-        vals = [float(p.value) for p in declared]
-        prcs = [float(p.percentile) for p in declared]
-        deltas_val = [b - a for a, b in pairwise(vals)]
-        deltas_pct = [b - a for a, b in pairwise(prcs)]
+    declared = prediction.declared_percentiles
+    bounds = {
+        "lower_bound": question.lower_bound,
+        "upper_bound": question.upper_bound,
+        "open_lower_bound": question.open_lower_bound,
+        "open_upper_bound": question.open_upper_bound,
+        "zero_point": question.zero_point,
+        "cdf_size": question.cdf_size,
+    }
+    vals = [float(p.value) for p in declared]
+    prcs = [float(p.percentile) for p in declared]
+    deltas_val = [b - a for a, b in pairwise(vals)]
+    deltas_pct = [b - a for a, b in pairwise(prcs)]
 
-        logger.error(
-            "Numeric CDF spacing assertion for Q %s | URL %s | error=%s\n"
-            "Bounds=%s\n"
-            "Declared percentiles (p%% -> v): %s\n"
-            "Value deltas: %s | Percentile deltas: %s",
-            getattr(question, "id_of_question", None),
-            getattr(question, "page_url", None),
-            error,
-            bounds,
-            [(p, v) for p, v in zip(prcs, vals, strict=True)],
-            deltas_val,
-            deltas_pct,
-        )
-    # Caller re-raises the ORIGINAL error; a crash in diagnostics logging must not mask it.
-    except Exception as log_e:  # noqa: BLE001  # HARNESS-SCAN-EXEMPT-broad-except
-        logger.error("Failed logging numeric CDF diagnostics: %s", log_e)
+    logger.error(
+        "Numeric CDF spacing assertion for Q %s | URL %s | error=%s\n"
+        "Bounds=%s\n"
+        "Declared percentiles (p%% -> v): %s\n"
+        "Value deltas: %s | Percentile deltas: %s",
+        question.id_of_question,
+        question.page_url,
+        error,
+        bounds,
+        [(p, v) for p, v in zip(prcs, vals, strict=True)],
+        deltas_val,
+        deltas_pct,
+    )
 
 
 def validate_cdf_construction(prediction: NumericDistribution, question: NumericQuestion) -> None:
@@ -72,9 +68,7 @@ def validate_cdf_construction(prediction: NumericDistribution, question: Numeric
 
 def log_final_prediction(prediction: NumericDistribution, question: NumericQuestion) -> None:
     """Log the final prediction for debugging purposes."""
-    logger.info(
-        f"Forecasted URL {getattr(question, 'page_url', '<unknown>')} as {getattr(prediction, 'declared_percentiles', [])}"
-    )
+    logger.info(f"Forecasted URL {question.page_url} as {prediction.declared_percentiles}")
 
 
 def log_open_bound_piling_diagnostics(
@@ -110,7 +104,7 @@ def log_open_bound_piling_diagnostics(
     if not question.open_upper_bound and not question.open_lower_bound:
         return
 
-    cdf = getattr(prediction, "cdf", None)
+    cdf = prediction.cdf
     if not cdf or len(cdf) < 2 or not declared_percentiles:
         return
 
@@ -121,7 +115,7 @@ def log_open_bound_piling_diagnostics(
     def _warn(bound: str, bin_mass: float, declared_edge: float, bound_value: float) -> None:
         logger.warning(
             "OPEN_BOUND_PILING: question=%s model=%s bound=%s bin_mass=%.3f declared_edge=%.6g bound_value=%.6g",
-            getattr(question, "id_of_question", None),
+            question.id_of_question,
             model_name,
             bound,
             bin_mass,
@@ -145,6 +139,6 @@ def log_open_bound_piling_diagnostics(
 def log_pchip_fallback(question: NumericQuestion, error: Exception) -> None:
     """Log when PCHIP CDF construction fails and fallback is used."""
     logger.warning(
-        f"Question {getattr(question, 'id_of_question', 'N/A')}: PCHIP CDF construction failed ({error!s}), "
+        f"Question {question.id_of_question}: PCHIP CDF construction failed ({error!s}), "
         "falling back to forecasting-tools default"
     )

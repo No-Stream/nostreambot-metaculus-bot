@@ -51,7 +51,7 @@ pulls and views: `make sync_all` (which ends by pushing the private artifacts re
 **Python 3.12+**; package manager **uv** (`uv.lock`; `uv sync --dev` installs editable so no `PYTHONPATH=.`; add deps
 with `uv add` / `uv add --dev` and commit `pyproject.toml` + `uv.lock`; **never `pip` or `poetry`**, both blocked;
 `exclude-newer = "1 week"`). Build backend `uv_build`, flat layout (`module-root = ""`). Formatter **Ruff** at
-120 chars. **basedpyright** in standard mode must stay at 0 errors, `ty` secondary and advisory. **pytest +
+120 chars. Both **basedpyright** in standard mode and **ty** must pass. `make typecheck` runs both, as does the required CI lint job. **pytest +
 pytest-asyncio**, self-contained, no keys in CI. Copy `.env.template` to `.env`; it is gitignored, CI keys are secrets.
 
 ## What this repo is, and where things live
@@ -172,9 +172,10 @@ Each has cost real work at least once. The group's pointer carries the reasoning
 
 **Code structure** (`docs/architecture.md` "Import conventions")
 
-- A function-scoped import needs one of exactly three justifications named in its `# noqa: PLC0415`: a genuinely
-  optional dependency, late binding for a patch surface, or a real circular import. No `noqa` or
-  `HARNESS-SCAN-EXEMPT` marker may be added without one, and deleting one by fixing the import is always welcome.
+- Import at module scope, including in tests. Only a demonstrated cycle that cannot be removed justifies a
+  function-scoped import. Explain the cycle next to the precise Ruff exemption.
+- Catch expected exceptions by type. Broad recovery requires a documented boundary where a failure must
+  allow forecasting to continue. Log unexpected failures and re-raise elsewhere.
 - Patch a name where it is USED: every `Fred` / `fetch_series` target is `research.fred_rendering`, not
   `financial_data`, and hoisting a late-bound import binds the unpatched object and defeats the test.
 - Fix all occurrences: if you found a bug pattern, grep for its siblings.

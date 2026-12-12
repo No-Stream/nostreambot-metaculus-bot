@@ -231,9 +231,7 @@ def select_cohort(
             mc_pool, min(n_mc, len(mc_pool))
         )  # HARNESS-SCAN-EXEMPT-subsampling  # seeded audit-cohort pick is this function's purpose
     else:
-        raise ValueError(  # type: ignore[reportUnreachable]
-            f"Unknown mode {mode!r}; expected 'worst', 'best', or 'middle'"
-        )
+        raise ValueError(f"Unknown mode {mode!r}; expected 'worst', 'best', or 'middle'")
 
     selected = sel_binary + sel_numeric + sel_mc
     if extra_post_ids:

@@ -24,12 +24,17 @@ from forecasting_tools import (
     PredictedOptionList,
     ReasonedPrediction,
 )
+from forecasting_tools.data_models.forecast_report import ResearchWithPredictions
 from forecasting_tools.data_models.multiple_choice_report import PredictedOption
 from forecasting_tools.data_models.numeric_report import Percentile
 
 from main import TemplateForecaster
 from metaculus_bot.aggregation_strategies import AggregationStrategy
+from metaculus_bot.constants import MC_PROB_MAX, MC_PROB_MIN
 from metaculus_bot.numeric.config import STANDARD_PERCENTILES
+from metaculus_bot.numeric.pipeline import build_numeric_distribution, sanitize_percentiles
+from metaculus_bot.numeric.utils import clamp_and_renormalize_mc
+from metaculus_bot.numeric.validation import detect_unit_mismatch
 from tests.conftest import gather_predictions_stub
 
 # ---------------------------------------------------------------------------
@@ -151,7 +156,6 @@ def _build_numeric_distribution(
     open_upper: bool = True,
 ):
     """Build a proper 201-point CDF using the real PCHIP pipeline."""
-    from metaculus_bot.numeric.pipeline import build_numeric_distribution, sanitize_percentiles
 
     lo, hi = bounds
     question = NumericQuestion(
@@ -328,8 +332,6 @@ class TestNumericUnitMismatch:
             )
         ]
 
-        from metaculus_bot.numeric.validation import detect_unit_mismatch
-
         mismatch, reason = detect_unit_mismatch(bad_percentiles, question)
         assert mismatch is True
         assert reason != ""
@@ -465,8 +467,6 @@ class TestMCClampingAndRenormalization:
 
     @pytest.mark.e2e
     def test_mc_clamping_and_renormalization(self):
-        from metaculus_bot.constants import MC_PROB_MAX, MC_PROB_MIN
-        from metaculus_bot.numeric.utils import clamp_and_renormalize_mc
 
         extreme_prediction = _mc_option_list([0.99, 0.005, 0.005])
         clamped = clamp_and_renormalize_mc(extreme_prediction)
@@ -574,7 +574,6 @@ class TestMultiQuestionBatchPartialFailure:
         ]
 
         def mock_research_predictions(question):
-            from forecasting_tools.data_models.forecast_report import ResearchWithPredictions
 
             if isinstance(question, NumericQuestion):
                 raise RuntimeError("All numeric forecasters failed")
@@ -639,8 +638,6 @@ class TestCommentContainsExpectedMarkers:
         assert question.id_of_question is not None
         bot._pipeline.outcomes[question.id_of_question] = "primary"
 
-        from forecasting_tools.data_models.forecast_report import ResearchWithPredictions
-
         collection = ResearchWithPredictions(
             research_report="Research text",
             summary_report="Research text",
@@ -673,7 +670,6 @@ class TestCommentContainsExpectedMarkers:
         asserted on the real producer path for each. Binary's producer-path coverage
         lives in tests/test_main_comment_output.py::TestForecastersUsedDisclosure.
         """
-        from forecasting_tools.data_models.forecast_report import ResearchWithPredictions
 
         bot = _make_bot(n_forecasters=2)
         question: NumericQuestion | MultipleChoiceQuestion

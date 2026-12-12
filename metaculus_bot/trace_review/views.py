@@ -169,7 +169,13 @@ def _filters_only_params() -> dict[str, list[str]]:
 
 
 def _number(value: object, digits: int = 1) -> str:
-    return MISSING if value is None or pd.isna(value) else f"{float(value):+.{digits}f}"  # type: ignore[arg-type]
+    if value is None or value is pd.NA:
+        return MISSING
+    if not isinstance(value, (int, float, np.integer, np.floating)):
+        raise TypeError(f"Expected a numeric value, got {type(value).__name__}")
+    if np.isnan(value):
+        return MISSING
+    return f"{float(value):+.{digits}f}"
 
 
 def readable_markdown(text: str) -> str:
@@ -469,9 +475,11 @@ def _rationale_column(member: pd.Series, rationale: str | None) -> None:
 def _trait_value(trait_kind: str, value: object) -> str:
     if trait_kind == TRAIT_KIND_FLAG:
         return "yes" if _is_true(value) else "no"
+    if not isinstance(value, (int, float, np.integer, np.floating)):
+        raise TypeError(f"Expected a numeric trait, got {type(value).__name__}")
     if trait_kind == TRAIT_KIND_RATE:
-        return f"{float(value):.{TRAIT_DIGITS}f}"  # type: ignore[arg-type]
-    return f"{int(value):,}"  # type: ignore[arg-type]
+        return f"{float(value):.{TRAIT_DIGITS}f}"
+    return f"{int(value):,}"
 
 
 def trait_badges(member: pd.Series) -> str:

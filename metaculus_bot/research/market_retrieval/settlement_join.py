@@ -37,19 +37,9 @@ from functools import lru_cache
 from typing import Any
 from urllib.parse import urlparse
 
-# The registrable-domain helper and its vendored public-suffix list live in the
-# `research.public_suffix` leaf, shared with the rendered-fetch JSON harvest; `registrable_domain`
-# is imported here at module scope so this join's callers and tests keep reading it off this
-# module.
 from metaculus_bot.constants import METACULUS_HOST
+from metaculus_bot.research import resolution_url_scan
 from metaculus_bot.research.public_suffix import registrable_domain
-
-# Reuses the SHIPPED extractor and the SHIPPED Metaculus self-reference test rather than
-# re-implementing either: `extract_source_urls` already handles markdown links, bare URLs,
-# Metaculus's backslash escapes, trailing-punctuation stripping and order-preserving dedup, and
-# prod's resolution-source fetcher is graded on it. Private copies here would be two more things
-# to keep in sync.
-from metaculus_bot.research.resolution_source import extract_source_urls, is_metaculus_self_ref
 
 logger = logging.getLogger(__name__)
 
@@ -89,7 +79,7 @@ def normalize_host(url: str) -> str | None:
     """The lower-cased, unicode hostname of a URL, `www.`-stripped. None when there isn't one.
 
     `.hostname` rather than `.netloc` so a port or userinfo cannot smuggle a host past the
-    self-reference check — the same reason `resolution_source.is_metaculus_self_ref` uses it.
+    self-reference check — the same reason `resolution_url_scan.is_metaculus_self_ref` uses it.
     `www\\d*\\.` catches `www150.statcan.gc.ca`, which is real in the Kalshi payload.
 
     Punycode labels are decoded to unicode so the two spellings of one host converge on ONE
@@ -127,7 +117,7 @@ def _publisher_domain(url: str) -> str | None:
     short strings rather than whole event dicts, and `maxsize` bounds them well above the
     distinct-URL count a 6h catalogue refresh can churn through.
     """
-    if is_metaculus_self_ref(url):
+    if resolution_url_scan.is_metaculus_self_ref(url):
         return None
     host = normalize_host(url)
     if host is None:
@@ -145,7 +135,11 @@ def question_domains(text: str) -> set[str]:
     is used — `RESOLUTION_SOURCE_MAX_URLS` is the fetcher's budget for HTTP work, and this join
     does no HTTP, so capping it here would drop domains for free.
     """
-    return {domain for url in extract_source_urls(text) if (domain := _publisher_domain(url)) is not None}
+    return {
+        domain
+        for url in resolution_url_scan.extract_source_urls(text)
+        if (domain := _publisher_domain(url)) is not None
+    }
 
 
 def settlement_domain_index(events: Sequence[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:

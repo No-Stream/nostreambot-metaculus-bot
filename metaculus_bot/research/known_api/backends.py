@@ -26,7 +26,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from itertools import islice
-from typing import Any, cast
+from typing import Any, Literal, cast
 from xml.etree.ElementTree import ParseError
 
 import aiohttp
@@ -373,7 +373,18 @@ async def fred_series(
 
 def _yahoo_history_sync(ticker: str, *, start: date | None, end: date | None, column: str) -> KnownApiResult:
     source_url = f"https://finance.yahoo.com/quote/{ticker}/history/"
-    spec = ts_fetch.SeriesSpec(source="yfinance", series_id=ticker, column=column)  # type: ignore[arg-type]
+    match column:
+        case "Close":
+            series_column: Literal["Close", "High", "Low", "Open"] = "Close"
+        case "High":
+            series_column = "High"
+        case "Low":
+            series_column = "Low"
+        case "Open":
+            series_column = "Open"
+        case _:
+            raise ValueError(f"unsupported Yahoo Finance column: {column!r}")
+    spec = ts_fetch.SeriesSpec(source="yfinance", series_id=ticker, column=series_column)
     data = ts_fetch.fetch_series(spec, end or _today(), lookback_years=_lookback_years(start, end))
     total = int(data.dropna().shape[0])
     full_window = _window(data, start=start, end=end)

@@ -1,7 +1,17 @@
 """Tests for the research log parser used by backfill_research_from_logs.py."""
 
 from metaculus_bot.research import section_format
+from metaculus_bot.research.section_format import PROVIDER_SECTION_HEADERS, provider_header
 from scripts import backfill_research_from_comments, backfill_research_from_logs
+from scripts.backfill_research_from_logs import (
+    APP_LOG_LINE,
+    RESEARCH_START,
+    detect_gap_fill,
+    detect_providers,
+    extract_qid,
+    normalize_timestamp,
+    parse_research_blocks,
+)
 
 # Sample log data for testing
 SAMPLE_LOG_MAIN_LOGGER = """\
@@ -57,7 +67,6 @@ class TestResearchStartRegex:
     """Test the RESEARCH_START pattern against various log line formats."""
 
     def test_old_logger_format(self):
-        from scripts.backfill_research_from_logs import RESEARCH_START
 
         line = (
             "forecast_job\tUNKNOWN STEP\t2026-05-20T15:48:05.5335094Z "
@@ -70,7 +79,6 @@ class TestResearchStartRegex:
         assert match.group(2) == "https://www.metaculus.com/questions/43613"
 
     def test_new_logger_format(self):
-        from scripts.backfill_research_from_logs import RESEARCH_START
 
         line = (
             "forecast_job\tUNKNOWN STEP\t2026-05-24T10:00:01.0000000Z "
@@ -83,7 +91,6 @@ class TestResearchStartRegex:
         assert match.group(2) == "https://www.metaculus.com/questions/50001/will-ai-pass-turing-test/"
 
     def test_url_without_slug(self):
-        from scripts.backfill_research_from_logs import RESEARCH_START
 
         line = (
             "forecast_job\tRun forecasts\t2026-05-20T12:00:00.0000000Z "
@@ -95,7 +102,6 @@ class TestResearchStartRegex:
         assert match.group(2) == "https://www.metaculus.com/questions/99999"
 
     def test_community_question_url(self):
-        from scripts.backfill_research_from_logs import RESEARCH_START
 
         line = (
             "forecast_job\tRun forecasts\t2026-05-18T08:30:00.0000000Z "
@@ -107,7 +113,6 @@ class TestResearchStartRegex:
         assert match.group(2) == "https://www.metaculus.com/c/diffusion-community/38880/some-question-slug/"
 
     def test_named_step(self):
-        from scripts.backfill_research_from_logs import RESEARCH_START
 
         line = (
             "forecast_job\tRun forecasts\t2026-05-20T12:00:00.0000000Z "
@@ -118,7 +123,6 @@ class TestResearchStartRegex:
         assert match is not None
 
     def test_non_research_line_no_match(self):
-        from scripts.backfill_research_from_logs import RESEARCH_START
 
         line = (
             "forecast_job\tUNKNOWN STEP\t2026-05-20T15:48:05.5335094Z "
@@ -131,7 +135,6 @@ class TestAppLogLineRegex:
     """Test the APP_LOG_LINE pattern that signals end of research."""
 
     def test_info_level(self):
-        from scripts.backfill_research_from_logs import APP_LOG_LINE
 
         line = (
             "forecast_job\tUNKNOWN STEP\t2026-05-20T15:50:12.1234567Z "
@@ -140,7 +143,6 @@ class TestAppLogLineRegex:
         assert APP_LOG_LINE.match(line) is not None
 
     def test_warning_level(self):
-        from scripts.backfill_research_from_logs import APP_LOG_LINE
 
         line = (
             "forecast_job\tUNKNOWN STEP\t2026-05-20T15:50:12.1234567Z "
@@ -149,7 +151,6 @@ class TestAppLogLineRegex:
         assert APP_LOG_LINE.match(line) is not None
 
     def test_error_level(self):
-        from scripts.backfill_research_from_logs import APP_LOG_LINE
 
         line = (
             "forecast_job\tUNKNOWN STEP\t2026-05-20T15:50:12.1234567Z "
@@ -158,13 +159,11 @@ class TestAppLogLineRegex:
         assert APP_LOG_LINE.match(line) is not None
 
     def test_research_content_no_match(self):
-        from scripts.backfill_research_from_logs import APP_LOG_LINE
 
         line = "forecast_job\tUNKNOWN STEP\t2026-05-20T15:48:05.5335906Z ## News Articles (AskNews)"
         assert APP_LOG_LINE.match(line) is None
 
     def test_blank_continuation_no_match(self):
-        from scripts.backfill_research_from_logs import APP_LOG_LINE
 
         line = "forecast_job\tUNKNOWN STEP\t2026-05-20T15:48:05.5336672Z "
         assert APP_LOG_LINE.match(line) is None
@@ -174,27 +173,22 @@ class TestQidExtraction:
     """Test extracting question IDs from Metaculus URLs."""
 
     def test_plain_questions_url(self):
-        from scripts.backfill_research_from_logs import extract_qid
 
         assert extract_qid("https://www.metaculus.com/questions/43613") == 43613
 
     def test_questions_url_with_slug(self):
-        from scripts.backfill_research_from_logs import extract_qid
 
         assert extract_qid("https://www.metaculus.com/questions/50001/will-ai-pass-turing-test/") == 50001
 
     def test_community_url(self):
-        from scripts.backfill_research_from_logs import extract_qid
 
         assert extract_qid("https://www.metaculus.com/c/diffusion-community/38880/some-question-slug/") == 38880
 
     def test_questions_url_trailing_slash(self):
-        from scripts.backfill_research_from_logs import extract_qid
 
         assert extract_qid("https://www.metaculus.com/questions/12345/") == 12345
 
     def test_invalid_url_returns_none(self):
-        from scripts.backfill_research_from_logs import extract_qid
 
         assert extract_qid("https://www.metaculus.com/about/") is None
 
@@ -203,50 +197,42 @@ class TestProviderDetection:
     """Test detection of research providers from ## headers."""
 
     def test_asknews_header(self):
-        from scripts.backfill_research_from_logs import detect_providers
 
         text = "## News Articles (AskNews)\nSome content"
         assert "asknews" in detect_providers(text)
 
     def test_native_search_header(self):
-        from scripts.backfill_research_from_logs import detect_providers
 
         text = "## Web Research (Native Search)\nSome content"
         assert "native_search" in detect_providers(text)
 
     def test_gemini_search_header(self):
-        from scripts.backfill_research_from_logs import detect_providers
 
         text = "## Web Research (Google Search via Gemini)\nSome content"
         assert "gemini_search" in detect_providers(text)
 
     def test_financial_data_header(self):
-        from scripts.backfill_research_from_logs import detect_providers
 
         text = "## Financial & Economic Data\nGDP data"
         assert "financial_data" in detect_providers(text)
 
     def test_multiple_providers(self):
-        from scripts.backfill_research_from_logs import detect_providers
 
         text = "## News Articles (AskNews)\nContent\n## Web Research (Native Search)\nMore"
         providers = detect_providers(text)
         assert providers == ["asknews", "native_search"]
 
     def test_no_providers(self):
-        from scripts.backfill_research_from_logs import detect_providers
 
         text = "Some plain text without headers"
         assert detect_providers(text) == []
 
     def test_exa_header(self):
-        from scripts.backfill_research_from_logs import detect_providers
 
         text = "## Web Research (Exa)\nExa content"
         assert "exa" in detect_providers(text)
 
     def test_perplexity_header(self):
-        from scripts.backfill_research_from_logs import detect_providers
 
         text = "## Web Research (Perplexity)\nPerplexity content"
         assert "perplexity" in detect_providers(text)
@@ -254,14 +240,12 @@ class TestProviderDetection:
     def test_resolution_source_header(self):
         """Live in all four workflows since 2026-07-10, and unrecognized here until
         the hand-copied header map was replaced by the pipeline's own."""
-        from scripts.backfill_research_from_logs import detect_providers
 
         text = "## Resolution Source Snapshot\n### https://example.com\nfetched text"
         assert "resolution_source" in detect_providers(text)
 
     def test_timeseries_anchor_header(self):
         """The other provider the hand-copied map had rotted out."""
-        from scripts.backfill_research_from_logs import detect_providers
 
         text = "## Time Series Anchor\n**DGS10** — latest 4.20"
         assert "timeseries_anchor" in detect_providers(text)
@@ -272,8 +256,6 @@ class TestProviderDetection:
         with no second edit. A re-introduced local copy fails this the moment the two
         drift, which is exactly how resolution_source and timeseries_anchor went
         missing from every record this writer produced."""
-        from metaculus_bot.research.section_format import PROVIDER_SECTION_HEADERS, provider_header
-        from scripts.backfill_research_from_logs import detect_providers
 
         for provider_name in PROVIDER_SECTION_HEADERS:
             rendered = f"{provider_header(provider_name)}\nbody text"
@@ -284,19 +266,16 @@ class TestGapFillDetection:
     """Test detection of gap-fill usage from research text."""
 
     def test_gap_fill_present(self):
-        from scripts.backfill_research_from_logs import detect_gap_fill
 
         text = "## News Articles (AskNews)\nContent\n## Targeted Gap-Fill (second pass)\nFilling gaps"
         assert detect_gap_fill(text) is True
 
     def test_gap_fill_absent(self):
-        from scripts.backfill_research_from_logs import detect_gap_fill
 
         text = "## News Articles (AskNews)\nContent\n## Web Research (Native Search)\nMore"
         assert detect_gap_fill(text) is False
 
     def test_gap_fill_alternate_casing(self):
-        from scripts.backfill_research_from_logs import detect_gap_fill
 
         text = "## Targeted Gap-Fill\nSome gap fill content"
         assert detect_gap_fill(text) is True
@@ -306,7 +285,6 @@ class TestParseResearchBlocks:
     """Test the full log parser on synthetic log snippets."""
 
     def test_single_research_block_old_logger(self):
-        from scripts.backfill_research_from_logs import parse_research_blocks
 
         records = parse_research_blocks(SAMPLE_LOG_MAIN_LOGGER, run_id="12345")
         assert len(records) == 1
@@ -333,7 +311,6 @@ class TestParseResearchBlocks:
         assert record["research_chars"] == len(record["research_text"])
 
     def test_new_logger_with_gap_fill(self):
-        from scripts.backfill_research_from_logs import parse_research_blocks
 
         records = parse_research_blocks(SAMPLE_LOG_NEW_LOGGER, run_id="67890")
         assert len(records) == 1
@@ -346,7 +323,6 @@ class TestParseResearchBlocks:
         assert record["gap_fill_used"] is True
 
     def test_community_url_parsing(self):
-        from scripts.backfill_research_from_logs import parse_research_blocks
 
         records = parse_research_blocks(SAMPLE_LOG_COMMUNITY_URL, run_id="99999")
         assert len(records) == 1
@@ -356,7 +332,6 @@ class TestParseResearchBlocks:
         assert "Community question research here." in record["research_text"]
 
     def test_multiple_questions_in_one_log(self):
-        from scripts.backfill_research_from_logs import parse_research_blocks
 
         records = parse_research_blocks(SAMPLE_LOG_MULTIPLE_QUESTIONS, run_id="55555")
         assert len(records) == 2
@@ -367,13 +342,11 @@ class TestParseResearchBlocks:
         assert "financial_data" in records[1]["providers_used"]
 
     def test_no_research_in_log(self):
-        from scripts.backfill_research_from_logs import parse_research_blocks
 
         records = parse_research_blocks(SAMPLE_LOG_NO_RESEARCH, run_id="00000")
         assert len(records) == 0
 
     def test_research_text_strips_gha_prefix(self):
-        from scripts.backfill_research_from_logs import parse_research_blocks
 
         records = parse_research_blocks(SAMPLE_LOG_MAIN_LOGGER, run_id="12345")
         record = records[0]
@@ -381,7 +354,6 @@ class TestParseResearchBlocks:
         assert "2026-05-20T15:48:05.5335906Z" not in record["research_text"]
 
     def test_research_text_does_not_include_terminating_log_line(self):
-        from scripts.backfill_research_from_logs import parse_research_blocks
 
         records = parse_research_blocks(SAMPLE_LOG_MAIN_LOGGER, run_id="12345")
         record = records[0]
@@ -392,17 +364,14 @@ class TestTimestampNormalization:
     """Test that GHA timestamps are normalized to ISO 8601 without fractional seconds."""
 
     def test_fractional_seconds_stripped(self):
-        from scripts.backfill_research_from_logs import normalize_timestamp
 
         assert normalize_timestamp("2026-05-20T15:48:05.5335094Z") == "2026-05-20T15:48:05Z"
 
     def test_already_normalized(self):
-        from scripts.backfill_research_from_logs import normalize_timestamp
 
         assert normalize_timestamp("2026-05-20T15:48:05Z") == "2026-05-20T15:48:05Z"
 
     def test_single_fractional_digit(self):
-        from scripts.backfill_research_from_logs import normalize_timestamp
 
         assert normalize_timestamp("2026-05-20T10:00:01.0Z") == "2026-05-20T10:00:01Z"
 
