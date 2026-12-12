@@ -1,10 +1,10 @@
 ---
 id: TASK-78
 title: Let research findings cite the relevant lines of Python output
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-12 01:08'
-updated_date: '2026-12-12 02:47'
+updated_date: '2026-12-12 05:32'
 labels:
   - research
 dependencies: []
@@ -25,3 +25,9 @@ An offline replay of the visible output for all 28 successful file-backed calcul
 
 December 11 design proposal, pending discussion. The operator prefers a trusted researcher and very little validation. I recommend dropping the numbered excerpt approach along with the mandatory plan, typed findings and conclude protocol. Let the agent return a free-form report, preserve the transcript, and make successful downloads usable independently of preview extraction. This also covers task 77 and proposes revisiting task 74. No implementation decision yet. Private plan in scratch/residual_2026-12-11/dissent/harness/REDESIGN.md.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Superseded December 11, 2026. Keep the measurement and retire the proposed numbered excerpt mechanism. Tasks 79.5 and 79.6 carry the actual goal forward through ordinary source context and the full visible transcript. No production implementation has shipped.
+<!-- SECTION:FINAL_SUMMARY:END -->

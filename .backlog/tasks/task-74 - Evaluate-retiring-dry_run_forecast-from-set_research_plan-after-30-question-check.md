@@ -1,9 +1,12 @@
 ---
 id: TASK-74
-title: Evaluate retiring dry_run_forecast from set_research_plan after 30-question check
-status: To Do
+title: >-
+  Evaluate retiring dry_run_forecast from set_research_plan after 30-question
+  check
+status: Done
 assignee: []
 created_date: '2026-12-06 02:59'
+updated_date: '2026-12-12 05:32'
 labels:
   - research
   - prompts
@@ -25,3 +28,9 @@ ordinal: 90000
 
 The only cache-safe option is to stop asking for `dry_run_forecast` in `set_research_plan` altogether once the first ~30 live `agent_forecaster` questions resolve (`TASK-61`) and confirm whether Opus is self-anchoring (`|Opus - GHOST_PRE|` vs `|Astra - GHOST_PRE|` and `|Sol - GHOST_PRE|`, plus exact-match rate `Opus == GHOST_PRE`). Note the tradeoff: removing `dry_run_forecast` eliminates ongoing `GHOST_PRE` pre/post research telemetry in `scripts/score_ghosts.py` in exchange for removing turn-1 self-anchoring and ceremony.
 <!-- SECTION:DESCRIPTION:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Superseded on December 11, 2026 by tasks 79.4 and 79.7. The design removes preliminary elicitation together with the mandatory plan. The historical comparison remains in task 61. Neither the 30-question comparison nor removal of the production dry run is claimed complete here.
+<!-- SECTION:FINAL_SUMMARY:END -->

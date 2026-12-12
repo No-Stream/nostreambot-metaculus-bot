@@ -1,10 +1,10 @@
 ---
 id: TASK-77
 title: Test whether the research agent can count dated rows in downloaded archives
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-11 23:27'
-updated_date: '2026-12-12 01:08'
+updated_date: '2026-12-12 05:32'
 labels:
   - research
 dependencies: []
@@ -25,3 +25,9 @@ Offline replay on December 11 with the current research harness and scripted mod
 
 December 11 follow-up. The selective parser prototype read the requested table under the existing limits. A third question (47020) had the same failure on November 29. With the original ZIP available to Python, the prototype distinguished a blank November 23 observation week from two regional forecast medians at level 4 or higher, with the last forecast on December 14 for a January 1 target. Only two of 5,357 source captures were refusals of this particular Swiss CSV archive, out of 11 extracted-character refusals overall. Keep the archive case as a regression test and consider workbook sheet selection separately. Receipts in scratch/residual_2026-12-11/dissent/harness/third.json and archives/.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Offline investigation completed December 11, 2026. The selective prototype accessed all three Swiss inputs and distinguished missing observations from forecast values. The production work and regression checks are tracked in tasks 79.2, 79.3 and 79.8. Agent choices and scores remain unmeasured.
+<!-- SECTION:FINAL_SUMMARY:END -->

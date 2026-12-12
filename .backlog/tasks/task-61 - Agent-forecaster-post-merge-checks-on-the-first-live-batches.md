@@ -4,7 +4,7 @@ title: 'Agent forecaster: post-merge checks on the first live batches'
 status: To Do
 assignee: []
 created_date: '2026-12-04 18:05'
-updated_date: '2026-12-12 01:09'
+updated_date: '2026-12-12 05:32'
 labels: []
 dependencies: []
 priority: high
@@ -26,4 +26,6 @@ Additional 2026-12-05 checks on smoke run `47547060644` and the first live batch
 
 <!-- SECTION:NOTES:BEGIN -->
 December 11 partial audit. The 25 latest Metaculus artifacts with post-merge research transcripts contained 165 proposals in 45 record_findings calls. The harness rejected 17 proposals across 15 calls on 13 questions. Eleven exceeded 3,000 characters, including four pairs of Python excerpts. Six used banned words, including Most Probable in the official Lake Mead scenario name. The study projection was also in the provider bundle. Some proposals were accepted on retry. These are rejection counts, not lost facts, additional turns or token costs. See task-78 and scratch/residual_2026-12-11/dissent/harness/{proposals.csv,rejections.csv}.
+
+December 11, 2026. Keep the existing operational checks and score the historical pairs when they resolve. Task 79.4 ends new dry runs when the redesign lands, independently of the number of available pairs. Task 80 covers the separate prospective comparison. Missing post-change pairs are expected.
 <!-- SECTION:NOTES:END -->
