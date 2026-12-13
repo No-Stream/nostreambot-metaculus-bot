@@ -234,6 +234,7 @@ def _can_continue(llm: GeneralLlm, context: ContinuationContext | None) -> bool:
 
 logger = logging.getLogger(__name__)
 
+
 # Sort sentinel for a missing close_time, so the tightest-close-first sort never compares None to a datetime.
 _CLOSE_TIME_MAX = datetime.max.replace(tzinfo=UTC)
 
@@ -1009,6 +1010,15 @@ class TemplateForecaster(CompactLoggingForecastBot):
             n_configured=n_configured,
         )
 
+    def _prepare_peer_inputs(
+        self, question: MetaculusQuestion, research: str, loop_result: ResearchLoopResult | None
+    ) -> tuple[str, str | None, tuple[ImageView, ...]]:
+        transcript = loop_result.peer_transcript if loop_result else ""
+        briefing = loop_result.briefing if loop_result and loop_result.briefing is not None else research
+        member_research = f"{briefing}\n\n---\n\n{transcript}" if transcript else research
+        chart_b64 = self._pull_research_chart(question.id_of_question)
+        return member_research, chart_b64, tuple(loop_result.peer_images) if loop_result else ()
+
     async def _prepare_forecast_tasks(
         self,
         question: MetaculusQuestion,
@@ -1018,11 +1028,7 @@ class TemplateForecaster(CompactLoggingForecastBot):
         context = loop_result.continuation_context if loop_result else None
         handed_off = False
         try:
-            transcript = loop_result.peer_transcript if loop_result else ""
-            briefing = loop_result.briefing if loop_result and loop_result.briefing is not None else research
-            member_research = f"{briefing}\n\n---\n\n{transcript}" if transcript else research
-            chart_b64 = self._pull_research_chart(question.id_of_question)
-            peer_images = tuple(loop_result.peer_images) if loop_result else ()
+            member_research, chart_b64, peer_images = self._prepare_peer_inputs(question, research, loop_result)
             tasks = [
                 self._continuation_with_fallback(
                     question,

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -31,8 +32,10 @@ from metaculus_bot.research.agentic.types import (
     LoopTelemetry,
     ResearchLoopResult,
 )
+from metaculus_bot.research.image_persistence import persist_image_views
 from metaculus_bot.research.persistence import ResearchPersistenceWriter
 from metaculus_bot.time_budget import QuestionTimeBudget
+from scripts.probes import agent_forecaster_probe as probe
 from scripts.probes.agent_forecaster_probe import (
     PRODUCTION_RESEARCH_FLAGS,
     _CallCapture,
@@ -44,9 +47,11 @@ from scripts.probes.agent_forecaster_probe import (
     run_question,
     run_questions,
 )
+from scripts.probes.peer_replay import make_snapshot
 from tests.agentic_fakes import prior_call, response, tool_call
 from tests.pipeline_test_helpers import CANNED_BINARY_REASONING, make_e2e_bot, make_real_binary_question
 from tests.test_agentic_gap_fill import _fake_tools
+from tests.test_image_persistence import _image_view
 
 
 @dataclass
@@ -203,6 +208,70 @@ class TestAgentForecasterProbe:
         assert json.loads((tmp_path / "probe.json").read_text())["total_spend_usd"] == 0.4
         assert json.loads((tmp_path / "1.private.json").read_text())["research_transcript"][0]["content"] == "private"
 
+    def test_replay_requires_separate_consent_and_no_live_ids(self, tmp_path: Path) -> None:
+        path = tmp_path / "one.peers.json"
+        args = ["--replay-peers", str(path)]
+        with pytest.raises(SystemExit):
+            parse_args(args)
+        args.append("--i-accept-spend")
+        assert parse_args(args).replay_peers == path
+        for conflicting in (["--qid", "1"], ["--post-id", "1"], ["--loop-only"]):
+            with pytest.raises(SystemExit):
+                parse_args(args + conflicting)
+
+    def test_archived_images_resolve_relative_to_probe(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.chdir(tmp_path)
+        image = _image_view("https://example.com/plot")
+        images = persist_image_views([image], {}, output_dir="research_outputs")
+        output = tmp_path / "probe"
+        probe.archive_research(
+            output,
+            qid=42,
+            page_url=image.source_url,
+            question_text="x",
+            research_text="y",
+            providers_used=[],
+            gap_fill_used=True,
+            gap_fill_v2={"images": images},
+        )
+        archive = next(output.rglob("*.jsonl"))
+        saved = json.loads(archive.read_text())["gap_fill_v2"]["images"][0]
+        assert (archive.parent / saved["asset_path"]).read_bytes() == image.png_bytes
+
+    async def test_failed_forecast_persists_completed_research_and_spend(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        bot = build_forecaster(loop_only=True)
+        question = make_real_binary_question()
+        transcript = [{"role": "assistant", "content": "dated evidence"}]
+
+        async def complete_loop(*args: Any, **kwargs: Any) -> LoopResult:
+            return LoopResult(findings_markdown="", telemetry=LoopTelemetry(steps=1), transcript=transcript)
+
+        async def fail(questions: Sequence[MetaculusQuestion]) -> None:
+            await agentic_gap_fill.run_agentic_loop("system", "brief", [], LoopConfig(model="test"))
+            raise RuntimeError("fixture failure")
+
+        monkeypatch.setattr(agentic_gap_fill, "run_agentic_loop", complete_loop)
+        monkeypatch.setattr(bot, "forecast_questions", fail)
+        monkeypatch.setattr(
+            probe,
+            "role_spend_rows",
+            lambda: [SimpleNamespace(role="agent", key_alias="test", usd=0.4, charged_usd=0.4, calls=1)],
+        )
+        with pytest.raises(RuntimeError):
+            await run_questions(bot, [question], output_dir=tmp_path, max_usd=None)
+        saved = json.loads((tmp_path / "probe.json").read_text())
+        assert saved["total_spend_usd"] == 0.4
+        (entry,) = saved["questions"]
+        assert entry["error_type"] == "RuntimeError"
+        assert entry["mean_prediction"] is None
+        private = json.loads((tmp_path / entry["private_file"]).read_text())
+        assert private["research_transcript"] == transcript
+        assert private["error"] == "fixture failure"
+        assert entry["peer_transcript"] == (tmp_path / entry["peer_transcript_file"]).read_text()
+        assert entry["peer_transcript"]
+
     async def test_question_metrics_capture_loop_continuation_and_role_spend(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
@@ -351,20 +420,64 @@ class TestAgentForecasterProbe:
 
 
 class TestProbePipeline:
-    async def test_real_loop_and_forecasts_persist_private_and_peer_evidence(
+    def test_replay_cli_runs_only_peers_from_a_saved_snapshot(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        question = make_real_binary_question()
+        path = tmp_path / "original.peers.json"
+        evidence = "fixture-evidence-14821"
+        path.write_text(json.dumps(make_snapshot(question, evidence, None, ())))
+        monkeypatch.setattr(sys, "argv", ["probe", "--replay-peers", str(path), "--i-accept-spend"])
+        monkeypatch.setattr(probe, "DEFAULT_OUTPUT_DIR", tmp_path)
+        monkeypatch.setattr(probe, "install_role_spend_tracker", lambda: None)
+        requests = []
+
+        async def completion(**kwargs: Any) -> ModelResponse:
+            requests.append(kwargs["model"])
+            assert evidence in json.dumps(kwargs["messages"])
+            return ModelResponse(
+                choices=[
+                    Choices(
+                        message=Message(role="assistant", content=CANNED_BINARY_REASONING),
+                        finish_reason="stop",
+                        index=0,
+                    )
+                ],
+                usage=Usage(prompt_tokens=10, completion_tokens=2, total_tokens=12),
+            )
+
+        monkeypatch.setattr(general_llm, "acompletion", completion)
+        probe.main()
+        assert sorted(requests) == sorted([ASTRA_FORECASTER.model, SOL_FORECASTER.model])
+        (summary,) = tmp_path.glob("*/probe.json")
+        (saved,) = json.loads(summary.read_text())["questions"]
+        assert saved["question_id"] == question.id_of_question
+        assert set(saved["peer_predictions"]) == set(requests)
+        for prediction in saved["peer_predictions"].values():
+            assert prediction["prediction_value"] == pytest.approx(0.22)
+        private = json.loads((summary.parent / saved["private_file"]).read_text())
+        assert private["continuation"] == []
+        assert private["research_transcript"] == []
+        assert set(private["member_outputs"]) == set(requests)
+
+    @pytest.mark.parametrize("loop_only", [False, True])
+    async def test_real_loop_and_forecasts_persist_private_and_peer_evidence(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, loop_only: bool
     ) -> None:
         monkeypatch.setenv("GAP_FILL_V2_ENABLED", "true")
         monkeypatch.delenv("GAP_FILL_V2_REVERT_TO_TERRA", raising=False)
         question = make_real_binary_question()
         bot = make_e2e_bot(AggregationStrategy.MEAN, is_benchmarking=False, min_forecasters_to_publish=1)
-        bot._forecaster_llms = [GeneralLlm(model=OPUS_FORECASTER.model), GeneralLlm(model="peer-one")]
+        bot._forecaster_llms = [GeneralLlm(model=OPUS_FORECASTER.model)]
+        if not loop_only:
+            bot._forecaster_llms.append(GeneralLlm(model="peer-one"))
         archive = ResearchPersistenceWriter("probe", "metaculus", "", "test")
         bot._research._research_sink = archive.record
         scripted = [
             response(tool_calls=[prior_call(), tool_call("fetch", "fetch", {"url": "https://example.com/data"})]),
             response("The evidence changes my assessment.", [tool_call("bad", "unknown_tool", {})]),
             response("Final research findings."),
+            response(tool_calls=[tool_call("calculation", "run_python", {"code": "print(123 * 37)"})]),
             response(CANNED_BINARY_REASONING),
         ]
         loop_requests: list[Any] = []
@@ -422,12 +535,25 @@ class TestProbePipeline:
         assert results["fetch"]["name"] == "fetch"
         assert results["bad"]["name"] == "unknown_tool"
         assert all(turn in loop_requests[-1] for turn in results.values())
-        assert private["member_inputs"]["peer-one"] == peer_requests
+        if loop_only:
+            assert peer_requests == []
+            assert private["member_inputs"] == private["member_outputs"] == {}
+        else:
+            assert private["member_inputs"]["peer-one"] == peer_requests
+            assert private["member_outputs"]["peer-one"][0]["content"] == CANNED_BINARY_REASONING
         assert "0.375" not in json.dumps(peer_requests)
         assert "0.375" not in (tmp_path / saved["peer_transcript_file"]).read_text()
         assert "0.375" not in (tmp_path / saved["comment_file"]).read_text()
-        assert saved["continuation_forecast"]["cache_read_tokens"] == 20
-        assert len(loop_requests) == 4
+        assert saved["continuation_forecast"]["cache_read_tokens"] == 40
+        assert len(loop_requests) == 5
+        exchange = private["continuation"]
+        assert exchange[-1]["content"] == CANNED_BINARY_REASONING
+        assert exchange[-2]["tool_call_id"] == "calculation"
+        assert exchange[-2]["role"] == "tool"
+        assert exchange[-3]["tool_calls"][0]["id"] == "calculation"
+        snapshot = json.loads((tmp_path / saved["peer_input_file"]).read_text())
+        assert saved["peer_transcript"] in snapshot["member_research"]
+        assert "0.375" not in json.dumps(snapshot)
 
 
 class TestCallCapture:

@@ -10,10 +10,12 @@ import json
 import logging
 import math
 import os
+import sys
 import time
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import Any, Protocol
 from unittest.mock import patch
@@ -45,11 +47,14 @@ from metaculus_bot.llm_configs import (
 from metaculus_bot.research import agentic_gap_fill
 from metaculus_bot.research.agentic import llm as agentic_llm
 from metaculus_bot.research.agentic import peer_transcript as peer_transcript_renderer
-from metaculus_bot.research.agentic.loop_state import cache_token_usage
+from metaculus_bot.research.agentic.loop_state import cache_token_usage, parse_replay_message, replay_response_message
 from metaculus_bot.research.agentic.types import LoopResult, LoopTelemetry, ResearchLoopResult
+from metaculus_bot.research.image_assets import ImageView
+from metaculus_bot.research.image_persistence import ingest_record_images
 from metaculus_bot.research.persistence import ResearchPersistenceWriter
 from metaculus_bot.time_budget import QuestionTimeBudget
 from scripts.download_research import SOURCE_ARTIFACT, record_source
+from scripts.probes.peer_replay import make_snapshot, question_from_snapshot, replay_peers
 
 logger = logging.getLogger(__name__)
 METACULUS_CLIENT = MetaculusClient()
@@ -108,13 +113,17 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument("--post-id", dest="post_ids", type=int, action="append", default=[])
     parser.add_argument("--loop-only", action="store_true")
+    parser.add_argument("--replay-peers", type=Path, help="Run only the independent peers on a saved .peers.json file")
     parser.add_argument("--max-usd", type=float)
     parser.add_argument("--i-accept-spend", action="store_true")
     args = parser.parse_args(argv)
     if not args.i_accept_spend:
         parser.error("This probe spends real credits; pass --i-accept-spend")
-    if not args.qids and not args.post_ids:
-        parser.error("provide at least one --qid or --post-id")
+    if args.replay_peers:
+        if args.qids or args.post_ids or args.loop_only:
+            parser.error("--replay-peers cannot be combined with live questions or --loop-only")
+    elif not args.qids and not args.post_ids:
+        parser.error("provide --qid, --post-id or --replay-peers")
     if args.max_usd is not None and (not math.isfinite(args.max_usd) or args.max_usd < 0):
         parser.error("--max-usd must be finite and non-negative")
     return args
@@ -141,8 +150,12 @@ def load_question_by_post_id(post_id: int) -> MetaculusQuestion:
     return question
 
 
-def build_forecaster(*, loop_only: bool, research_sink: Callable[..., None] | None = None) -> TemplateForecaster:
-    forecasters = [OPUS_FORECASTER] if loop_only else [OPUS_FORECASTER, ASTRA_FORECASTER, SOL_FORECASTER]
+def build_forecaster(
+    *, loop_only: bool, research_sink: Callable[..., None] | None = None, peers_only: bool = False
+) -> TemplateForecaster:
+    forecasters = [] if peers_only else [OPUS_FORECASTER]
+    if not loop_only:
+        forecasters.extend([ASTRA_FORECASTER, SOL_FORECASTER])
     llms: dict[str, Any] = {
         "forecasters": forecasters,
         "stacker": STACKER_LLM,
@@ -169,17 +182,17 @@ def _usage_dict(response: Any) -> dict[str, Any]:
     return response.usage.model_dump()
 
 
-def _message_is_continuation(messages: list[dict[str, Any]]) -> bool:
+def _continuation_start(messages: list[dict[str, Any]]) -> int | None:
     instruction = CONTINUATION_INSTRUCTION.format(max_calls=CONTINUATION_MAX_PYTHON_CALLS)
-    for message in messages:
+    for i, message in enumerate(messages):
         if message["role"] != "user":
             continue
         content = message["content"]
         if isinstance(content, list):
             content = next((part["text"] for part in content if part["type"] == "text"), "")
         if content.startswith(instruction):
-            return True
-    return False
+            return i
+    return None
 
 
 @dataclass
@@ -195,6 +208,9 @@ class _CallCapture:
     member_calls: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     research_wall_seconds: list[float] = field(default_factory=list)
     member_inputs: dict[str, list[Any]] = field(default_factory=dict)
+    member_outputs: dict[str, list[Any]] = field(default_factory=dict)
+    continuation: list[dict[str, Any]] = field(default_factory=list)
+    snapshot: dict[str, Any] | None = None
 
     async def capture_loop(self, *args: Any, **kwargs: Any) -> LoopResult:
         result = await self.original_loop(*args, **kwargs)
@@ -204,9 +220,16 @@ class _CallCapture:
     async def capture_completion(self, **kwargs: Any) -> Any:
         # Patched over litellm.acompletion, which the loop transport calls with keyword arguments only.
         started = time.monotonic()
+        messages = kwargs["messages"]
+        start = _continuation_start(messages)
+        if start is not None:
+            self.continuation = [
+                parse_replay_message(m) if m["role"] == "assistant" else copy.deepcopy(m) for m in messages[start:]
+            ]
         response = await self.original_completion(**kwargs)
         usage = _usage_dict(response)
-        if _message_is_continuation(kwargs["messages"]):
+        if start is not None:
+            self.continuation.append(parse_replay_message(replay_response_message(response)))
             cache_read, cache_write = cache_token_usage(response)
             self.continuation_calls.append(
                 {
@@ -229,6 +252,7 @@ class _CallCapture:
             self.member_inputs.setdefault(model, []).append(copy.deepcopy(kwargs["messages"]))
         response = await self.original_member_completion(**kwargs)
         if model in roster_models:
+            self.member_outputs.setdefault(model, []).append(parse_replay_message(replay_response_message(response)))
             usage = _usage_dict(response)
             self.member_calls.setdefault(model, []).append(
                 {
@@ -253,7 +277,16 @@ class _CallCapture:
             self.research_wall_seconds.append(time.monotonic() - phase_started)
 
 
-async def run_question(bot: ProbeForecaster, question: MetaculusQuestion) -> dict[str, Any]:
+PeerRun = Callable[[], Awaitable[dict[str, Any]]]
+
+
+async def run_question(
+    bot: ProbeForecaster,
+    question: MetaculusQuestion,
+    *,
+    replay: PeerRun | None = None,
+    on_failure: Callable[[dict[str, Any]], None] | None = None,
+) -> dict[str, Any]:
     capture = _CallCapture(
         bot,
         agentic_gap_fill.run_agentic_loop,
@@ -262,30 +295,57 @@ async def run_question(bot: ProbeForecaster, question: MetaculusQuestion) -> dic
         bot.run_research_with_loop,
     )
 
+    prepare_inputs = TemplateForecaster._prepare_peer_inputs
+
+    def capture_peer_inputs(
+        instance: TemplateForecaster, question: MetaculusQuestion, research: str, loop_result: ResearchLoopResult | None
+    ) -> tuple[str, str | None, tuple[ImageView, ...]]:
+        inputs = prepare_inputs(instance, question, research, loop_result)
+        capture.snapshot = make_snapshot(question, *inputs)
+        return inputs
+
     reset_role_spend()
     started = time.monotonic()
-    with (
-        patch.object(agentic_gap_fill, "run_agentic_loop", capture.capture_loop),
-        patch.object(agentic_llm, "acompletion", capture.capture_completion),
-        patch.object(ft_general_llm, "acompletion", capture.capture_member_completion),
-        patch.object(bot, "run_research_with_loop", capture.capture_research),
-    ):
-        try:
-            reports = await _forecast_with_callback_drain(lambda: bot.forecast_questions([question]))
-        finally:
-            for captured_result in capture.loop_results:
-                if captured_result.continuation_context is not None:
-                    await captured_result.continuation_context.cleanup()
-    elapsed = time.monotonic() - started
-    log_role_spend()
+    report = None
+    predictions = None
+    try:
+        with (
+            patch.object(agentic_gap_fill, "run_agentic_loop", capture.capture_loop),
+            patch.object(agentic_llm, "acompletion", capture.capture_completion),
+            patch.object(ft_general_llm, "acompletion", capture.capture_member_completion),
+            patch.object(bot, "run_research_with_loop", capture.capture_research),
+            patch.object(TemplateForecaster, "_prepare_peer_inputs", capture_peer_inputs),
+        ):
+            if replay is None:
+                reports = await _forecast_with_callback_drain(lambda: bot.forecast_questions([question]))
+                report = reports[0]
+            else:
+                predictions = await _forecast_with_callback_drain(replay)
+    finally:
+        for captured_result in capture.loop_results:
+            if captured_result.continuation_context is not None:
+                await captured_result.continuation_context.cleanup()
+        log_role_spend()
+        result = _question_result(question, capture, time.monotonic() - started, report)
+        if predictions is not None:
+            result["peer_predictions"] = predictions
+        elif report is None and on_failure is not None:
+            error = sys.exception()
+            result["error_type"] = type(error).__name__
+            result["private_capture"]["error"] = str(error)
+            on_failure(result)
+    return result
 
+
+def _question_result(
+    question: MetaculusQuestion, capture: _CallCapture, elapsed: float, report: ProbeReport | None
+) -> dict[str, Any]:
     loop_result = capture.loop_results[-1] if capture.loop_results else None
     telemetry = loop_result.telemetry if loop_result is not None else LoopTelemetry()
     transcript = loop_result.transcript if loop_result is not None else []
     peer_transcript = ""
     if loop_result is not None:
         peer_transcript = peer_transcript_renderer.render_peer_transcript(transcript, loop_result.initial_files)
-    report = reports[0]
     role_rows = role_spend_rows()
     spend_rows = [
         {
@@ -329,10 +389,16 @@ async def run_question(bot: ProbeForecaster, question: MetaculusQuestion) -> dic
         "peer_transcript_approx_tokens": len(peer_transcript) // APPROX_CHARS_PER_TOKEN,
         "dollars_by_role": spend_rows,
         "total_spend_usd": sum(row.charged_usd or 0.0 for row in role_rows),
-        "mean_prediction": report.to_json()["prediction"],
-        "comment": report.explanation,
+        "mean_prediction": report.to_json()["prediction"] if report else None,
+        "comment": report.explanation if report else "",
         "peer_transcript": peer_transcript,
-        "private_capture": {"research_transcript": transcript, "member_inputs": capture.member_inputs},
+        "peer_inputs": capture.snapshot,
+        "private_capture": {
+            "research_transcript": transcript,
+            "member_inputs": capture.member_inputs,
+            "member_outputs": capture.member_outputs,
+            "continuation": capture.continuation,
+        },
     }
 
 
@@ -349,6 +415,11 @@ def _persist_question_result(
     qid = result["question_id"]
     transcript_path = output_dir / f"{qid}.peer_transcript.txt"
     comment_path = output_dir / f"{qid}.comment.txt"
+    snapshot = result.pop("peer_inputs", None)
+    if snapshot is not None:
+        peer_path = output_dir / f"{qid}.peers.json"
+        peer_path.write_text(json.dumps(snapshot, indent=2, ensure_ascii=False))
+        result["peer_input_file"] = peer_path.name
     private_capture = result.pop("private_capture", None)
     if private_capture is not None:
         private_path = output_dir / f"{qid}.private.json"
@@ -369,40 +440,64 @@ async def run_questions(
     *,
     output_dir: Path,
     max_usd: float | None,
-    question_runner: QuestionRunner = run_question,
+    question_runner: QuestionRunner | None = None,
+    replay: PeerRun | None = None,
 ) -> dict[str, Any]:
     results: list[dict[str, Any]] = []
     running_total = 0.0
+
+    def save(result: dict[str, Any]) -> None:
+        nonlocal running_total
+        results.append(result)
+        running_total += result["total_spend_usd"]
+        _persist_question_result(output_dir, results, result, running_total)
+
     for question in questions:
         if max_usd is not None and running_total >= max_usd:
             logger.warning(
                 "SPEND_CAP: prior questions spent $%.4f reached threshold $%.4f; stopping", running_total, max_usd
             )
             break
-        result = await question_runner(bot, question)
-        results.append(result)
-        running_total += result["total_spend_usd"]
-        _persist_question_result(output_dir, results, result, running_total)
+        if question_runner is None:
+            save(await run_question(bot, question, replay=replay, on_failure=save))
+        else:
+            save(await question_runner(bot, question))
     return {"questions": results, "total_spend_usd": running_total}
+
+
+def archive_research(output_dir: Path, **kwargs: Any) -> None:
+    directory = output_dir / f"{kwargs['qid']}.research"
+    writer = ResearchPersistenceWriter("agent_probe", "metaculus", "", output_dir.name)
+    writer.record(**kwargs)
+    ingest_record_images(kwargs, Path("research_outputs"), directory)
+    writer.flush(str(directory))
 
 
 def main() -> None:
     args = parse_args()
-    apply_production_research_flags()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
-    questions = [load_question_by_qid(qid) for qid in args.qids]
-    questions.extend(load_question_by_post_id(post_id) for post_id in args.post_ids)
-    timestamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
-    output_dir = DEFAULT_OUTPUT_DIR / timestamp
+    output_dir = DEFAULT_OUTPUT_DIR / datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
+    replay = None
+    if args.replay_peers:
+        snapshot = json.loads(args.replay_peers.read_text())
+        questions = [question_from_snapshot(snapshot)]
+        bot = build_forecaster(loop_only=False, peers_only=True)
 
-    def archive_research(**kwargs: Any) -> None:
-        writer = ResearchPersistenceWriter("agent_probe", "metaculus", "", timestamp)
-        writer.record(**kwargs)
-        writer.flush(str(output_dir / f"{kwargs['qid']}.research"))
+        async def run_peers() -> dict[str, Any]:
+            predictions = await replay_peers(bot, snapshot)
+            return {
+                model.model: result.model_dump(mode="json")
+                for model, result in zip(bot._forecaster_llms, predictions, strict=True)
+            }
 
-    bot = build_forecaster(loop_only=args.loop_only, research_sink=archive_research)
+        replay = run_peers
+    else:
+        apply_production_research_flags()
+        questions = [load_question_by_qid(qid) for qid in args.qids]
+        questions.extend(load_question_by_post_id(post_id) for post_id in args.post_ids)
+        bot = build_forecaster(loop_only=args.loop_only, research_sink=partial(archive_research, output_dir))
     install_role_spend_tracker()
-    result = asyncio.run(run_questions(bot, questions, output_dir=output_dir, max_usd=args.max_usd))
+    result = asyncio.run(run_questions(bot, questions, output_dir=output_dir, max_usd=args.max_usd, replay=replay))
     print(json.dumps({**result, "output_dir": str(output_dir)}, indent=2))
 
 

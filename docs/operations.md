@@ -2195,6 +2195,26 @@ curl -s -H "Authorization: Bearer $OAI_ANTH_OPENROUTER_KEY" \
 
 Never paste a full key into chat and never commit one; `.env` is gitignored.
 
+## Inspect research before running peer forecasts
+
+Each stage spends credits and requires separate approval. Neither stage publishes. For one approved question,
+run `make probe_agent_forecaster ARGS="--post-id <post-id> --loop-only --i-accept-spend"`. This includes
+the researcher's own final forecast. The probe checks `--max-usd` between questions only.
+
+Inspect the new directory under `scratch_agent_probe/`. Keep its contents local. The research archive includes
+the original transcript and its image files. The `.private.json` file contains the research transcript,
+continuation, and any member requests and responses. Check the public comment, the peer transcript and the
+`.peers.json` file separately. The latter captures the question, prompt date, combined briefing and shared
+transcript, chart and peer images before forecasting. A failed forecast saves available diagnostics and spend
+in the same directory and stops the run.
+
+After inspecting the inputs and getting separate approval, run
+`make probe_agent_forecaster ARGS="--replay-peers <path-to-file.peers.json> --i-accept-spend"`.
+This invokes the two independent peers using the saved inputs and the current forecast code and roster.
+It does not fetch a question, repeat research or resume the researcher's Python process. The new directory
+contains parsed peer predictions in `probe.json` and raw member exchanges in `.private.json`.
+Earlier probes without a `.peers.json` file lack the complete inputs required for this replay.
+
 ## Backtesting
 
 A backtest replays resolved Metaculus questions through forecasting models and scores the replies against the real
