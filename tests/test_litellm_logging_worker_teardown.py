@@ -18,7 +18,9 @@ async def _start_logging_worker() -> None:
 
 
 class TestLoggingWorkerTeardown:
-    """Ordered pair: the first test strands the worker, the second sees what teardown left."""
+    """The cleanup fixture stops active workers and removes completed worker references."""
+
+    previous_worker_task: asyncio.Task[None] | None = None
 
     def test_strand_worker_on_a_loop_that_is_never_finished(self) -> None:
         loop = asyncio.new_event_loop()
@@ -26,6 +28,21 @@ class TestLoggingWorkerTeardown:
         worker_task = GLOBAL_LOGGING_WORKER._worker_task
         assert worker_task is not None
         assert not worker_task.done()
+        type(self).previous_worker_task = worker_task
+
+    def test_async_runner_canceled_worker_on_a_closed_loop(self) -> None:
+        loop = asyncio.new_event_loop()
+        loop.run_until_complete(_start_logging_worker())
+        worker_task = GLOBAL_LOGGING_WORKER._worker_task
+        assert worker_task is not None
+        worker_task.cancel()
+        loop.run_until_complete(asyncio.gather(worker_task, return_exceptions=True))
+        assert worker_task.done()
+        type(self).previous_worker_task = worker_task
+        loop.close()
 
     def test_previous_test_worker_was_stopped(self) -> None:
+        previous_worker_task = type(self).previous_worker_task
+        if previous_worker_task is not None:
+            assert previous_worker_task.done()
         assert GLOBAL_LOGGING_WORKER._worker_task is None

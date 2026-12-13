@@ -480,14 +480,21 @@ def _stop_litellm_logging_worker() -> Iterator[None]:
     loop without cancelling leftover tasks, so a sync test driving the CLI strands the worker's
     ``_worker_loop`` task on an open loop. When that loop is closed later, the pending coroutine's
     garbage collection raises ``RuntimeError: Event loop is closed`` into an unrelated test.
-    Async tests need nothing: pytest-asyncio's runner already cancelled the task (``done()``).
+    Async tests may leave a completed task reference after pytest-asyncio closes its loop; a closed
+    loop cannot run ``stop()``, so teardown clears that completed reference directly.
     ``_bound_loop`` is private; litellm's public ``stop()`` is a coroutine and needs that loop.
     """
     yield
     worker_task = GLOBAL_LOGGING_WORKER._worker_task
     worker_loop = GLOBAL_LOGGING_WORKER._bound_loop
-    if worker_task is not None and not worker_task.done() and worker_loop is not None and not worker_loop.is_closed():
-        worker_loop.run_until_complete(GLOBAL_LOGGING_WORKER.stop())
+    if worker_task is not None:
+        assert worker_loop is not None
+        if worker_loop.is_closed():
+            assert worker_task.done()
+            GLOBAL_LOGGING_WORKER._worker_task = None
+        else:
+            worker_loop.run_until_complete(GLOBAL_LOGGING_WORKER.stop())
+            assert worker_task.done()
 
 
 def _zero_alertable_counters() -> None:
