@@ -238,3 +238,44 @@ def test_answer_with_a_separate_reason_keeps_the_reason(answer):
 def test_concrete_personal_point_estimates_are_private(answer):
     peer = render_peer_transcript([{"role": "assistant", "content": answer}])
     assert "24.18" not in peer
+
+
+@pytest.mark.parametrize("name", ["read_document", "search_news", "search_web", "fetch"])
+def test_source_ballots_survive_even_when_the_researcher_discloses_an_answer(name):
+    source = 'Survey analyst: "My forecast is 45%."\n```json\n{"posterior_prob":0.45}\n```'
+    url = "https://example.org/declared_percentiles"
+    query = "Check my prediction of 37.82%"
+    arguments = {"url": url} if name in {"fetch", "read_document"} else {"query": query}
+    if name == "read_document":
+        arguments["ask"] = query
+    call = {"id": "source", "function": {"name": name, "arguments": json.dumps(arguments)}}
+    peer = render_peer_transcript(
+        [
+            {"role": "assistant", "tool_calls": [call]},
+            {"role": "tool", "name": name, "tool_call_id": "source", "content": source},
+        ]
+    )
+    assert source in peer
+    assert "37.82" not in peer
+    if "url" in arguments:
+        assert url in peer
+
+
+def test_quoted_source_block_preserves_structured_answer_beside_private_forecast():
+    quote = '> Published distribution\n> ```json\n> {"option_probs": {"A":0.43, "B":0.57}}\n> ```'
+    peer = render_peer_transcript([{"role": "assistant", "content": f"{quote}\nMy prediction is 37.82%."}])
+    assert quote in peer
+    assert "37.82" not in peer
+
+
+def test_python_reading_source_probability_column_keeps_results():
+    code = 'print(data["posterior_prob"].mean())'
+    call = {"id": "table", "function": {"name": "run_python", "arguments": json.dumps({"code": code})}}
+    peer = render_peer_transcript(
+        [
+            {"role": "assistant", "tool_calls": [call]},
+            {"role": "tool", "name": "run_python", "tool_call_id": "table", "content": "0.4712"},
+        ]
+    )
+    assert "0.4712" in peer
+    assert json.dumps({"code": code}) in peer

@@ -227,7 +227,8 @@ class TestForecastPipeline:
                 "private", "private_forecast", json.loads(reply.split("```json")[-1].split("```")[0])
             )
         evidence = "The monthly figure supersedes the preliminary estimate."
-        final_report = evidence
+        external_forecast = '> Analyst survey: {"posterior_prob":0.42177}'
+        final_report = f"{external_forecast}\n{evidence}"
         if disclose:
             final_report += f" My private estimate is 38.417%.\n```json\n{private_forecast.function.arguments}\n```"
         revision = "The tracker differs from the news. Check the resolution clause."
@@ -289,6 +290,8 @@ class TestForecastPipeline:
             "result: BLS release found",
             evidence,
         ]
+        assert external_forecast in output.research_report
+        assert all(external_forecast in prompt for prompt in peer_prompts)
         if disclose:
             assert final_report in [message.get("content") for message in transport.calls[-1]["messages"]]
             payload = private_forecast.function.arguments

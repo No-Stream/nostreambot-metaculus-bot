@@ -1,8 +1,11 @@
 """Share the investigation in order, redacting forecast passages from both audiences."""
 
+import json
 import re
+from itertools import groupby
 from typing import Any
 
+from metaculus_bot.research.agentic.dispatch import parse_arguments
 from metaculus_bot.research.agentic.tool_schemas import PRIVATE_FORECAST
 from metaculus_bot.structured_output_schema import iter_balanced_braces
 
@@ -12,6 +15,7 @@ _FORECAST = re.compile(
     r"prob_below_lower_bound|prob_above_upper_bound)\b",
     re.IGNORECASE,
 )
+_AUTHORED_FIELD = {"search_news": "query", "search_web": "query", "read_document": "ask", "run_python": "code"}
 _ANSWER_LABEL = re.compile(
     r"""(?<!["'“])(?<!not )\b(?:my (?:private |initial |current |best |central |final )?"""
     r"(?:forecast|prediction|guess|estimate(?! of )|median|probability-weighted answer|"
@@ -97,13 +101,16 @@ def _mask_answer(passage: str) -> str:
 
 def shareable_text(text: str) -> str:
     """Mask explicit personal answers while keeping surrounding sentences and quoted sources."""
+    return "".join(
+        "".join(lines) if quoted else _redact_prose("".join(lines))
+        for quoted, lines in groupby(text.splitlines(keepends=True), key=lambda line: line.lstrip().startswith(">"))
+    )
+
+
+def _redact_prose(text: str) -> str:
     result = []
     in_answer = False
     for line in _redact_structured(text).splitlines(keepends=True):
-        if line.lstrip().startswith(">"):
-            result.append(line)
-            in_answer = False
-            continue
         if in_answer and _BALLOT_ROW.match(line):
             result.append(_REDACTED + "\n")
             continue
@@ -120,22 +127,49 @@ def shareable_text(text: str) -> str:
     return "".join(result)
 
 
-def _render_call(call: dict[str, Any], private_calls: set[str], redacted_calls: set[str]) -> str:
+def _contains_answer(field: str, value: str) -> bool:
+    if field != "code":
+        return shareable_text(value) != value
+    # Reading a source column named posterior_prob does not declare a forecast.
+    return any(
+        re.match(r"""["']?\s*[:=]""", value[match.end() :]) for match in _FORECAST.finditer(value)
+    ) or _declares_answer(value.replace('"', " "))
+
+
+def _render_call(call: dict[str, Any], private_calls: set[str], redacted_calls: dict[str, str]) -> str:
     function = call["function"]
     if function["name"] == PRIVATE_FORECAST:
         private_calls.add(call["id"])
         return ""
     arguments = function["arguments"]
-    if _FORECAST.search(arguments) or _declares_answer(arguments.replace('"', " ")):
-        redacted_calls.add(call["id"])
-        arguments = _REDACTED
+    if field := _AUTHORED_FIELD.get(function["name"]):
+        try:
+            payload = parse_arguments(arguments)
+        except ValueError:
+            arguments = shareable_text(arguments)
+        else:
+            value = payload.get(field)
+            if isinstance(value, str) and _contains_answer(field, value):
+                redacted_calls[call["id"]] = value
+                payload[field] = _REDACTED
+                arguments = json.dumps(payload, ensure_ascii=False)
     return f"### Tool call: {function['name']} ({call['id']})\n{arguments}"
+
+
+def _result_body(message: dict[str, Any], withheld: str | None) -> str:
+    body: str = message["content"]
+    if withheld is None:
+        return body
+    if message.get("name") == "run_python":
+        return _REDACTED
+    # Sources can publish their own forecasts. Only remove an exact echo of the researcher's input.
+    return body.replace(withheld, _REDACTED)
 
 
 def render_peer_transcript(messages: list[dict[str, Any]], initial_files: str = "") -> str:
     parts = [initial_files.strip()] if initial_files else []
     private_calls: set[str] = set()
-    redacted_calls: set[str] = set()
+    redacted_calls: dict[str, str] = {}
     for index, message in enumerate(messages):
         role = message["role"]
         content = message.get("content")
@@ -149,7 +183,7 @@ def render_peer_transcript(messages: list[dict[str, Any]], initial_files: str = 
             call_id = message["tool_call_id"]
             if message.get("name") == PRIVATE_FORECAST or call_id in private_calls:
                 continue
-            body = _REDACTED if call_id in redacted_calls else _redact_structured(message["content"])
+            body = _result_body(message, redacted_calls.get(call_id))
             parts.append(f"### Tool result: {message.get('name', '')} ({call_id})\n{body}")
         elif role == "user" and isinstance(content, list):
             parts.extend(f"Image {block['image_id']}" for block in content if block["type"] == "image_reference")

@@ -17,8 +17,10 @@ Research quality is a judgment for the forecasters.
    We exclude the private call and its reply by tool identity and never forward provider
    reasoning fields. The peer transcript and public report redact recognizable forecast
    blocks and explicit personal estimates. Other evidence, including attributed odds and
-   conditional calculations, stays in order. A tool call that exposes a forecast retains
-   its position and name with its arguments and result withheld. Free prose and images
+   conditional calculations, stays in order. Source results and Markdown block quotes
+   keep third-party forecasts. Only a researcher’s own query, document question or Python code
+   can trigger argument redaction. Exact echoes of withheld input and output from private
+   calculations are withheld too. Other tool fields stay visible. Free prose and images
    can still disclose estimates, so the researcher must keep its own answer private.
 3. The researcher continues its own conversation to forecast independently. It retains the
    estimate, Python session, files and provider cache context. Its forecast and further calculations occur
