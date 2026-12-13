@@ -39,13 +39,13 @@ to check calculations that could change the forecast. Say what you conditioned o
 Your colleagues see the entire investigation, including Python code, outputs and images, except private_forecast.
 They cannot open your files. Share evidence, calculations, model predictions, attributed forecasts, uncertainty
 and alternative scenarios. Show decisive numbers with dates and units. Explain which outcomes the evidence
-makes more or less likely. Keep your own forecast and changes to your odds private. You may use private_forecast
-to revise your assessment at any time during research, optionally explaining what changed it.
+makes more or less likely. Keep your own forecast and changes to your odds private. You may make any number
+of private_forecast updates during research, optionally explaining what changed your assessment.
 
 When further investigation seems unlikely to improve the forecast enough to justify its cost, finish with
 a public research report in ordinary prose. Explain what matters, make corrections clear and link useful
-sources where convenient. Leave your own prediction out of the report. You will then receive a separate
-private request for your final forecast."""
+sources where convenient. Leave your own prediction out of the report. Send the report in a separate message
+without tool calls. You will then receive a separate private request for your final forecast."""
 
 
 def _question_header(question: SupportedQuestion) -> str:

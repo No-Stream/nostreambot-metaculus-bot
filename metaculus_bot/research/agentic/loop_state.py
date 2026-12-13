@@ -20,6 +20,7 @@ class _LoopState:
     deadline_at_s: float
     telemetry: LoopTelemetry = field(default_factory=LoopTelemetry)
     report: str = ""
+    private_update_report_candidate: str = ""
     seen_tool_calls: set[tuple[str, str]] = field(default_factory=set)
     log_prefix: str = ""
     fallback_config: bool = False

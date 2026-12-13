@@ -340,6 +340,9 @@ async def _run_loop_body(
         state.telemetry.steps += 1
 
         tool_calls = _extract_tool_calls(assistant_message)
+        has_research_call = any(call.name != PRIVATE_FORECAST for call in tool_calls)
+        if has_research_call:
+            state.private_update_report_candidate = ""
         finish_reason = _get_field(_get_field(response, "choices")[0], "finish_reason")
         if finish_reason in ("refusal", "content_filter", "length"):
             state.telemetry.refusal = finish_reason != "length"
@@ -352,6 +355,9 @@ async def _run_loop_body(
                 )
             break
         if tool_calls:
+            prose = assistant_message["content"].strip()
+            if state.telemetry.tool_calls and not has_research_call and prose:
+                state.private_update_report_candidate = prose
             await _execute_tool_batch(
                 tool_calls,
                 tools_by_name=tools_by_name,
@@ -396,9 +402,9 @@ def _finalize_loop_exit(
         t.stop_reason = "deadline"
     elif t.error:
         t.stop_reason = "error"
-    report = shareable_text(state.report)
+    report = shareable_text(state.report or state.private_update_report_candidate)
     findings_markdown = f"## Agentic Research Findings\n\n{report}" if report else ""
-    if not state.report and t.steps:
+    if not report and t.steps:
         state.messages.append(
             {"role": "user", "content": f"Research interrupted ({t.stop_reason}). No finished report."}
         )
