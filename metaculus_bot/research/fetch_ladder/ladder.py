@@ -194,23 +194,47 @@ async def _fetch_one(
     # The direct fetch's own rungs are over, and its status is what they left standing.
     ctx.close_rungs(0, direct.status)
     escalated = await _escalate_unresolved(session, url, direct, host_sems=host_sems, ctx=ctx)
-    if direct.status == "js_wall" and escalated.status == "success" and direct.local_file is not None:
-        ws = workspace.get(None)
-        if ws is not None:
-            for alias in (url, direct.url):
-                if ws.latest.get(alias) == direct.local_file:
-                    del ws.latest[alias]
     if direct.chrome_metric_withheld:
         # A fact about this URL's ladder rather than about one result (see the doc).
         escalated.chrome_metric_withheld = True
-    return context._stamped_with_route(escalated, ctx)
+    result = context._stamped_with_route(escalated, ctx)
+    _clear_superseded_workspace_aliases(url, direct, result, ctx)
+    return result
+
+
+def _clear_superseded_workspace_aliases(
+    requested_url: str, direct: FetchResult, result: FetchResult, ctx: context.LadderContext
+) -> None:
+    """Let a successful rescue outrank the retained direct response without dropping its file.
+
+    The saved direct response stays in the workspace inventory for Python. Its aliases are
+    cleared only while they still point at that response, so a concurrent newer file survives.
+    """
+    capture = ctx.read_capture_for(result)
+    rendered_won = capture is not None and capture.route == "rendered"
+    if result.status != "success" or (direct.status != "js_wall" and not rendered_won):
+        return
+    if direct.local_file is None:
+        return
+    ws = workspace.get(None)
+    if ws is None:
+        return
+    for alias in (requested_url, direct.url, result.url):
+        if ws.latest.get(alias) == direct.local_file:
+            del ws.latest[alias]
 
 
 def _terminal_local_read(result: FetchResult) -> bool:
     return result.local_read_refused or result.local_kind in ("archive", "workbook", "word")
 
 
-def _store_complete_read(url: str, result: FetchResult, ctx: context.LadderContext) -> None:
+def _store_complete_read(
+    url: str,
+    result: FetchResult,
+    ctx: context.LadderContext,
+    *,
+    aliases: frozenset[str] = frozenset(),
+) -> None:
     capture = ctx.read_capture_for(result)
     if capture is None or result.route == "url_context":
         return
@@ -218,7 +242,7 @@ def _store_complete_read(url: str, result: FetchResult, ctx: context.LadderConte
         isinstance(capture.artifact, run_cache.ImageRead) and result.status_reason == "image_reader_failed"
     )
     if (result.status == "success" or complete_source) and run_cache.cacheable(capture.artifact):
-        run_cache.put(url, capture.artifact, route=capture.route)
+        run_cache.put(url, capture.artifact, route=capture.route, aliases=capture.aliases | aliases)
 
 
 async def _try_known_api(url: str, ctx: context.LadderContext) -> FetchResult | None:
@@ -273,6 +297,7 @@ async def fetch_url(url: str, *, policy: LadderPolicy, ctx: context.LadderContex
             cache_hit=True,
         )
     if cached is not None:
+        cached_aliases = run_cache.aliases_for(url)
         if cached.route not in ("direct", "meta_refresh") or (
             cached.status == "success" and not cached.escalate_rendered
         ):
@@ -283,7 +308,8 @@ async def fetch_url(url: str, *, policy: LadderPolicy, ctx: context.LadderContex
             async with guard._get_session() as session:
                 escalated = await _escalate_unresolved(session, url, cached, host_sems=host_sems, ctx=bound)
         result = context._stamped_with_route(escalated, bound)
-        _store_complete_read(url, result, bound)
+        _store_complete_read(url, result, bound, aliases=cached_aliases)
+        _clear_superseded_workspace_aliases(url, cached, result, bound)
         return result
     if bound.session is not None:
         result = await _fetch_one(bound.session, url, host_sems, bound)

@@ -308,9 +308,11 @@ class _HtmlClassification:
     artifact: run_cache.HtmlRead
 
 
-def capture_html_read(ctx: context.LadderContext, classified: _HtmlClassification) -> None:
+def capture_html_read(
+    ctx: context.LadderContext, classified: _HtmlClassification, *, aliases: tuple[str, ...] = ()
+) -> None:
     if classified.result.status == "success":
-        ctx.capture_read(classified.result, classified.artifact)
+        ctx.capture_read(classified.result, classified.artifact, aliases=aliases)
 
 
 def _routing_body(body: bytes) -> bytes:

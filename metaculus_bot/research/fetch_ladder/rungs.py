@@ -603,7 +603,7 @@ async def _rendered_rung(
         content_type=page.content_type or "text/html",
         raw_body=page.html.encode("utf-8", errors="replace"),
     )
-    classify.capture_html_read(ctx, classified)
+    classify.capture_html_read(ctx, classified, aliases=(direct.url,))
     if classified.result.chrome_metric_withheld:
         # The metric withheld the rendered DOM's extraction. `chrome_metric_withholds` counts a
         # withhold anywhere on the URL's ladder, and a js_wall direct fetch had nothing for the

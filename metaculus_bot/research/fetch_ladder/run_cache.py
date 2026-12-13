@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 from collections import OrderedDict
+from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from datetime import datetime
 from itertools import count
@@ -650,6 +651,11 @@ _ENTRIES: OrderedDict[int, _Entry] = OrderedDict()
 _SEQUENCES = count()
 
 
+def aliases_for(url: str) -> frozenset[str]:
+    entry = _CACHE.get(url)
+    return frozenset() if entry is None else frozenset(entry.aliases)
+
+
 async def get(url: str, *, policy: LadderPolicy, query: str, now: datetime, budget_s: float) -> FetchResult | None:
     entry = _CACHE.get(url)
     if entry is None:
@@ -730,11 +736,11 @@ def _release_source_gate(worker: asyncio.Task[FetchResult], gate: asyncio.Semaph
         gate.release()
 
 
-def put(requested_url: str, artifact: ReadArtifact, *, route: FetchRoute) -> None:
-    aliases = set(dict.fromkeys((requested_url, artifact.url)))
-    entry = _Entry(artifact=artifact, route=route, aliases=aliases, sequence=next(_SEQUENCES))
+def put(requested_url: str, artifact: ReadArtifact, *, route: FetchRoute, aliases: Iterable[str] = ()) -> None:
+    cache_aliases = {requested_url, artifact.url, *aliases}
+    entry = _Entry(artifact=artifact, route=route, aliases=cache_aliases, sequence=next(_SEQUENCES))
     _ENTRIES[entry.sequence] = entry
-    for key in aliases:
+    for key in cache_aliases:
         previous = _CACHE.get(key)
         if previous is not None:
             previous.aliases.discard(key)
