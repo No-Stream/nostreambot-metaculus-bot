@@ -26,13 +26,15 @@ def _tool_schema(name: str, description: str, parameters: dict[str, Any]) -> dic
 
 
 def _tool_schemas(tools: list[ToolSpec]) -> list[dict[str, Any]]:
-    prior = _tool_schema(
+    private_forecast = _tool_schema(
         PRIVATE_FORECAST,
-        "Your first-turn private estimate. Pass the STRUCTURED FORECAST object itself. Other forecasters never see this call.",
+        "On your first turn, submit the full STRUCTURED FORECAST object. During research, you may privately "
+        "update any part of your forecast or give a brief explanation on its own. Peers never see these calls.",
         {
             "type": "object",
             "properties": {
                 "question_type": {"type": "string"},
+                "explanation": {"type": "string", "description": "Optional brief explanation of your assessment."},
                 "posterior_prob": {"type": "number"},
                 "option_probs": {"type": "object"},
                 "declared_percentiles": {"type": "object"},
@@ -40,8 +42,8 @@ def _tool_schemas(tools: list[ToolSpec]) -> list[dict[str, Any]]:
                 "prob_above_upper_bound": {"type": "number"},
                 "bin_probs": {"type": "object"},
             },
-            "required": ["question_type"],
+            "minProperties": 1,
             "additionalProperties": True,
         },
     )
-    return [prior, *[_tool_schema(tool.name, tool.description, tool.parameters) for tool in tools]]
+    return [private_forecast, *[_tool_schema(tool.name, tool.description, tool.parameters) for tool in tools]]

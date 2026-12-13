@@ -72,6 +72,46 @@ class TestResearchSession:
         assert result.findings_markdown.endswith(report)
         await result.continuation_context.cleanup()
 
+    @pytest.mark.parametrize("opening", ["recorded", "missing", "invalid"])
+    async def test_private_updates_never_replace_the_opening_forecast(self, opening, caplog):
+        async def fetch():
+            return ToolOutcome(content_markdown="Agency forecast 41%.")
+
+        initial: dict[str, Any] = {"explanation": "private initial justification"}
+        if opening == "recorded":
+            initial.update({"question_type": "binary", "posterior_prob": 0.3816})
+        first = [tool_call("source", "fetch")]
+        if opening != "missing":
+            first.append(tool_call("opening", "private_forecast", initial))
+        updates = [
+            tool_call("note", "private_forecast", {"explanation": "private revision after the survey"}),
+            tool_call("partial", "private_forecast", {"posterior_prob": 0.4621}),
+            tool_call("complete", "private_forecast", {"question_type": "binary", "posterior_prob": 0.5278}),
+        ]
+        implication = "The survey makes a rise more likely."
+        llm = FakeLlm([response(tool_calls=first), response(implication, updates), response("Survey reviewed.")])
+        with caplog.at_level("INFO"):
+            result = await run_agentic_loop("sys", "brief", [tool_spec("fetch", fetch)], loop_config(), llm_call=llm)
+        context = result.continuation_context
+        assert context is not None
+        try:
+            assert result.telemetry.pre_forecast == opening
+            assert result.telemetry.per_tool_counts == {"fetch": 1}
+            replies = {m["tool_call_id"]: m["content"] for m in context.messages if m["role"] == "tool"}
+            for update in updates:
+                assert "status: error" not in replies[update.id].splitlines()
+            peer = render_peer_transcript(result.transcript)
+            assert peer.index("Agency forecast 41%") < peer.index(implication)
+            for private in ("private revision after the survey", "0.4621", "0.5278"):
+                assert private in json.dumps(context.messages)
+                assert private not in peer
+                assert private not in caplog.text
+            assert "private initial justification" not in caplog.text
+            markers = [m.split("GHOST_PRE_JSON: ")[1] for m in caplog.messages if "GHOST_PRE_JSON: " in m]
+            assert [json.loads(m)["prob"] for m in markers] == ([0.3816] if opening == "recorded" else [])
+        finally:
+            await context.cleanup()
+
     async def test_cancelled_batch_keeps_completed_work(self):
         async def fast():
             return ToolOutcome(content_markdown="table 408")

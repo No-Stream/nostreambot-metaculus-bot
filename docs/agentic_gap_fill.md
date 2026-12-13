@@ -9,12 +9,17 @@ Research quality is a judgment for the forecasters.
 
 1. The researcher puts its initial estimate in `private_forecast` on the first turn. It can request
    searches and files in that same response, before seeing any results. This uses the regular
-   forecast schema. Missing or invalid estimates leave a gap in the measurements. They never
-   block research or cause a retry.
+   forecast template. An optional `explanation` stays in the private conversation. Only the
+   first submission on the opening turn supplies the measurement. A missing or invalid estimate
+   leaves a gap even if a valid update arrives later.
+   During research, the same tool accepts optional revisions, including a single changed
+   percentile or a brief explanation alone. Each call stays in the conversation as submitted.
+   Updates never overwrite the opening forecast or trigger another model call on a schedule.
+   They share the existing turn and time limits and do not consume a research tool slot.
 2. The panel gets the briefing and the entire visible investigation in order, including the
    researcher's messages, arguments, outputs, errors, corrections, image references and final
    report. The image inputs follow the text. Sources travel with the calls and results.
-   We exclude the private call and its reply by tool identity and never forward provider
+   We exclude all private forecast calls and replies by tool identity and never forward provider
    reasoning fields. The peer transcript and public report redact recognizable forecast
    blocks and explicit personal estimates. Other evidence, including attributed odds and
    conditional calculations, stays in order. Source results and Markdown block quotes
@@ -23,7 +28,7 @@ Research quality is a judgment for the forecasters.
    calculations are withheld too. Other tool fields stay visible. Free prose and images
    can still disclose estimates, so the researcher must keep its own answer private.
 3. The researcher continues its own conversation to forecast independently. It retains the
-   estimate, Python session, files and provider cache context. Its forecast and further calculations occur
+   initial estimate, updates, Python session, files and provider cache context. Its forecast and further calculations occur
    after the panel's inputs have been frozen. This forecast counts as a regular member.
 4. Only the briefing and a completed report enter the public research section. Publication still
    uses the existing aggregation, survivor, size and close-time rules. Internal research archives

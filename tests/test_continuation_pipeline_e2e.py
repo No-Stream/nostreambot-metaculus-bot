@@ -220,15 +220,38 @@ class TestForecastPipeline:
         question = question.model_copy(
             update={"page_url": question.page_url.split("/questions/")[0] + f"/questions/{question.id_of_post}/"}
         )
-        private_forecast = prior_call()
-        initial_probability = json.loads(private_forecast.function.arguments)["posterior_prob"]
-        if question.question_type != "binary":
-            private_forecast = tool_call(
-                "private", "private_forecast", json.loads(reply.split("```json")[-1].split("```")[0])
-            )
+        if question.question_type == "binary":
+            opening_forecast = json.loads(prior_call().function.arguments)
+        else:
+            opening_forecast = json.loads(reply.split("```json")[-1].split("```")[0])
+        opening_explanation = "PRIVATE_OPENING_EXPLANATION_SENTINEL"
+        private_forecast = tool_call(
+            "private", "private_forecast", {**opening_forecast, "explanation": opening_explanation}
+        )
+        initial_probability = opening_forecast.get("posterior_prob")
+        partial_value = 0.786543
+        if "posterior_prob" in opening_forecast:
+            partial_update = {"posterior_prob": partial_value}
+        elif "option_probs" in opening_forecast:
+            option = next(iter(opening_forecast["option_probs"]))
+            partial_update = {"option_probs": {option: partial_value}}
+        elif "bin_probs" in opening_forecast:
+            label = next(iter(opening_forecast["bin_probs"]))
+            partial_update = {"bin_probs": {label: partial_value}}
+        elif question.question_type == "numeric":
+            percentile = next(iter(opening_forecast["declared_percentiles"]))
+            partial_update = {"declared_percentiles": {percentile: partial_value}}
+        else:
+            partial_update = {"prob_below_lower_bound": partial_value}
+        private_update_explanation = "PRIVATE_UPDATE_EXPLANATION_SENTINEL"
+        explanation_update = tool_call(
+            "explanation-only", "private_forecast", {"explanation": private_update_explanation}
+        )
+        partial_forecast_update = tool_call("partial", "private_forecast", partial_update)
         evidence = "The monthly figure supersedes the preliminary estimate."
         external_forecast = '> Analyst survey: {"posterior_prob":0.42177}'
-        final_report = f"{external_forecast}\n{evidence}"
+        qualitative_implication = "A revised seasonal adjustment could erase the apparent decline."
+        final_report = f"{external_forecast}\n{evidence}\n{qualitative_implication}"
         if disclose:
             final_report += f" My private estimate is 38.417%.\n```json\n{private_forecast.function.arguments}\n```"
         revision = "The tracker differs from the news. Check the resolution clause."
@@ -242,7 +265,11 @@ class TestForecastPipeline:
                         tool_call("fetch", "fetch", {"url": "https://example.com/labor-release"}),
                     ]
                 ),
-                response(revision, [tool_call("retry", "search_web", {"query": query})]),
+                response(
+                    revision,
+                    [tool_call("retry", "search_web", {"query": query}), explanation_update],
+                ),
+                response(tool_calls=[partial_forecast_update]),
                 response(content=final_report),
                 response(content=reply),
             ]
@@ -279,6 +306,19 @@ class TestForecastPipeline:
         research_messages = transport.calls[-2]["messages"]
         assert transport.calls[-1]["messages"][: len(research_messages)] == research_messages
         assert transport.calls[-1]["tools"] == transport.calls[0]["tools"]
+        final_continuation_messages = transport.calls[-1]["messages"]
+
+        private_arguments = [
+            json.loads(call["function"]["arguments"])
+            for message in final_continuation_messages
+            for call in message.get("tool_calls", [])
+            if call["function"]["name"] == "private_forecast"
+        ]
+        assert private_arguments == [
+            {**opening_forecast, "explanation": opening_explanation},
+            {"explanation": private_update_explanation},
+            partial_update,
+        ]
         assert len(peer_prompts) == 2
         assert peer_prompts[0] == peer_prompts[1]
         sequence = [
@@ -289,11 +329,17 @@ class TestForecastPipeline:
             query,
             "result: BLS release found",
             evidence,
+            qualitative_implication,
         ]
         assert external_forecast in output.research_report
+        assert qualitative_implication in output.research_report
         assert all(external_forecast in prompt for prompt in peer_prompts)
+        assert all(qualitative_implication in prompt for prompt in peer_prompts)
+        for private_content in (opening_explanation, private_update_explanation, str(partial_value)):
+            assert private_content not in output.research_report
+            assert all(private_content not in prompt for prompt in peer_prompts)
         if disclose:
-            assert final_report in [message.get("content") for message in transport.calls[-1]["messages"]]
+            assert final_report in [message.get("content") for message in final_continuation_messages]
             payload = private_forecast.function.arguments
             assert payload not in output.research_report
             assert all(payload not in prompt for prompt in peer_prompts)
@@ -308,7 +354,12 @@ class TestForecastPipeline:
         )
         (pre,) = parsed["ghost_pre_json"]
         assert pre["qid"] == question.id_of_post
+        pre_payload = json.loads(pre["forecast_json"])
+        assert opening_explanation not in pre["forecast_json"]
+        assert private_update_explanation not in pre["forecast_json"]
+        assert str(partial_value) not in pre["forecast_json"]
         if question.question_type == "binary":
+            assert pre_payload["prob"] == initial_probability
             assert all(str(initial_probability) not in prompt for prompt in peer_prompts)
             record = {
                 "post_id": question.id_of_post,
@@ -324,6 +375,10 @@ class TestForecastPipeline:
         )
         comment = bot._create_comment(question, [output], output.predictions[0].prediction_value, 0, 0)
         assert comment.count(evidence) == 1
+        assert comment.count(qualitative_implication) == 1
+        assert opening_explanation not in comment
+        assert private_update_explanation not in comment
+        assert str(partial_value) not in comment
         assert "38.417%" not in comment
         assert "https://example.com/labor-release" not in comment
 

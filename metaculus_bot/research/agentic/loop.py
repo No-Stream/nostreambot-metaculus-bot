@@ -80,12 +80,18 @@ def _summarize_dry_run(dry_run_forecast: dict[str, Any] | None) -> dict[str, Any
 
 
 def _private_forecast(state: _LoopState, call: _ToolCall, config: LoopConfig) -> _ToolExecutionResult:
-    if state.telemetry.steps != 1 or state.telemetry.pre_forecast != "missing":
-        return _tool_error_result(call, "Only the first estimate before research is recorded.", config.max_result_chars)
     try:
-        forecast = _summarize_dry_run(parse_arguments(call.arguments))
+        payload = parse_arguments(call.arguments)
     except ValueError:
-        forecast = None
+        payload = {}
+    # The original arguments already live in the private conversation. Only the opening call is scored.
+    if state.telemetry.steps != 1 or state.telemetry.pre_forecast != "missing":
+        if not payload:
+            return _tool_error_result(call, "Provide a forecast update or explanation.", config.max_result_chars)
+        return _ToolExecutionResult(call.id, call.name, "Update saved privately.")
+
+    payload.pop("explanation", None)
+    forecast = _summarize_dry_run(payload)
     if forecast is None:
         state.telemetry.pre_forecast = "invalid"
         return _tool_error_result(

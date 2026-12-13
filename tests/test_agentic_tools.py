@@ -17,6 +17,7 @@ from unittest.mock import AsyncMock, MagicMock
 from urllib.parse import urlsplit
 
 import aiohttp
+import jsonschema
 import pytest
 from asknews_sdk.errors import ConcurrencyLimitExceededError, ForbiddenError, RateLimitExceededError
 from google.genai import errors as genai_errors
@@ -289,7 +290,16 @@ def test_tool_schemas_include_private_forecast_and_research_tools() -> None:
     schemas = _tool_schemas(tools)
 
     by_name = {entry["function"]["name"]: entry["function"] for entry in schemas}
-    assert by_name["private_forecast"]["parameters"]["required"] == ["question_type"]
+    schema = by_name["private_forecast"]["parameters"]
+    for payload in (
+        {"question_type": "binary", "posterior_prob": 0.51, "explanation": "Initial survey"},
+        {"explanation": "The later survey changed my assessment."},
+        {"declared_percentiles": {"0.5": 13.8}},
+        {"option_probs": {"Option A": 0.42}},
+    ):
+        jsonschema.validate(payload, schema)
+    with pytest.raises(jsonschema.ValidationError):
+        jsonschema.validate({"explanation": 5}, schema)
     assert {"search_news", "search_web", "fetch", "read_document", "view_image", "run_python"} <= set(by_name)
     assert by_name["search_news"]["parameters"]["required"] == ["query"]
     assert by_name["search_web"]["parameters"]["properties"]["end_published_date"]["type"] == ["string", "null"]
@@ -852,9 +862,7 @@ async def test_fetch_direct_redirect_without_location_is_malformed(monkeypatch: 
 )
 @pytest.mark.asyncio
 async def test_fetch_direct_blocks_metaculus_without_network(url: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    # is_public_http_url is stubbed True so the platform URL clears the SSRF gate
-    # (as it would in prod — both sites are public); the real is_metaculus_self_ref
-    # then blocks it. _get_session raises if reached, proving no HTTP is attempted.
+    # Let the platform URL pass the public-host check so only the self-reference rule can stop it.
     monkeypatch.setattr("metaculus_bot.research.fetch_ladder.guard.is_public_http_url", AsyncMock(return_value=True))
     get_session = MagicMock(side_effect=AssertionError("must not open a session for a question-platform URL"))
     monkeypatch.setattr("metaculus_bot.research.fetch_ladder.guard._get_session", get_session)
@@ -968,11 +976,7 @@ async def test_fetch_playwright_missing_degrades_to_plain(monkeypatch: pytest.Mo
     assert outcome.content_markdown == "plain body"
 
 
-# ---------------------------------------------------------------------------
-# No-content fetch outcome (empty-page laundering fix). A 200 OK whose page
-# yields ZERO extractable text is NOT a successful fetch: it must carry a
-# distinct non-"ok" status so the loop cannot treat an unread page as content.
-# ---------------------------------------------------------------------------
+# An HTTP 200 with no extractable content must remain distinguishable from a successful read.
 
 
 @pytest.mark.parametrize("extracted", [None, "", "   \n  \t "])
@@ -1105,8 +1109,7 @@ class TestFetchDirectTerminalStatuses:
         assert result.status == "ok"
         assert result.method == "pdf_local"
         assert result.text == extract_pdf_text(pdf, max_pages=1, max_seconds=5.0).pages[0]
-        # Never escalated to the rendered rung: a browser has nothing to add to a decoded PDF,
-        # and a short-but-real document is a complete read.
+        # A decoded short PDF needs no browser escalation.
         assert result.escalate_rendered is False
 
     @pytest.mark.asyncio
@@ -1285,11 +1288,7 @@ async def test_fetch_still_escalates_to_read_document_after_the_rungs_ran(monkey
     read_document.assert_awaited_once()
 
 
-# Verbatim, from the q45191 run's archived transcript
-# (backtests/research_archive/latest/45191.json -> gap_fill_v2.transcript, the tool result
-# the driver read at step 11 and again from cache at step 23). 304 chars, HTTP 200,
-# status="ok", method="rendered": ogimet.com's throttle interstitial standing in for the
-# 2022-08-31 daily summary the loop asked for.
+# Ogimet returned this throttle page with HTTP 200 in the archived q45191 transcript at steps 11 and 23.
 _OGIMET_THROTTLE_BODY = (
     "| Professional information about meteorological conditions in the world |  |  | \n"
     "| WEATHER MODEL FORECAST METEOGRAMS INDEXES UNDECODED REPORTS TEXT INFORMATION BUFR "
@@ -1457,8 +1456,7 @@ class TestMatchedThrottlePhrase:
         assert throttle.matched_throttle_phrase(body) is None
 
     def test_a_body_over_the_cap_is_a_page_whatever_it_says(self) -> None:
-        # An interstitial is a sentence. A long body carrying the same words is a page about
-        # throttling, and demoting it would discard content we really did read.
+        # A long article about throttling is usable evidence.
         body = "Rate limit exceeded. " * 200
         assert len(body) > throttle.FETCH_THROTTLE_PAGE_MAX_CHARS
         assert throttle.matched_throttle_phrase(body) is None
@@ -1514,8 +1512,7 @@ async def test_resolve_pinned_host_link_local_fails_closed(monkeypatch: pytest.M
 
 @pytest.mark.asyncio
 async def test_resolve_pinned_host_rejects_when_any_address_disallowed(monkeypatch: pytest.MonkeyPatch) -> None:
-    # A rebinding host that resolves to BOTH a public and a private IP must be
-    # rejected wholesale (same stance as the aiohttp preflight/FilteringResolver).
+    # One private address disqualifies the whole host.
     mixed = _addrinfo("93.184.216.34") + _addrinfo("127.0.0.1")
     monkeypatch.setattr(socket, "getaddrinfo", MagicMock(return_value=mixed))
     monkeypatch.setattr("asyncio.to_thread", AsyncMock(side_effect=lambda fn, *args, **kwargs: fn(*args, **kwargs)))
@@ -1621,8 +1618,7 @@ async def test_read_document_genai_client_uses_bounded_timeout(monkeypatch: pyte
 
     def fake_client(**kwargs: Any) -> Any:
         captured.update(kwargs)
-        # Carries a successful url_context retrieval, so this timeout check exercises the
-        # normal reader response path instead of its no-content suppression path.
+        # A successful retrieval exercises the normal response path under the timeout.
         models = SimpleNamespace(generate_content=lambda **_: _document_response("Quoted answer."))
         return SimpleNamespace(models=models)
 
@@ -1821,8 +1817,7 @@ class TestDocumentRetrievalStatus:
         self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
     ) -> None:
         monkeypatch.setenv("GOOGLE_API_KEY", "key")
-        # Non-empty, confident-looking text plus a FAILED retrieval: exactly the shape
-        # that used to be stamped `fetched` and could supersede the briefing.
+        # Confident generated prose alone cannot establish a successful retrieval.
         monkeypatch.setattr(
             "google.genai.Client",
             lambda **_: SimpleNamespace(
@@ -1863,8 +1858,7 @@ class TestDocumentRetrievalStatus:
     @pytest.mark.asyncio
     @pytest.mark.usefixtures("_no_local_document")
     async def test_one_success_among_failures_still_counts_as_read(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        # The guard is "did ANY retrieval land", matching gemini_search's cited-link
-        # floor. A partially-failed multi-URL read still rests on real retrieved content.
+        # A single retrieved URL supplies evidence even when other URLs fail.
         monkeypatch.setenv("GOOGLE_API_KEY", "key")
         monkeypatch.setattr(
             "google.genai.Client",
@@ -2081,13 +2075,7 @@ class TestReadDocumentClientConfig:
         assert "question=" not in caplog.text, "the document reader holds no question id to carry"
 
 
-# ---------------------------------------------------------------------------
-# The local-document rung (2026-09-03). A PDF is decoded and passage-selected from bytes we
-# already hold, and the paid Gemini url_context reader is spent only on a document we cannot
-# read at all: measured over the 2026 summer season, that was 191 reader calls, nine documents
-# over 100k tokens carried 67% of the retrieved tokens, and on the one file where both routes
-# were tried local pypdf pulled 833,450 chars in 5.3 s while the paid read returned nothing.
-# ---------------------------------------------------------------------------
+# Use the paid document reader only when the locally held bytes cannot answer the request.
 
 
 def _long_pdf() -> bytes:
@@ -2230,8 +2218,7 @@ class TestLocalPdfRung:
         assert result.method == "pdf_local"
 
     def test_the_held_parse_cache_is_run_scoped_state_the_suite_resets(self) -> None:
-        # The autouse fixture calls exactly this, which is what keeps one test's held document
-        # out of the next one's ladder.
+        # Reset held documents between tests.
         pdf = extract_pdf_text(_scanned_pdf(), max_pages=5, max_seconds=5.0)
         document_cache.cache_document("https://example.gov/a.pdf", pdf)
         assert document_cache.cached_document("https://example.gov/a.pdf") is not None
@@ -2742,13 +2729,7 @@ class TestGapFillV2RendersThePlainRungsFinalUrl:
         assert [call["url"] for call in renders] == [self._FINAL]
 
 
-# ---------------------------------------------------------------------------
-# The Google-Extended robots pre-check on the paid reader (2026-09-03). Proven live: the
-# verification probe's url_context call returned URL_RETRIEVAL_STATUS_ERROR on
-# internationalaisafetyreport.org, whose (Cloudflare-managed) robots.txt carries the two
-# directives below, while the identical call on a robots-allowed host retrieved. A retry cannot
-# change a host-policy refusal, so that read is spend with a known-zero return.
-# ---------------------------------------------------------------------------
+# The Google-Extended block on internationalaisafetyreport.org made paid retrieval futile.
 
 _GOOGLE_EXTENDED_BLOCKED_ROBOTS = "User-agent: Google-Extended\nDisallow: /\n"
 _GENERIC_CRAWLER_BLOCKED_ROBOTS = "User-agent: *\nDisallow: /\nCrawl-delay: 10\n"
@@ -2899,10 +2880,7 @@ class TestGoogleExtendedRobotsRules:
     """Reading one group out of a robots.txt, biased hard toward paying rather than skipping."""
 
     def test_a_generic_crawler_block_is_not_a_google_extended_block(self) -> None:
-        # The reason this is not ``urllib.robotparser``: its ``can_fetch("Google-Extended", ...)``
-        # falls back to the ``User-agent: *`` group (verified on 3.12.12), which would skip the
-        # paid read on every host that merely disallows crawlers — a far broader policy than the
-        # one that was approved.
+        # urllib.robotparser falls back to the wildcard group, which would block too many reads.
         assert robots_policy.google_extended_disallows(_GENERIC_CRAWLER_BLOCKED_ROBOTS, "/data") is False
 
     def test_the_receipt_host_shape_disallows_every_path(self) -> None:
@@ -2935,8 +2913,7 @@ class TestGoogleExtendedRobotsRules:
 
     @pytest.mark.parametrize("rule", ["/*/private", "/*.pdf$", "*"])
     def test_a_rule_needing_glob_matching_is_left_alone(self, rule: str) -> None:
-        # Not modelled, so it cannot disallow: the read proceeds and is paid for, which is the
-        # only direction an unmatched rule is allowed to fail in.
+        # An unsupported pattern cannot justify refusing a read.
         robots = f"User-agent: Google-Extended\nDisallow: {rule}\n"
         assert robots_policy.google_extended_disallows(robots, "/reports/private/a.pdf") is False
 
@@ -2949,8 +2926,7 @@ class TestGoogleExtendedRobotsRules:
         assert robots_policy.google_extended_disallows("", "/x") is False
 
 
-# An article-shaped page well over GAP_FILL_V2_MIN_CONTENT_CHARS once extracted, so a rescue
-# through it is a complete read rather than one the ladder escalates to the browser.
+# The extracted body is long enough to complete the read without a browser.
 _IMPERSONATED_PAGE = (
     "<!doctype html><html><head><title>Work Stoppages</title></head><body><nav>Home | Data</nav><article>"
     "<h1>Major Work Stoppages in 2026</h1>"
@@ -3344,8 +3320,7 @@ class TestGapFillV2ImpersonatedRetry:
             ("application/pdf", build_text_pdf([["A PDF the local rung reads whichever transport fetched it."]])),
             ("text/csv", b"date,count\n2026-08-01,11\n2026-08-02,12\n"),
             ("image/png", b"\x89PNG\r\n\x1a\nbinary"),
-            # A declared image whose bytes the magic sniff does not know: the header clause is what
-            # keeps the two paths agreeing, since the aiohttp path decides on the header alone.
+            # The content-type header identifies this image even when its signature is unknown.
             ("image/webp", b"RIFF\x24\x00\x00\x00WEBPVP8 binary"),
             ("image/svg+xml", b'<svg xmlns="http://www.w3.org/2000/svg"><rect/></svg>'),
             ("application/octet-stream", b"\x89PNG\r\n\x1a\nbinary"),
