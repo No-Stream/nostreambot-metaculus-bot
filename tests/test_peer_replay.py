@@ -1,6 +1,8 @@
 import asyncio
 import json
 from datetime import UTC, datetime, timedelta
+from functools import partial
+from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -9,7 +11,7 @@ from forecasting_tools.data_models.questions import DiscreteQuestion
 
 from metaculus_bot.research.agentic.types import ResearchLoopResult
 from metaculus_bot.research.image_assets import ImageView
-from scripts.probes.agent_forecaster_probe import build_forecaster
+from scripts.probes.agent_forecaster_probe import build_forecaster, run_questions
 from scripts.probes.peer_replay import make_snapshot, question_from_snapshot, replay_peers
 from tests.pipeline_test_helpers import (
     make_real_binary_question,
@@ -96,7 +98,7 @@ class TestPeerReplay:
         assert type(question_from_snapshot(snapshot)) is DiscreteQuestion
 
     @pytest.mark.asyncio
-    async def test_waits_for_all_peers_before_reporting_failure(self):
+    async def test_waits_for_all_peers_before_reporting_failure(self, tmp_path: Path):
         question = make_real_binary_question()
         bot = build_forecaster(loop_only=False, peers_only=True)
         completed = []
@@ -108,9 +110,15 @@ class TestPeerReplay:
             completed.append(True)
             return ReasonedPrediction(prediction_value=0.5, reasoning="fixture")
 
+        replay = partial(replay_peers, bot, make_snapshot(question, "research", None, ()))
         with (
             patch.object(bot, "_forecaster_with_soft_deadline", side_effect=forecast),
             pytest.raises(ExceptionGroup),
         ):
-            await replay_peers(bot, make_snapshot(question, "research", None, ()))
+            await run_questions(bot, [question], output_dir=tmp_path, max_usd=None, replay=replay)
         assert completed == [True]
+        failed, successful = bot._forecaster_llms
+        (saved,) = json.loads((tmp_path / "probe.json").read_text())["questions"]
+        assert saved["peer_predictions"][successful.model]["prediction_value"] == 0.5
+        private = json.loads((tmp_path / saved["private_file"]).read_text())
+        assert private["peer_errors"] == {failed.model: {"type": "ValueError", "message": "failed"}}

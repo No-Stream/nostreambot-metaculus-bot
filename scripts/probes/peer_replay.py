@@ -66,8 +66,10 @@ def _images_from_snapshot(snapshot: dict[str, Any]) -> tuple[ImageView, ...]:
     return tuple(images)
 
 
-async def replay_peers(bot: TemplateForecaster, snapshot: dict[str, Any]) -> list[ReasonedPrediction[PredictionTypes]]:
-    """Run each configured peer in roster order on the captured inputs."""
+async def replay_peers(
+    bot: TemplateForecaster, snapshot: dict[str, Any]
+) -> list[ReasonedPrediction[PredictionTypes] | BaseException]:
+    """Return every peer outcome in roster order so the probe can save partial results before raising."""
     question = question_from_snapshot(snapshot)
     as_of = datetime.fromisoformat(snapshot["as_of"])
     images = _images_from_snapshot(snapshot)
@@ -76,7 +78,7 @@ async def replay_peers(bot: TemplateForecaster, snapshot: dict[str, Any]) -> lis
         bot._note_pads.append(notepad)
     try:
         with prompt_clock(lambda q: prompts.forecasting_window_at(q, as_of), as_of.strftime("%Y-%m-%d")):
-            results = await asyncio.gather(
+            return await asyncio.gather(
                 *(
                     bot._forecaster_with_soft_deadline(
                         question,
@@ -92,7 +94,3 @@ async def replay_peers(bot: TemplateForecaster, snapshot: dict[str, Any]) -> lis
             )
     finally:
         await bot._remove_notepad(question)
-    errors = [result for result in results if isinstance(result, BaseException)]
-    if errors:
-        raise BaseExceptionGroup("Peer forecasts failed", errors)
-    return [result for result in results if not isinstance(result, BaseException)]

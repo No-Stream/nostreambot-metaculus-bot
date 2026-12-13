@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any, Protocol
 from unittest.mock import patch
 
-from forecasting_tools import GeneralLlm, MetaculusQuestion
+from forecasting_tools import GeneralLlm, MetaculusQuestion, ReasonedPrediction
 from forecasting_tools.ai_models import general_llm as ft_general_llm
 from forecasting_tools.helpers.metaculus_client import MetaculusClient
 
@@ -33,7 +33,7 @@ from metaculus_bot.credit_telemetry import (
     reset_role_spend,
     role_spend_rows,
 )
-from metaculus_bot.forecaster import CONTINUATION_INSTRUCTION, TemplateForecaster
+from metaculus_bot.forecaster import CONTINUATION_INSTRUCTION, ContinuationForecaster, TemplateForecaster
 from metaculus_bot.llm_configs import (
     ASTRA_FORECASTER,
     DISAGREEMENT_ANALYZER_LLM,
@@ -203,7 +203,7 @@ class _CallCapture:
     original_member_completion: Callable[..., Awaitable[Any]]
     original_research: Callable[..., Awaitable[tuple[str, ResearchLoopResult | None]]]
     loop_results: list[LoopResult] = field(default_factory=list)
-    turn_output_tokens: list[int] = field(default_factory=list)
+    research_calls: list[dict[str, Any]] = field(default_factory=list)
     continuation_calls: list[dict[str, Any]] = field(default_factory=list)
     member_calls: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     research_wall_seconds: list[float] = field(default_factory=list)
@@ -211,55 +211,76 @@ class _CallCapture:
     member_outputs: dict[str, list[Any]] = field(default_factory=dict)
     continuation: list[dict[str, Any]] = field(default_factory=list)
     snapshot: dict[str, Any] | None = None
+    failures: list[dict[str, Any]] = field(default_factory=list)
+    peer_predictions: dict[str, Any] = field(default_factory=dict)
+    peer_errors: dict[str, dict[str, str]] = field(default_factory=dict)
+
+    def record_peers(self, outcomes: list[ReasonedPrediction[Any] | BaseException]) -> None:
+        errors: list[BaseException] = []
+        for member, outcome in zip(self.bot._forecaster_llms, outcomes, strict=True):
+            if isinstance(outcome, BaseException):
+                self.peer_errors[member.model] = {"type": type(outcome).__name__, "message": str(outcome)}
+                errors.append(outcome)
+            else:
+                self.peer_predictions[member.model] = outcome.model_dump(mode="json")
+        if errors:
+            raise BaseExceptionGroup("Peer forecasts failed", errors)
+
+    @property
+    def turn_output_tokens(self) -> list[int]:
+        return [call["output_tokens"] for call in self.research_calls if "output_tokens" in call]
 
     async def capture_loop(self, *args: Any, **kwargs: Any) -> LoopResult:
         result = await self.original_loop(*args, **kwargs)
         self.loop_results.append(result)
         return result
 
-    async def capture_completion(self, **kwargs: Any) -> Any:
-        # Patched over litellm.acompletion, which the loop transport calls with keyword arguments only.
+    async def _request(
+        self,
+        completion: Callable[..., Awaitable[Any]],
+        kwargs: dict[str, Any],
+        calls: list[dict[str, Any]],
+        phase: str,
+    ) -> Any:
+        attempt: dict[str, Any] = {}
+        calls.append(attempt)
         started = time.monotonic()
+        response = None
+        try:
+            response = await completion(**kwargs)
+        finally:
+            attempt["wall_seconds"] = time.monotonic() - started
+            if response is None:
+                error = sys.exception()
+                attempt["error_type"] = type(error).__name__
+                self.failures.append({**attempt, "model": kwargs.get("model"), "phase": phase, "message": str(error)})
+        usage = _usage_dict(response)
+        attempt["input_tokens"] = usage.get("prompt_tokens", 0)
+        attempt["output_tokens"] = usage.get("completion_tokens", 0)
+        return response
+
+    async def capture_completion(self, **kwargs: Any) -> Any:
         messages = kwargs["messages"]
         start = _continuation_start(messages)
-        if start is not None:
-            self.continuation = [
-                parse_replay_message(m) if m["role"] == "assistant" else copy.deepcopy(m) for m in messages[start:]
-            ]
-        response = await self.original_completion(**kwargs)
-        usage = _usage_dict(response)
-        if start is not None:
-            self.continuation.append(parse_replay_message(replay_response_message(response)))
-            cache_read, cache_write = cache_token_usage(response)
-            self.continuation_calls.append(
-                {
-                    "wall_seconds": time.monotonic() - started,
-                    "input_tokens": usage.get("prompt_tokens", 0),
-                    "output_tokens": usage.get("completion_tokens", 0),
-                    "cache_read_tokens": cache_read,
-                    "cache_write_tokens": cache_write,
-                }
-            )
-        else:
-            self.turn_output_tokens.append(usage.get("completion_tokens", 0))
+        if start is None:
+            return await self._request(self.original_completion, kwargs, self.research_calls, "research")
+        if not self.continuation:
+            self.continuation.append(copy.deepcopy(messages[start]))
+        response = await self._request(self.original_completion, kwargs, self.continuation_calls, "continuation")
+        self.continuation.append(parse_replay_message(replay_response_message(response)))
+        cache_read, cache_write = cache_token_usage(response)
+        self.continuation_calls[-1].update(cache_read_tokens=cache_read, cache_write_tokens=cache_write)
         return response
 
     async def capture_member_completion(self, **kwargs: Any) -> Any:
-        started = time.monotonic()
         model = kwargs["model"]
-        roster_models = {llm.model for llm in self.bot._forecaster_llms}
-        if model in roster_models:
-            self.member_inputs.setdefault(model, []).append(copy.deepcopy(kwargs["messages"]))
-        response = await self.original_member_completion(**kwargs)
-        if model in roster_models:
-            self.member_outputs.setdefault(model, []).append(parse_replay_message(replay_response_message(response)))
-            usage = _usage_dict(response)
-            self.member_calls.setdefault(model, []).append(
-                {
-                    "wall_seconds": time.monotonic() - started,
-                    "output_tokens": usage.get("completion_tokens", 0),
-                }
-            )
+        if model not in {llm.model for llm in self.bot._forecaster_llms}:
+            return await self.original_member_completion(**kwargs)
+        self.member_inputs.setdefault(model, []).append(copy.deepcopy(kwargs["messages"]))
+        response = await self._request(
+            self.original_member_completion, kwargs, self.member_calls.setdefault(model, []), "member"
+        )
+        self.member_outputs.setdefault(model, []).append(parse_replay_message(replay_response_message(response)))
         return response
 
     async def capture_research(
@@ -277,7 +298,7 @@ class _CallCapture:
             self.research_wall_seconds.append(time.monotonic() - phase_started)
 
 
-PeerRun = Callable[[], Awaitable[dict[str, Any]]]
+PeerRun = Callable[[], Awaitable[list[ReasonedPrediction[Any] | BaseException]]]
 
 
 async def run_question(
@@ -295,6 +316,13 @@ async def run_question(
         bot.run_research_with_loop,
     )
 
+    tool_reply = ContinuationForecaster._tool_reply
+
+    async def capture_reply(instance: ContinuationForecaster, call: dict[str, Any]) -> dict[str, Any]:
+        reply = await tool_reply(instance, call)
+        capture.continuation.append(copy.deepcopy(reply))
+        return reply
+
     prepare_inputs = TemplateForecaster._prepare_peer_inputs
 
     def capture_peer_inputs(
@@ -307,7 +335,7 @@ async def run_question(
     reset_role_spend()
     started = time.monotonic()
     report = None
-    predictions = None
+    completed = False
     try:
         with (
             patch.object(agentic_gap_fill, "run_agentic_loop", capture.capture_loop),
@@ -315,21 +343,24 @@ async def run_question(
             patch.object(ft_general_llm, "acompletion", capture.capture_member_completion),
             patch.object(bot, "run_research_with_loop", capture.capture_research),
             patch.object(TemplateForecaster, "_prepare_peer_inputs", capture_peer_inputs),
+            patch.object(ContinuationForecaster, "_tool_reply", capture_reply),
         ):
             if replay is None:
                 reports = await _forecast_with_callback_drain(lambda: bot.forecast_questions([question]))
                 report = reports[0]
             else:
-                predictions = await _forecast_with_callback_drain(replay)
+                capture.record_peers(await _forecast_with_callback_drain(replay))
+            completed = True
     finally:
         for captured_result in capture.loop_results:
             if captured_result.continuation_context is not None:
                 await captured_result.continuation_context.cleanup()
         log_role_spend()
         result = _question_result(question, capture, time.monotonic() - started, report)
-        if predictions is not None:
-            result["peer_predictions"] = predictions
-        elif report is None and on_failure is not None:
+        if replay is not None:
+            result["peer_predictions"] = capture.peer_predictions
+            result["private_capture"]["peer_errors"] = capture.peer_errors
+        if not completed and on_failure is not None:
             error = sys.exception()
             result["error_type"] = type(error).__name__
             result["private_capture"]["error"] = str(error)
@@ -382,8 +413,8 @@ def _question_result(
         },
         "continuation_forecast": {
             "calls": capture.continuation_calls,
-            "cache_read_tokens": sum(call["cache_read_tokens"] for call in capture.continuation_calls),
-            "cache_write_tokens": sum(call["cache_write_tokens"] for call in capture.continuation_calls),
+            "cache_read_tokens": sum(call.get("cache_read_tokens", 0) for call in capture.continuation_calls),
+            "cache_write_tokens": sum(call.get("cache_write_tokens", 0) for call in capture.continuation_calls),
         },
         "peer_transcript_chars": len(peer_transcript),
         "peer_transcript_approx_tokens": len(peer_transcript) // APPROX_CHARS_PER_TOKEN,
@@ -398,6 +429,9 @@ def _question_result(
             "member_inputs": capture.member_inputs,
             "member_outputs": capture.member_outputs,
             "continuation": capture.continuation,
+            "failures": capture.failures,
+            "research_calls": capture.research_calls,
+            "member_calls": capture.member_calls,
         },
     }
 
@@ -483,14 +517,7 @@ def main() -> None:
         questions = [question_from_snapshot(snapshot)]
         bot = build_forecaster(loop_only=False, peers_only=True)
 
-        async def run_peers() -> dict[str, Any]:
-            predictions = await replay_peers(bot, snapshot)
-            return {
-                model.model: result.model_dump(mode="json")
-                for model, result in zip(bot._forecaster_llms, predictions, strict=True)
-            }
-
-        replay = run_peers
+        replay = partial(replay_peers, bot, snapshot)
     else:
         apply_production_research_flags()
         questions = [load_question_by_qid(qid) for qid in args.qids]

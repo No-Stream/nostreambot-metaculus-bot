@@ -94,5 +94,9 @@ class TestTransportReplay:
         result = await run_agentic_loop("system", "user", [], _config(), llm_call=fake)
         replay = fake.calls[1]["messages"][2]
         assert replay == {"role": "assistant", "content": None, "tool_calls": [original_call], field: signed}
+        assert result.continuation_context is not None
+        assert result.continuation_context.messages[2] == replay
+        assert field not in result.transcript[2]
+        assert result.transcript[2]["tool_calls"] == [original_call]
         assert result.telemetry.cache_read_tokens == 12
         assert result.telemetry.cache_write_tokens == 34

@@ -462,15 +462,17 @@ class TestProbePipeline:
         assert private["research_transcript"] == []
         assert set(private["member_outputs"]) == set(requests)
 
-    @pytest.mark.parametrize("loop_only", [False, True])
+    @pytest.mark.parametrize(("loop_only", "exhausted"), [(False, False), (True, False), (True, True)])
     async def test_real_loop_and_forecasts_persist_private_and_peer_evidence(
-        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, loop_only: bool
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, loop_only: bool, exhausted: bool
     ) -> None:
         monkeypatch.setenv("GAP_FILL_V2_ENABLED", "true")
         monkeypatch.delenv("GAP_FILL_V2_REVERT_TO_TERRA", raising=False)
         question = make_real_binary_question()
         bot = make_e2e_bot(AggregationStrategy.MEAN, is_benchmarking=False, min_forecasters_to_publish=1)
         bot._forecaster_llms = [GeneralLlm(model=OPUS_FORECASTER.model)]
+        if exhausted:
+            monkeypatch.setattr(forecaster, "CONTINUATION_MAX_STEPS", 1)
         if not loop_only:
             bot._forecaster_llms.append(GeneralLlm(model="peer-one"))
         archive = ResearchPersistenceWriter("probe", "metaculus", "", "test")
@@ -537,7 +539,10 @@ class TestProbePipeline:
         assert results["fetch"]["name"] == "fetch"
         assert results["bad"]["name"] == "unknown_tool"
         assert all(turn in loop_requests[-1] for turn in results.values())
-        if loop_only:
+        if exhausted:
+            assert private["member_inputs"][OPUS_FORECASTER.model] == peer_requests
+            assert private["member_outputs"][OPUS_FORECASTER.model][0]["content"] == CANNED_BINARY_REASONING
+        elif loop_only:
             assert peer_requests == []
             assert private["member_inputs"] == private["member_outputs"] == {}
         else:
@@ -546,19 +551,37 @@ class TestProbePipeline:
         assert "0.375" not in json.dumps(peer_requests)
         assert "0.375" not in (tmp_path / saved["peer_transcript_file"]).read_text()
         assert "0.375" not in (tmp_path / saved["comment_file"]).read_text()
-        assert saved["continuation_forecast"]["cache_read_tokens"] == 40
-        assert len(loop_requests) == 5
+        assert saved["continuation_forecast"]["cache_read_tokens"] == (20 if exhausted else 40)
+        assert len(loop_requests) == (4 if exhausted else 5)
         exchange = private["continuation"]
-        assert exchange[-1]["content"] == CANNED_BINARY_REASONING
-        assert exchange[-2]["tool_call_id"] == "calculation"
-        assert exchange[-2]["role"] == "tool"
-        assert exchange[-3]["tool_calls"][0]["id"] == "calculation"
+        if not exhausted:
+            assert exchange.pop()["content"] == CANNED_BINARY_REASONING
+        assert exchange[-1]["tool_call_id"] == "calculation"
+        assert exchange[-1]["role"] == "tool"
+        assert exchange[-2]["tool_calls"][0]["id"] == "calculation"
         snapshot = json.loads((tmp_path / saved["peer_input_file"]).read_text())
         assert saved["peer_transcript"] in snapshot["member_research"]
         assert "0.375" not in json.dumps(snapshot)
 
 
 class TestCallCapture:
+    async def test_failed_transport_attempts_keep_timing_and_private_diagnostics(self) -> None:
+        async def timeout(**kwargs: Any) -> None:
+            raise TimeoutError("fixture timeout")
+
+        capture = _CallCapture(build_forecaster(loop_only=True), MagicMock(), timeout, timeout, MagicMock())
+        instruction = forecaster.CONTINUATION_INSTRUCTION.format(max_calls=CONTINUATION_MAX_PYTHON_CALLS)
+        with pytest.raises(TimeoutError):
+            await capture.capture_completion(
+                model=OPUS_FORECASTER.model, messages=[{"role": "user", "content": instruction}]
+            )
+        with pytest.raises(TimeoutError):
+            await capture.capture_member_completion(model=OPUS_FORECASTER.model, messages=[])
+        for call in [capture.continuation_calls[0], capture.member_calls[OPUS_FORECASTER.model][0]]:
+            assert call["wall_seconds"] >= 0
+            assert call["error_type"] == "TimeoutError"
+        assert [error["message"] for error in capture.failures] == ["fixture timeout", "fixture timeout"]
+
     @pytest.mark.asyncio
     async def test_completion_wrapper_accepts_litellm_keyword_call(self) -> None:
         async def litellm_shaped(**kwargs: Any) -> ModelResponse:

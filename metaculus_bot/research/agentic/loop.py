@@ -201,7 +201,10 @@ def _freeze_result(
     return LoopResult(
         findings_markdown=findings_markdown,
         telemetry=state.telemetry,
-        transcript=copy.deepcopy(state.messages),
+        transcript=[
+            parse_replay_message(message) if message["role"] == "assistant" else copy.deepcopy(message)
+            for message in state.messages
+        ],
         peer_images=[
             state.image_views_by_id[block["image_id"]]
             for message in state.messages
