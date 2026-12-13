@@ -64,6 +64,8 @@ class TestContinuationContext:
         assert len(fake.calls) == max_steps
         assert result.telemetry.steps == max_steps
         assert result.telemetry.tool_calls == 1
+        assert result.continuation_context is not None
+        assert result.continuation_context.messages[-1]["role"] == ("assistant" if followup_report else "user")
         assert expected_report in result.findings_markdown
         assert "37%" not in result.findings_markdown
         assert "Opening private note." not in result.findings_markdown

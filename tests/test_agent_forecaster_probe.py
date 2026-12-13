@@ -32,7 +32,7 @@ from metaculus_bot.research.agentic.types import (
     LoopTelemetry,
     ResearchLoopResult,
 )
-from metaculus_bot.research.image_persistence import persist_image_views
+from metaculus_bot.research.image_persistence import ImageAssetIngestError, persist_image_views
 from metaculus_bot.research.persistence import ResearchPersistenceWriter
 from metaculus_bot.time_budget import QuestionTimeBudget
 from scripts.probes import agent_forecaster_probe as probe
@@ -238,6 +238,23 @@ class TestAgentForecasterProbe:
         saved = json.loads(archive.read_text())["gap_fill_v2"]["images"][0]
         assert (archive.parent / saved["asset_path"]).read_bytes() == image.png_bytes
 
+    def test_missing_image_preserves_archive(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.chdir(tmp_path)
+        image = _image_view("https://example.com/plot")
+        images = persist_image_views([image], {}, output_dir="elsewhere")
+        with pytest.raises(ImageAssetIngestError):
+            probe.archive_research(
+                tmp_path,
+                qid=42,
+                page_url=image.source_url,
+                question_text="x",
+                research_text="y",
+                providers_used=[],
+                gap_fill_used=True,
+                gap_fill_v2={"images": images},
+            )
+        assert json.loads(next(tmp_path.rglob("*.jsonl")).read_text())["research_text"] == "y"
+
     async def test_failed_forecast_persists_completed_research_and_spend(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -251,6 +268,7 @@ class TestAgentForecasterProbe:
         async def fail(questions: Sequence[MetaculusQuestion]) -> None:
             await agentic_gap_fill.run_agentic_loop("system", "brief", [], LoopConfig(model="test"))
             bot._prepare_peer_inputs(questions[0], "original briefing", None)
+            assert json.loads(next(tmp_path.glob("*.peers.json")).read_text())["member_research"] == "original briefing"
             raise RuntimeError("fixture failure")
 
         monkeypatch.setattr(agentic_gap_fill, "run_agentic_loop", complete_loop)

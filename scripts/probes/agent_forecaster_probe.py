@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any, Protocol
 from unittest.mock import patch
 
-from forecasting_tools import GeneralLlm, MetaculusQuestion, ReasonedPrediction
+from forecasting_tools import GeneralLlm, MetaculusQuestion, NumericDistribution, ReasonedPrediction
 from forecasting_tools.ai_models import general_llm as ft_general_llm
 from forecasting_tools.helpers.metaculus_client import MetaculusClient
 
@@ -210,7 +210,7 @@ class _CallCapture:
     member_inputs: dict[str, list[Any]] = field(default_factory=dict)
     member_outputs: dict[str, list[Any]] = field(default_factory=dict)
     continuation: list[dict[str, Any]] = field(default_factory=list)
-    snapshot: dict[str, Any] | None = None
+    peer_input_file: str | None = None
     failures: list[dict[str, Any]] = field(default_factory=list)
     peer_predictions: dict[str, Any] = field(default_factory=dict)
     peer_errors: dict[str, dict[str, str]] = field(default_factory=dict)
@@ -222,7 +222,10 @@ class _CallCapture:
                 self.peer_errors[member.model] = {"type": type(outcome).__name__, "message": str(outcome)}
                 errors.append(outcome)
             else:
-                self.peer_predictions[member.model] = outcome.model_dump(mode="json")
+                saved = outcome.model_dump(mode="json")
+                if isinstance(outcome.prediction_value, NumericDistribution):
+                    saved["cdf"] = [point.percentile for point in outcome.prediction_value.get_cdf()]
+                self.peer_predictions[member.model] = saved
         if errors:
             raise BaseExceptionGroup("Peer forecasts failed", errors)
 
@@ -306,7 +309,8 @@ async def run_question(
     question: MetaculusQuestion,
     *,
     replay: PeerRun | None = None,
-    on_failure: Callable[[dict[str, Any]], None] | None = None,
+    output_dir: Path | None = None,
+    persist: Callable[[dict[str, Any]], None] | None = None,
 ) -> dict[str, Any]:
     capture = _CallCapture(
         bot,
@@ -329,7 +333,11 @@ async def run_question(
         instance: TemplateForecaster, question: MetaculusQuestion, research: str, loop_result: ResearchLoopResult | None
     ) -> tuple[str, str | None, tuple[ImageView, ...]]:
         inputs = prepare_inputs(instance, question, research, loop_result)
-        capture.snapshot = make_snapshot(question, *inputs)
+        if output_dir is not None:
+            output_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+            path = output_dir / f"{question.id_of_question}.peers.json"
+            path.write_text(json.dumps(make_snapshot(question, *inputs), indent=2, ensure_ascii=False))
+            capture.peer_input_file = path.name
         return inputs
 
     reset_role_spend()
@@ -352,19 +360,22 @@ async def run_question(
                 capture.record_peers(await _forecast_with_callback_drain(replay))
             completed = True
     finally:
-        for captured_result in capture.loop_results:
-            if captured_result.continuation_context is not None:
-                await captured_result.continuation_context.cleanup()
-        log_role_spend()
-        result = _question_result(question, capture, time.monotonic() - started, report)
-        if replay is not None:
-            result["peer_predictions"] = capture.peer_predictions
-            result["private_capture"]["peer_errors"] = capture.peer_errors
-        if not completed and on_failure is not None:
-            error = sys.exception()
-            result["error_type"] = type(error).__name__
-            result["private_capture"]["error"] = str(error)
-            on_failure(result)
+        try:
+            result = _question_result(question, capture, time.monotonic() - started, report)
+            if replay is not None:
+                result["peer_predictions"] = capture.peer_predictions
+                result["private_capture"]["peer_errors"] = capture.peer_errors
+            if not completed:
+                error = sys.exception()
+                result["error_type"] = type(error).__name__
+                result["private_capture"]["error"] = str(error)
+            if persist is not None:
+                persist(result)
+        finally:
+            for captured_result in capture.loop_results:
+                if captured_result.continuation_context is not None:
+                    await captured_result.continuation_context.cleanup()
+            log_role_spend()
     return result
 
 
@@ -423,9 +434,10 @@ def _question_result(
         "mean_prediction": report.to_json()["prediction"] if report else None,
         "comment": report.explanation if report else "",
         "peer_transcript": peer_transcript,
-        "peer_inputs": capture.snapshot,
+        "peer_input_file": capture.peer_input_file,
         "private_capture": {
             "research_transcript": transcript,
+            "prior_research_transcripts": [item.transcript for item in capture.loop_results[:-1]],
             "member_inputs": capture.member_inputs,
             "member_outputs": capture.member_outputs,
             "continuation": capture.continuation,
@@ -445,15 +457,10 @@ def _persist_question_result(
     result: dict[str, Any],
     running_total: float,
 ) -> None:
-    output_dir.mkdir(parents=True, exist_ok=True)
+    output_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     qid = result["question_id"]
     transcript_path = output_dir / f"{qid}.peer_transcript.txt"
     comment_path = output_dir / f"{qid}.comment.txt"
-    snapshot = result.pop("peer_inputs", None)
-    if snapshot is not None:
-        peer_path = output_dir / f"{qid}.peers.json"
-        peer_path.write_text(json.dumps(snapshot, indent=2, ensure_ascii=False))
-        result["peer_input_file"] = peer_path.name
     private_capture = result.pop("private_capture", None)
     if private_capture is not None:
         private_path = output_dir / f"{qid}.private.json"
@@ -493,7 +500,7 @@ async def run_questions(
             )
             break
         if question_runner is None:
-            save(await run_question(bot, question, replay=replay, on_failure=save))
+            await run_question(bot, question, replay=replay, output_dir=output_dir, persist=save)
         else:
             save(await question_runner(bot, question))
     return {"questions": results, "total_spend_usd": running_total}
@@ -503,8 +510,8 @@ def archive_research(output_dir: Path, **kwargs: Any) -> None:
     directory = output_dir / f"{kwargs['qid']}.research"
     writer = ResearchPersistenceWriter("agent_probe", "metaculus", "", output_dir.name)
     writer.record(**kwargs)
-    ingest_record_images(kwargs, Path("research_outputs"), directory)
     writer.flush(str(directory))
+    ingest_record_images(kwargs, Path("research_outputs"), directory)
 
 
 def main() -> None:

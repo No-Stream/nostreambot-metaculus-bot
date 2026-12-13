@@ -51,6 +51,7 @@ class FakeFunction:
 class FakeToolCall:
     id: str
     function: FakeFunction
+    type: str = "function"
 
 
 @dataclass

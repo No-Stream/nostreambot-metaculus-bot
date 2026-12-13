@@ -406,8 +406,10 @@ def _finalize_loop_exit(
     elif t.error:
         t.stop_reason = "error"
     report = shareable_text(state.report or state.private_update_report_candidate)
+    if report and not state.report:
+        report = f"*Partial findings from an interrupted investigation.*\n\n{report}"
     findings_markdown = f"## Agentic Research Findings\n\n{report}" if report else ""
-    if not report and t.steps:
+    if not (state.report and report) and t.steps:
         state.messages.append(
             {"role": "user", "content": f"Research interrupted ({t.stop_reason}). No finished report."}
         )

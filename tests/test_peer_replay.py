@@ -5,6 +5,7 @@ from functools import partial
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
+import numpy as np
 import pytest
 from forecasting_tools import ReasonedPrediction
 from forecasting_tools.data_models.questions import DiscreteQuestion
@@ -14,6 +15,8 @@ from metaculus_bot.research.image_assets import ImageView
 from scripts.probes.agent_forecaster_probe import build_forecaster, run_questions
 from scripts.probes.peer_replay import make_snapshot, question_from_snapshot, replay_peers
 from tests.pipeline_test_helpers import (
+    cdf_heights,
+    distribution_from_heights,
     make_real_binary_question,
     make_real_date_question,
     make_real_mc_question,
@@ -22,6 +25,21 @@ from tests.pipeline_test_helpers import (
 
 
 class TestPeerReplay:
+    @pytest.mark.asyncio
+    async def test_numeric_predictions_include_the_member_curve(self, tmp_path: Path):
+        question = make_real_numeric_question()
+        distribution = distribution_from_heights(np.linspace(0, 1, question.cdf_size), question)
+        reply = ReasonedPrediction(prediction_value=distribution, reasoning="fixture")
+        bot = build_forecaster(loop_only=False, peers_only=True)
+        snapshot = make_snapshot(question, "public", None, ())
+        with patch.object(bot, "_forecaster_with_soft_deadline", return_value=reply):
+            await run_questions(
+                bot, [question], output_dir=tmp_path, max_usd=None, replay=partial(replay_peers, bot, snapshot)
+            )
+        saved = json.loads((tmp_path / "probe.json").read_text())["questions"][0]
+        for member in bot._forecaster_llms:
+            np.testing.assert_allclose(saved["peer_predictions"][member.model]["cdf"], cdf_heights(distribution))
+
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
         "factory",
