@@ -1229,14 +1229,16 @@ views. Repeated URLs
 or crops that normalize to an already delivered image reuse the existing image ID and do not consume another
 slot.
 
-### GAP_FILL_IMAGE_MAX_LEADS, GAP_FILL_IMAGE_LEADS_MAX_CHARS, GAP_FILL_IMAGE_METADATA_MAX_CHARS
+### GAP_FILL_IMAGE_MAX_LEADS, GAP_FILL_IMAGE_LEADS_MAX_CHARS, GAP_FILL_IMAGE_LEADS_MIN_PAGE_SHARE, GAP_FILL_IMAGE_METADATA_MAX_CHARS
 
-The HTML image-lead scanner keeps at most eight candidate URLs per page, each on a line capped at 1,000
-characters; the aggregate cap is 8,007 characters for eight lines and their separators. Each untrusted alt text
-or figure caption is capped at 160 characters. Unlabelled images need at least 640 declared or responsive pixels
-of width, at least 320 pixels of height when height is declared, and an informative filename; decorative names are
-excluded. The leads are navigation metadata only;
-they do not say the pixels were fetched or inspected.
+The scanner keeps up to eight image URLs per page. Each line can use up to 1,000 characters and the full list
+can use up to 8,007 characters including separators. The scanner limits untrusted alt text and captions to
+160 characters each. Unlabelled images need an informative filename, a declared or responsive width of at
+least 640 pixels and, when specified, a height of at least 320 pixels. The scanner excludes decorative filenames.
+
+Fetch reserves 75% of the available body budget for page text and its continuation marker before adding
+complete image links. Shorter pages leave more space for links. Each link describes an image the researcher
+can inspect separately.
 
 ### GAP_FILL_V2_TOOL_BUDGET_LINE_RESERVE_CHARS
 

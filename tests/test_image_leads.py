@@ -260,6 +260,20 @@ def test_render_keeps_full_urls_and_skips_an_unfittable_url_without_stopping() -
     assert short_url in rendered
 
 
+def test_render_keeps_complete_image_leads_within_the_callers_remaining_budget() -> None:
+    leads = tuple(
+        ImageLead(url=f"https://images.example.org/chart-{index}.png", filename=f"chart-{index}.png", alt="Chart")
+        for index in range(2)
+    )
+    first_line = render_image_leads(leads[:1])
+
+    rendered = render_image_leads(leads, max_chars=len(first_line))
+
+    assert rendered == first_line
+    assert leads[0].url in rendered
+    assert leads[1].url not in rendered
+
+
 def test_render_escapes_untrusted_newlines_and_bounds_aggregate_metadata() -> None:
     leads = tuple(
         ImageLead(

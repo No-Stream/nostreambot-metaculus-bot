@@ -4,6 +4,7 @@ import pytest
 
 from metaculus_bot.research.agentic.dispatch import format_tool_content
 from metaculus_bot.research.agentic.tools import _render_fetch_outcome, _slice_fetch_window
+from metaculus_bot.research.image_leads import ImageLead, extract_image_leads
 from metaculus_bot.research.workspace import PythonWorkspace, workspace
 
 
@@ -63,7 +64,7 @@ class TestFetchPagination:
                 method="plain",
                 start_char=0,
                 local_file=original,
-                image_leads="https://example.org/plot",
+                image_leads=(ImageLead(url="https://example.org/plot", filename="plot.png"),),
             )
             assert page.local_file == original
             rendered = format_tool_content("fetch", page, ws.max_result_chars)
@@ -71,3 +72,47 @@ class TestFetchPagination:
             assert re.search(r"start_char=(\d+)", rendered)
         finally:
             workspace.reset(token)
+
+    def test_large_chart_leads_preserve_page_text_and_continuation(self):
+        urls = []
+        image_html = []
+        for index in range(8):
+            prefix = f"https://charts.example.org/figures/chart-{index}-"
+            url = f"{prefix}{'x' * (910 - len(prefix) - len('.svg'))}.svg"
+            urls.append(url)
+            image_html.append(f'<img src="{url}" alt="chart">')
+        leads = extract_image_leads("".join(image_html), "https://reports.example.org/article")
+        page_text = "Opening evidence. " + "Page evidence. " * 1500
+
+        assert len(leads) == len(urls)
+        outcome = _render_fetch_outcome(
+            "https://reports.example.org/article",
+            page_text,
+            [],
+            method="plain",
+            start_char=0,
+            image_leads=leads,
+        )
+        dispatched = format_tool_content("fetch", outcome, 8000)
+        body = dispatched.partition("\n\n")[2]
+
+        assert outcome.status == "ok"
+        assert body.startswith("Opening evidence.")
+        assert any(url in body for url in urls)
+        match = re.search(r"start_char=(\d+)", body)
+        assert match
+        following = int(match[1])
+        assert 0 < following < len(page_text)
+        assert body.splitlines()[0] == page_text[:following]
+
+        next_page = _render_fetch_outcome(
+            "https://reports.example.org/article", page_text, [], method="plain", start_char=following
+        )
+        next_body = format_tool_content("fetch", next_page, 8000).partition("\n\n")[2]
+
+        assert next_page.status == "ok"
+        next_match = re.search(r"start_char=(\d+)", next_body)
+        assert next_match
+        next_following = int(next_match[1])
+        assert next_following > following
+        assert next_body.splitlines()[0] == page_text[following:next_following]

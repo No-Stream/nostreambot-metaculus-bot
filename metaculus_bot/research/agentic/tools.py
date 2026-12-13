@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from pathlib import Path
 from time import monotonic
@@ -24,6 +24,8 @@ from metaculus_bot.constants import (
     ASKNEWS_SECRET_ENV,
     DOCUMENT_DIGEST_TOP_K,
     EXA_API_KEY_ENV,
+    GAP_FILL_IMAGE_LEADS_MAX_CHARS,
+    GAP_FILL_IMAGE_LEADS_MIN_PAGE_SHARE,
     GAP_FILL_IMAGE_RESULT_RESERVE_S,
     GAP_FILL_IMAGE_TIMEOUT_S,
     GOOGLE_API_KEY_ENV,
@@ -80,7 +82,7 @@ from metaculus_bot.research.fetch_ladder.policy import (
     LadderPolicy,
 )
 from metaculus_bot.research.http_fetch import pdf_parse_semaphore
-from metaculus_bot.research.image_leads import render_image_leads
+from metaculus_bot.research.image_leads import ImageLead, render_image_leads
 from metaculus_bot.research.known_api import backends, wiring
 from metaculus_bot.research.known_api import tools as known_api_tools
 from metaculus_bot.research.resolution_fetch_result import FetchResult
@@ -139,13 +141,19 @@ def _render_fetch_outcome(
     *,
     method: str,
     start_char: int,
-    image_leads: str = "",
+    image_leads: Sequence[ImageLead] = (),
     local_file: str | None = None,
 ) -> ToolOutcome:
     prototype = _attach_local_file(ToolOutcome(content_markdown="", links=links, method=method, local_file=local_file))
     ws = workspace.get(None)
     body_budget = tool_content_body_budget("fetch", prototype, ws.max_result_chars if ws else _FETCH_WINDOW_CHARS)
-    lead_block = f"\n\n{image_leads}" if image_leads and start_char == 0 else ""
+    lead_block = ""
+    if image_leads and start_char == 0:
+        page_text_reserve = min(len(text), int(body_budget * GAP_FILL_IMAGE_LEADS_MIN_PAGE_SHARE))
+        image_budget = min(GAP_FILL_IMAGE_LEADS_MAX_CHARS, max(0, body_budget - page_text_reserve - 2))
+        rendered_image_leads = render_image_leads(image_leads, max_chars=image_budget)
+        if rendered_image_leads:
+            lead_block = f"\n\n{rendered_image_leads}"
     window, truncated, _ = _slice_fetch_window(
         text,
         start_char,
@@ -742,7 +750,7 @@ async def _retained_page_outcome(
                     method=plain.method,
                     start_char=start_char,
                     local_file=name,
-                    image_leads=render_image_leads(plain.image_leads),
+                    image_leads=plain.image_leads,
                 )
             digest = await _bounded_local_worker(
                 deadline,
@@ -866,7 +874,7 @@ async def fetch(
             plain.links,
             method=plain.method,
             start_char=start_char,
-            image_leads=render_image_leads(plain.image_leads),
+            image_leads=plain.image_leads,
             local_file=plain.local_file,
         )
     if plain.status == "empty":

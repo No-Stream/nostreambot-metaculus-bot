@@ -428,7 +428,7 @@ def _metadata_fragments(lead: ImageLead) -> tuple[str, ...]:
     return tuple(fragments)
 
 
-def render_image_leads(leads: Sequence[ImageLead]) -> str:
+def render_image_leads(leads: Sequence[ImageLead], *, max_chars: int = GAP_FILL_IMAGE_LEADS_MAX_CHARS) -> str:
     """Render bounded, one-line untrusted metadata without shortening any image URL."""
     lines: list[str] = []
     rendered_length = 0
@@ -441,13 +441,13 @@ def render_image_leads(leads: Sequence[ImageLead]) -> str:
 
         line = f"{_IMAGE_LEAD_LINE_PREFIX}<{lead.url}>"
         separator_length = 1 if lines else 0
-        if rendered_length + separator_length + len(line) > GAP_FILL_IMAGE_LEADS_MAX_CHARS:
+        if rendered_length + separator_length + len(line) > max_chars:
             continue
 
         for fragment in _metadata_fragments(lead):
             if (
                 len(line) + len(fragment) <= _IMAGE_LEAD_MAX_LINE_CHARS
-                and rendered_length + separator_length + len(line) + len(fragment) <= GAP_FILL_IMAGE_LEADS_MAX_CHARS
+                and rendered_length + separator_length + len(line) + len(fragment) <= max_chars
             ):
                 line += fragment
 
