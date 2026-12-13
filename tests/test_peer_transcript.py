@@ -279,3 +279,32 @@ def test_python_reading_source_probability_column_keeps_results():
     )
     assert "0.4712" in peer
     assert json.dumps({"code": code}) in peer
+
+
+@pytest.mark.parametrize(
+    "context",
+    [
+        "If the deadline were a week earlier, I would forecast 42%.",
+        "A longer window would raise my estimate to 45%.",
+        "The risk to my forecast is this:",
+        "**Final distribution reasoning:**",
+    ],
+)
+def test_scenario_analysis_and_empty_headings_stay_visible(context):
+    peer = render_peer_transcript([{"role": "assistant", "content": context}])
+    assert context in peer
+
+
+def test_empty_answer_heading_does_not_expose_its_ballot():
+    heading = "**My final probabilities:**"
+    peer = render_peer_transcript([{"role": "assistant", "content": heading + "\nYes: 63%\nNo: 37%"}])
+    assert heading in peer
+    assert "63%" not in peer
+    assert "37%" not in peer
+
+
+def test_conditional_magnitude_does_not_hide_a_personal_tail_assignment():
+    text = "That would require a doubling, which I'd put at 2.31%. Below zero, also a few percent."
+    peer = render_peer_transcript([{"role": "assistant", "content": text}])
+    assert "2.31%" not in peer
+    assert "a few percent" not in peer

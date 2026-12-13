@@ -79,16 +79,21 @@ def _declares_answer(passage: str) -> bool:
     label = heading or _ANSWER_LABEL.search(passage)
     if not label:
         return False
+    prefix = passage[: label.start()].lower()
     name = label.group().lower()
-    suffix = passage[label.end() :].strip()
+    if re.search(r"\bwould \w+ $", prefix) or ("if " in prefix and "would " in prefix + name):
+        return False
+    suffix = passage[label.end() :].strip(" *\n\t")
+    if _VALUE.match(suffix.lstrip(" (=~≈$+-")):
+        return True
+    if suffix.endswith(":"):
+        return False
     return (
-        bool(_VALUE.match(suffix.lstrip("* (=~≈$+-")))
-        or suffix.lstrip("*").startswith(":")
-        or suffix.endswith(":")
+        suffix.startswith(":")
         or name.startswith(("i assign ", "i give "))
         or name.endswith(("expectation", " at"))
         or (heading is not None and ":" in suffix)
-        or bool(re.search(r"\d[%*]* is $", passage[: label.start()], re.I))
+        or bool(re.search(r"\d[%*]* is $", prefix))
     )
 
 
@@ -107,11 +112,18 @@ def shareable_text(text: str) -> str:
     )
 
 
+def _introduces_ballot(passage: str) -> bool:
+    return passage.rstrip(" *\t\n").endswith(":") and bool(
+        _ANSWER_HEADING.match(passage) or _ANSWER_LABEL.search(passage)
+    )
+
+
 def _redact_prose(text: str) -> str:
     result = []
     in_answer = False
+    ballot = False
     for line in _redact_structured(text).splitlines(keepends=True):
-        if in_answer and _BALLOT_ROW.match(line):
+        if ballot and _BALLOT_ROW.match(line):
             result.append(_REDACTED + "\n")
             continue
         for passage in _SENTENCE_BREAK.split(line):
@@ -120,6 +132,7 @@ def _redact_prose(text: str) -> str:
                 continue
             detail = in_answer and _DISTRIBUTION_DETAIL.search(passage)
             in_answer = _declares_answer(passage)
+            ballot = in_answer or _introduces_ballot(passage)
             if in_answer or detail:
                 result.append(_mask_answer(passage))
             else:
