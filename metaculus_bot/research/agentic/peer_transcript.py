@@ -14,9 +14,11 @@ _FORECAST = re.compile(
 )
 _ANSWER_LABEL = re.compile(
     r"""(?<!["'“])(?<!not )\b(?:my (?:private |initial |current |best |central |final )?"""
-    r"(?:forecast|prediction|guess|estimate(?! of )|median|probabilit(?:y|ies)|odds|distribution|percentiles|expectation|answer)"
-    r"|I (?:would )?(?:forecast|predict)|I assign (?:an? )?[\d.%]+ probability"
-    r"|I(?:['\u2019]d| would) put (?:it |that )?at)\b",
+    r"(?:forecast|prediction|guess|estimate(?! of )|median|probability-weighted answer|"
+    r"probabilit(?:y|ies)|odds|distribution|percentiles|expectation|answer)"
+    r"|the final (?:probability|median|forecast)|I (?:would )?(?:forecast|predict)"
+    r"|I (?:assign|give) (?:an? )?[\d.%]+ probability"
+    r"|I(?:['\u2019]d| would)? put (?:it |that |the probability )?at)\b",
     re.IGNORECASE,
 )
 _ANSWER_HEADING = re.compile(
@@ -24,6 +26,12 @@ _ANSWER_HEADING = re.compile(
     r"|forecast summary|forecaster \d+)\b",
     re.IGNORECASE,
 )
+_VALUE = re.compile(
+    r"^(?:(?:is|of|at|near|remains|centers? (?:on|around)|(?:up |down )?to) )?"
+    r"(?:a )?(?:(?:median|probability) of )?(?:(?:about|roughly) )?[ *(~≈$+-]*\d",
+    re.IGNORECASE,
+)
+_REASON = re.compile(r"( because |, based on |, given )", re.I)
 _SENTENCE_BREAK = re.compile(r"((?:(?<=[.!?])|(?<=[.!?]\*\*))[ \t]+)")
 _DISTRIBUTION_DETAIL = re.compile(
     r"\b(?:(?:the|my|its) (?:median|percentiles?|probability|odds|interval)|(?:also|likewise) (?:a few|\d+))\b", re.I
@@ -63,14 +71,28 @@ def _redact_structured(text: str) -> str:
 
 
 def _declares_answer(passage: str) -> bool:
-    label = _ANSWER_HEADING.match(passage) or _ANSWER_LABEL.search(passage)
+    heading = _ANSWER_HEADING.match(passage)
+    label = heading or _ANSWER_LABEL.search(passage)
     if not label:
         return False
+    name = label.group().lower()
+    suffix = passage[label.end() :].strip()
     return (
-        any(char.isdigit() for char in passage)
-        or ":" in passage[label.end() :]
-        or label.group().lower().endswith(("expectation", " at"))
+        bool(_VALUE.match(suffix.lstrip("* (=~≈$+-")))
+        or suffix.lstrip("*").startswith(":")
+        or suffix.endswith(":")
+        or name.startswith(("i assign ", "i give "))
+        or name.endswith(("expectation", " at"))
+        or (heading is not None and ":" in suffix)
+        or bool(re.search(r"\d[%*]* is $", passage[: label.start()], re.I))
     )
+
+
+def _mask_answer(passage: str) -> str:
+    parts = _REASON.split(passage, maxsplit=1)
+    if len(parts) == 3 and _declares_answer(parts[0]) and not _declares_answer(parts[2]):
+        return _REDACTED + parts[1] + parts[2]
+    return _REDACTED + ("\n" if passage.endswith("\n") else "")
 
 
 def shareable_text(text: str) -> str:
@@ -92,7 +114,7 @@ def shareable_text(text: str) -> str:
             detail = in_answer and _DISTRIBUTION_DETAIL.search(passage)
             in_answer = _declares_answer(passage)
             if in_answer or detail:
-                result.append(_REDACTED + ("\n" if passage.endswith("\n") else ""))
+                result.append(_mask_answer(passage))
             else:
                 result.append(passage)
     return "".join(result)
@@ -104,7 +126,7 @@ def _render_call(call: dict[str, Any], private_calls: set[str], redacted_calls: 
         private_calls.add(call["id"])
         return ""
     arguments = function["arguments"]
-    if _FORECAST.search(arguments) or _ANSWER_LABEL.search(arguments.replace('"', " ")):
+    if _FORECAST.search(arguments) or _declares_answer(arguments.replace('"', " ")):
         redacted_calls.add(call["id"])
         arguments = _REDACTED
     return f"### Tool call: {function['name']} ({call['id']})\n{arguments}"

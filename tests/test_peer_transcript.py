@@ -193,3 +193,48 @@ def test_private_estimate_in_search_arguments_does_not_reach_peers():
     )
     assert "37.82" not in peer
     assert peer.index("check") < peer.index("20%")
+
+
+@pytest.mark.parametrize(
+    "evidence",
+    [
+        "If the time remaining doubled, my probability would rise to 28%.",
+        "The main challenge to my forecast is the new 6.4% survey.",
+        "The status quo lies around the 40th percentile of my distribution.",
+        "I lowered my forecast after 15 more sites reported.",
+        "This would put my estimate above the 2022 peak.",
+        "My forecast depends on whether output clears 40 units.",
+    ],
+)
+def test_mentioning_a_forecast_preserves_evidence(evidence):
+    assert evidence in render_peer_transcript([{"role": "assistant", "content": evidence}])
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "My median of 31.72",
+        "I put the probability at 31.72%",
+        "I predict 31.72%",
+        "My final probability is 31.72%",
+    ],
+)
+def test_answer_with_a_separate_reason_keeps_the_reason(answer):
+    reason = "the survey rose from 12% to 18%."
+    peer = render_peer_transcript([{"role": "assistant", "content": f"{answer} because {reason}"}])
+    assert "31.72" not in peer
+    assert reason in peer
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "I forecast a median of about 24.18, with an interval of 12 to 32.",
+        "I'm shifting my median down to 24.18 after the release.",
+        "I predict a 24.18% chance.",
+        "I would put the probability at 24.18%.",
+    ],
+)
+def test_concrete_personal_point_estimates_are_private(answer):
+    peer = render_peer_transcript([{"role": "assistant", "content": answer}])
+    assert "24.18" not in peer
