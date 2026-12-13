@@ -74,6 +74,7 @@ from metaculus_bot.forecaster_runners import (
     run_numeric_forecast,
 )
 from metaculus_bot.llm_configs import MANTIC_FALLBACK_FORECASTER, OPUS_FORECASTER, forecaster_role
+from metaculus_bot.llm_retry import ContinuationStepExhaustedError
 from metaculus_bot.llm_setup import LlmRole, prepare_llm_config
 from metaculus_bot.member_forecast import (
     NUMERIC_COMBINE_METHOD_UNRECORDED,
@@ -186,7 +187,7 @@ class ContinuationForecaster:
             replies = [await self._tool_reply(call) for call in calls]
             messages.extend([replay, *replies])
             self.steps += 1
-        raise ValueError("Forecast continuation exhausted tool steps without emitting a forecast")
+        raise ContinuationStepExhaustedError("Forecast continuation exhausted tool steps without emitting a forecast")
 
     async def _tool_reply(self, call: dict[str, Any]) -> dict[str, Any]:
         name = call["function"]["name"]

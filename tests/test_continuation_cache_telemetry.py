@@ -266,6 +266,7 @@ class TestContinuationRetry:
 
         monkeypatch.setattr("metaculus_bot.forecaster.CONTINUATION_MAX_STEPS", 2)
         calls = 0
+        wrapper_invocations = 0
 
         async def transport(messages, tools_json):
             nonlocal calls
@@ -274,9 +275,13 @@ class TestContinuationRetry:
                 raise RuntimeError("transient")
             return response(tool_calls=[tool_call(str(calls), "fetch", {})])
 
+        async def invoke_continuation():
+            nonlocal wrapper_invocations
+            wrapper_invocations += 1
+            return await forecaster.invoke("question")
+
         forecaster = ContinuationForecaster("driver", ContinuationContext([], [], transport, "driver"))
         with pytest.raises(ValueError, match=r".+"):
-            await invoke_with_broad_retry(
-                lambda: forecaster.invoke("question"), wall_timeout=10, label="test", backoffs=(0,)
-            )
+            await invoke_with_broad_retry(invoke_continuation, wall_timeout=10, label="test", backoffs=(0, 0, 0))
         assert calls == 3
+        assert wrapper_invocations == 2
