@@ -18,7 +18,7 @@ import numpy as np
 import pytest
 
 import metaculus_bot.numeric.pchip_cdf as pchip_mod
-from metaculus_bot.constants import GAP_FILL_V2_FALLBACK_CONFIG
+from metaculus_bot.constants import GAP_FILL_V2_FALLBACK_CONFIG, PMF_ABOVE_RANGE_KEY
 from metaculus_bot.llm_configs import OPUS_FORECASTER
 from metaculus_bot.member_forecast import forecast_method, format_member_forecast_marker
 from metaculus_bot.numeric.config import grid_step_constraints
@@ -862,6 +862,9 @@ class TestSameDriverPairedReads:
             _pre_ghost(43, {"qtype": "binary", "prob": 0.3}),
             _pre_ghost(44, {"qtype": "binary", "prob": 0.3}),
         ]
+        reopened = _pre_ghost(42, {"qtype": "binary", "prob": 0.4})
+        reopened["seq"] = 1
+        pre.append(reopened)
         members = [
             {
                 "qid": 100_042,
@@ -884,6 +887,7 @@ class TestSameDriverPairedReads:
                 "forecast_method": "single_call",
             },
         ]
+        members.extend(dict(members[0]) for _ in range(2))
 
         summary = join_and_score([], [], records, pre_ghosts=pre, member_forecasts=members)
 
@@ -891,6 +895,65 @@ class TestSameDriverPairedReads:
         assert block["n_paired"] == 0
         assert block["fallback"] == 1
         assert block["single_call"] == 1
+        assert block["unmatched"] == 1
+
+    def test_latest_pre_marker_is_used_per_question_and_run(self):
+        first = _pre_ghost(42, {"qtype": "binary", "prob": 0.3}, run_id="run-1")
+        latest = _pre_ghost(42, {"qtype": "binary", "prob": 0.6}, run_id="run-1")
+        latest["seq"] = 1
+        other_run = _pre_ghost(42, {"qtype": "binary", "prob": 0.4}, run_id="run-2")
+        members = [
+            {
+                "qid": 100_042,
+                "qid_kind": "question_id",
+                "run_id": run_id,
+                "model": OPUS_FORECASTER.model,
+                "role": "member",
+                "qtype": "binary",
+                "raw": raw,
+                "forecast_method": "continuation",
+            }
+            for run_id, raw in (("run-1", "0.8"), ("run-2", "0.7"))
+        ]
+
+        block = join_and_score(
+            [],
+            [],
+            [_binary_record(42, True, 0.5)],
+            pre_ghosts=[first, latest, other_run],
+            member_forecasts=members,
+        )["opus_continuation"]
+
+        expected = (
+            binary_log_score(0.8, True)
+            - binary_log_score(0.6, True)
+            + binary_log_score(0.7, True)
+            - binary_log_score(0.4, True)
+        ) / 2
+        assert block["n_paired"] == 2
+        assert block["mean_delta"] == pytest.approx(expected)
+
+    def test_malformed_latest_pre_marker_remains_unmatched(self):
+        first = _pre_ghost(42, {"qtype": "binary", "prob": 0.3})
+        latest = _pre_ghost(42, {"qtype": "binary", "prob": 0.4})
+        latest["seq"] = 1
+        latest["forecast_json"] = "not-json"
+        member = {
+            "qid": 100_042,
+            "qid_kind": "question_id",
+            "run_id": "run-1",
+            "model": OPUS_FORECASTER.model,
+            "role": "member",
+            "qtype": "binary",
+            "raw": "0.8",
+            "forecast_method": "continuation",
+        }
+
+        block = join_and_score(
+            [], [], [_binary_record(42, True, 0.5)], pre_ghosts=[first, latest], member_forecasts=[member]
+        )["opus_continuation"]
+
+        assert block["n_paired"] == 0
         assert block["unmatched"] == 1
 
     def test_opus_member_from_another_run_is_unmatched(self):
@@ -971,6 +1034,61 @@ class TestMainReadsTheV1MarkerFromTheArchive(TestMainReadsThePreMarkerFromTheArc
 
 
 class TestPmfDryRunPairing:
+    @pytest.mark.parametrize("qtype", ["numeric", "date"])
+    def test_rounded_open_upper_probability_is_normalized_before_raw_scoring(self, qtype):
+        record = _numeric_record(42, 3.0, [0.0, 0.5, 1.0], lower=0, upper=2, open_upper=True)
+        record["type"] = qtype
+
+        score = _raw_forecast_log_score(qtype, [0.0, 0.5, 0.5, 0.01], record, elicitation="pmf")
+
+        assert score == pytest.approx(50 * math.log((0.01 / 1.01) / 0.05))
+
+    @pytest.mark.parametrize(
+        "raw",
+        [
+            [0.0, 0.0, 0.0, 0.0],
+            [0.0, -0.1, 1.0, 0.1],
+            [0.0, True, 0.5, 0.01],
+            [0.0, 0.5, float("nan"), 0.01],
+            [0.0, 0.5, float("inf"), 0.01],
+            [0.0, 0.5, "invalid", 0.01],
+        ],
+    )
+    def test_malformed_raw_pmf_is_unscoreable(self, raw):
+        record = _numeric_record(42, 1.5, [0.0, 0.5, 1.0], lower=0, upper=2, open_upper=True)
+
+        assert _raw_forecast_log_score("numeric", raw, record, elicitation="pmf") is None
+
+    @pytest.mark.parametrize("qtype", ["numeric", "date"])
+    def test_open_upper_rounding_is_normalized_on_both_pair_sides(self, qtype):
+        record = _numeric_record(42, 3.0, [0.0, 0.5, 1.0], lower=0, upper=2, open_upper=True)
+        record["type"] = qtype
+        pre = _pre_ghost(
+            42,
+            {
+                "qtype": "pmf",
+                "bin_labels": ["0", "1"],
+                "bin_probs": {"0": 0.5, "1": 0.5, PMF_ABOVE_RANGE_KEY: 0.01},
+            },
+        )
+        member = {
+            "qid": 100042,
+            "qid_kind": "question_id",
+            "run_id": "run-1",
+            "model": OPUS_FORECASTER.model,
+            "role": "member",
+            "qtype": qtype,
+            "raw": json.dumps([0.0, 0.4, 0.6, 0.02]),
+            "elicitation": "pmf",
+            "forecast_method": "continuation",
+        }
+
+        summary = join_and_score([], [], [record], pre_ghosts=[pre], member_forecasts=[member])["opus_continuation"]
+
+        expected_delta = 50 * math.log((0.02 / 1.02) / (0.01 / 1.01))
+        assert summary["n_paired"] == 1
+        assert summary["by_type"][qtype]["mean_delta"] == pytest.approx(expected_delta)
+
     @pytest.mark.parametrize("qtype", ["numeric", "date"])
     def test_ordered_bin_probabilities_score_against_continuation(self, qtype):
         record = _numeric_record(42, 1.5, [0.0, 0.2, 0.7, 1.0], lower=0, upper=3)

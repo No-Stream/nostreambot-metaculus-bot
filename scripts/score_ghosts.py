@@ -25,7 +25,6 @@ import math
 import sys
 from collections import Counter
 from dataclasses import dataclass, field
-from itertools import accumulate
 from pathlib import Path
 from statistics import mean, median
 from typing import Literal, TypedDict
@@ -51,7 +50,7 @@ from metaculus_bot.performance_analysis.ghosts import (
     select_ghost_per_qid,
 )
 from metaculus_bot.performance_analysis.id_mapping import QuestionIdMap
-from metaculus_bot.scoring_common import binary_log_score, mc_log_score, numeric_log_score
+from metaculus_bot.scoring_common import binary_log_score, mc_log_score, numeric_log_score, numeric_pmf_log_score
 from scripts.telemetry.archive import load_marker_records
 
 logger = logging.getLogger(__name__)
@@ -266,10 +265,57 @@ def _ghost_and_published_log_scores(ghost: dict, record: dict) -> tuple[float, f
     return None if row is None else (row["ghost_log_score"], row["published_log_score"])
 
 
+def _raw_numeric_pmf_log_score(raw: list, record: dict) -> float | None:
+    if len(raw) < 3 or any(isinstance(mass, bool) for mass in raw):
+        return None
+    try:
+        masses = [float(mass) for mass in raw]
+    except (OverflowError, TypeError, ValueError):
+        return None
+    if any(not math.isfinite(mass) or not 0.0 <= mass <= 1.0 for mass in masses):
+        return None
+    total_mass = math.fsum(masses)
+    if total_mass == 0.0:
+        return None
+    normalized_masses = [mass / total_mass for mass in masses]
+
+    score_inputs = resolve_numeric_record_to_score_inputs(record)
+    if score_inputs is None:
+        return None
+    resolution, lower, upper, zero_point = score_inputs
+    try:
+        return numeric_pmf_log_score(
+            normalized_masses,
+            resolution,
+            lower,
+            upper,
+            open_lower_bound=bool(record.get("open_lower_bound", False)),
+            open_upper_bound=bool(record.get("open_upper_bound", False)),
+            zero_point=zero_point,
+        )
+    except (ValueError, ZeroDivisionError):
+        return None
+
+
+def _raw_numeric_percentile_log_score(raw: list, record: dict, stated_tails: dict | None) -> float | None:
+    try:
+        declared = {float(percentile): float(value) for percentile, value in raw}
+    except (OverflowError, TypeError, ValueError):
+        return None
+    ghost = {
+        "qid": record.get("post_id"),
+        "qtype": "numeric",
+        "source": "json",
+        "payload": {"declared_percentiles": declared, **(stated_tails or {})},
+    }
+    scored = _score_numeric(ghost, record)
+    return scored["ghost_log_score"] if scored["scoreable"] else None
+
+
 def _raw_forecast_log_score(
     qtype: str, raw: object, record: dict, *, elicitation: str | None = None, stated_tails: dict | None = None
 ) -> float | None:
-    """Score one unmodified declared value against its resolution."""
+    """Score one declared raw value against its resolution."""
     resolution = record.get("resolution_parsed")
     if qtype == "binary" and isinstance(resolution, bool) and isinstance(raw, (int, float)):
         return binary_log_score(float(raw), resolution)
@@ -278,40 +324,11 @@ def _raw_forecast_log_score(
         if resolution not in options or not isinstance(raw, list) or len(raw) != len(options):
             return None
         return mc_log_score(raw, options.index(resolution))
-    if qtype in ("numeric", "date") and isinstance(raw, list):
-        if elicitation == "pmf":
-            if len(raw) < 3:
-                return None
-            cdf = list(accumulate(float(mass) for mass in raw[:-1]))
-            score_inputs = resolve_numeric_record_to_score_inputs(record)
-            if score_inputs is None:
-                return None
-            resolution, lower, upper, zero_point = score_inputs
-            try:
-                return numeric_log_score(
-                    cdf,
-                    resolution,
-                    lower,
-                    upper,
-                    open_lower_bound=bool(record.get("open_lower_bound", False)),
-                    open_upper_bound=bool(record.get("open_upper_bound", False)),
-                    zero_point=zero_point,
-                )
-            except (ValueError, ZeroDivisionError):
-                return None
-        try:
-            declared = {float(percentile): float(value) for percentile, value in raw}
-        except (TypeError, ValueError):
-            return None
-        ghost = {
-            "qid": record.get("post_id"),
-            "qtype": "numeric",
-            "source": "json",
-            "payload": {"declared_percentiles": declared, **(stated_tails or {})},
-        }
-        scored = _score_numeric(ghost, record)
-        return scored["ghost_log_score"] if scored["scoreable"] else None
-    return None
+    if qtype not in ("numeric", "date") or not isinstance(raw, list):
+        return None
+    if elicitation == "pmf":
+        return _raw_numeric_pmf_log_score(raw, record)
+    return _raw_numeric_percentile_log_score(raw, record, stated_tails)
 
 
 def _pre_raw_value(qtype: str, payload: dict, record: dict) -> object:
@@ -439,6 +456,22 @@ def _summarize_opus_tally(tally: _OpusTally) -> dict:
     }
 
 
+def _latest_pre_markers_per_post_run(records: list[dict]) -> list[dict]:
+    """Keep the latest opening per post and run while retaining malformed markers for unmatched counts."""
+    by_run: dict[str, list[dict]] = {}
+    selected: list[dict] = []
+    for record in records:
+        qid = record.get("qid")
+        run_id = record.get("run_id")
+        if type(qid) is not int or not isinstance(run_id, str):
+            selected.append(record)
+        else:
+            by_run.setdefault(run_id, []).append(record)
+    for batch in by_run.values():
+        selected.extend(latest_ghost_per_qid(batch).values())
+    return selected
+
+
 def _score_opus_continuations(pre_ghosts: list[dict], member_forecasts: list[dict], records: list[dict]) -> dict:
     """Pair pre-research values with same-run Opus continuation values in raw form."""
     resolved_records_by_post_id = records_by_post_id(records)
@@ -450,7 +483,7 @@ def _score_opus_continuations(pre_ghosts: list[dict], member_forecasts: list[dic
         "incomplete_tail_coverage": 0,
         "by_type": {},
     }
-    for pre_record in pre_ghosts:
+    for pre_record in _latest_pre_markers_per_post_run(pre_ghosts):
         pre = normalize_json_ghost(pre_record)
         if pre is None or not isinstance(pre.get("run_id"), str):
             tally["unmatched"] += 1

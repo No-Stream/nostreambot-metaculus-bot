@@ -3,7 +3,13 @@
 import numpy as np
 import pytest
 
-from metaculus_bot.scoring_common import binary_log_score, brier_score, mc_log_score, numeric_log_score
+from metaculus_bot.scoring_common import (
+    binary_log_score,
+    brier_score,
+    mc_log_score,
+    numeric_log_score,
+    numeric_pmf_log_score,
+)
 
 
 def test_brier_perfect_prediction_true():
@@ -51,6 +57,26 @@ def test_numeric_log_score_uniform_cdf_scores_zero():
         cdf, resolution=5.0, lower_bound=0.0, upper_bound=10.0, open_lower_bound=False, open_upper_bound=False
     )
     assert score == pytest.approx(0.0, abs=0.5)
+
+
+def test_numeric_pmf_log_score_uses_the_declared_upper_tail_mass():
+    mass_sum = 1.01
+    score = numeric_pmf_log_score(
+        [0.0, 0.5 / mass_sum, 0.5 / mass_sum, 0.01 / mass_sum],
+        resolution=3.0,
+        lower_bound=0.0,
+        upper_bound=2.0,
+        open_lower_bound=False,
+        open_upper_bound=True,
+    )
+
+    assert score == pytest.approx(50 * np.log((0.01 / mass_sum) / 0.05))
+
+
+@pytest.mark.parametrize(("score", "values"), [(numeric_pmf_log_score, [1.0, 0.0]), (numeric_log_score, [1.0])])
+def test_numeric_scoring_requires_an_inbound_bin(score, values):
+    with pytest.raises(ValueError, match=r".+"):
+        score(values, resolution=3.0, lower_bound=0.0, upper_bound=2.0, open_lower_bound=False, open_upper_bound=True)
 
 
 def test_numeric_log_score_concentrated_positive():

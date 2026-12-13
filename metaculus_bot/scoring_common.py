@@ -29,6 +29,7 @@ __all__ = [
     "clamp_prob",
     "mc_log_score",
     "numeric_log_score",
+    "numeric_pmf_log_score",
     "resolution_to_bucket_index",
     "spot_peer_delta",
 ]
@@ -102,32 +103,59 @@ def numeric_log_score(
     Formula: 50 * ln(pmf[resolution_bucket] / baseline)
     Higher is better. Uniform prediction scores 0.
 
-    CDF is converted to a PMF with len(cdf)+1 buckets (boundary + interior).
-    The resolution maps to one bucket; the score is the log of the PMF mass
-    in that bucket relative to a uniform baseline.
+    CDF is converted to a PMF with len(cdf)+1 buckets (boundary + interior), then
+    scored by :func:`numeric_pmf_log_score`.
     """
     n_cdf = len(cdf_values)
     if n_cdf < 2:
         raise ValueError(f"Need at least 2 CDF values, got {n_cdf}")
 
-    n_inbound = n_cdf - 1  # 200 for standard 201-point CDF
-
     pmf = [cdf_values[0]]
     for i in range(1, n_cdf):
         pmf.append(cdf_values[i] - cdf_values[i - 1])
     pmf.append(1.0 - cdf_values[-1])
+    return numeric_pmf_log_score(
+        pmf,
+        resolution,
+        lower_bound,
+        upper_bound,
+        open_lower_bound=open_lower_bound,
+        open_upper_bound=open_upper_bound,
+        zero_point=zero_point,
+    )
+
+
+def numeric_pmf_log_score(
+    pmf_values: list[float],
+    resolution: float,
+    lower_bound: float,
+    upper_bound: float,
+    *,
+    open_lower_bound: bool,
+    open_upper_bound: bool,
+    zero_point: float | None = None,
+) -> float:
+    """Metaculus-style log score for a numeric PMF with boundary and inbound bins."""
+    if len(pmf_values) < 3:
+        raise ValueError(f"Need at least 3 PMF values, got {len(pmf_values)}")
+
+    n_inbound = len(pmf_values) - 2
 
     bucket = resolution_to_bucket_index(
-        resolution, lower_bound, upper_bound, n_inbound=n_inbound, zero_point=zero_point
+        resolution,
+        lower_bound,
+        upper_bound,
+        n_inbound=n_inbound,
+        zero_point=zero_point,
     )
 
     n_open_bounds = int(open_lower_bound) + int(open_upper_bound)
-    if bucket in (0, len(pmf) - 1):
+    if bucket in (0, len(pmf_values) - 1):
         baseline = BOUNDARY_BASELINE
     else:
         baseline = (1.0 - BOUNDARY_BASELINE * n_open_bounds) / n_inbound
 
-    pmf_value = max(pmf[bucket], 1e-15)
+    pmf_value = max(pmf_values[bucket], 1e-15)
     return 50.0 * math.log(pmf_value / baseline)
 
 
