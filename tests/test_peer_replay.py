@@ -1,23 +1,32 @@
 import asyncio
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from forecasting_tools import BinaryQuestion, ReasonedPrediction
+from forecasting_tools import ReasonedPrediction
 from forecasting_tools.data_models.questions import DiscreteQuestion
 
 from metaculus_bot.research.agentic.types import ResearchLoopResult
 from metaculus_bot.research.image_assets import ImageView
 from scripts.probes.agent_forecaster_probe import build_forecaster
 from scripts.probes.peer_replay import make_snapshot, question_from_snapshot, replay_peers
-from tests.pipeline_test_helpers import make_real_binary_question
+from tests.pipeline_test_helpers import (
+    make_real_binary_question,
+    make_real_date_question,
+    make_real_mc_question,
+    make_real_numeric_question,
+)
 
 
 class TestPeerReplay:
     @pytest.mark.asyncio
-    async def test_round_trip_preserves_peer_inputs(self):
-        question = BinaryQuestion(question_text="Question", page_url="https://example.com", id_of_question=12)
+    @pytest.mark.parametrize(
+        "factory",
+        [make_real_binary_question, make_real_date_question, make_real_numeric_question, make_real_mc_question],
+    )
+    async def test_round_trip_preserves_peer_inputs(self, factory):
+        question = factory()
         image = ImageView("id", "https://example.com/a", "https://example.com/a", "digest", 1, 1, 1, 1, None, b"png")
         snapshot = json.loads(json.dumps(make_snapshot(question, "public", "Y2hhcnQ=", (image,))))
         assert question_from_snapshot(snapshot) == question
@@ -66,7 +75,9 @@ class TestPeerReplay:
             full_requests = list(requests)
             requests.clear()
             await bot._remove_notepad(question)
-            await replay_peers(bot, json.loads(json.dumps(snapshot)))
+            with patch("metaculus_bot.prompts.datetime") as later:
+                later.now.return_value = datetime.fromisoformat(snapshot["as_of"]) + timedelta(days=7)
+                await replay_peers(bot, json.loads(json.dumps(snapshot)))
 
         assert len(full_requests) == len(requests) == 2
         assert full_requests == requests

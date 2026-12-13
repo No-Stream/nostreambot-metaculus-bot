@@ -250,6 +250,7 @@ class TestAgentForecasterProbe:
 
         async def fail(questions: Sequence[MetaculusQuestion]) -> None:
             await agentic_gap_fill.run_agentic_loop("system", "brief", [], LoopConfig(model="test"))
+            bot._prepare_peer_inputs(questions[0], "original briefing", None)
             raise RuntimeError("fixture failure")
 
         monkeypatch.setattr(agentic_gap_fill, "run_agentic_loop", complete_loop)
@@ -265,6 +266,7 @@ class TestAgentForecasterProbe:
         assert saved["total_spend_usd"] == 0.4
         (entry,) = saved["questions"]
         assert entry["error_type"] == "RuntimeError"
+        assert json.loads((tmp_path / entry["peer_input_file"]).read_text())["member_research"] == "original briefing"
         assert entry["mean_prediction"] is None
         private = json.loads((tmp_path / entry["private_file"]).read_text())
         assert private["research_transcript"] == transcript
