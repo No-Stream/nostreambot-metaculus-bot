@@ -121,7 +121,8 @@ _VIEW_IMAGE_PARAMETERS = {
 }
 
 RUN_PYTHON_DESCRIPTION = (
-    "Run Python offline in a fresh interpreter. The working directory persists across calls. Read original files "
+    "Run Python offline. Variables, imports and files persist across calls for this question. "
+    "If the process is terminated, only files survive. Read original files "
     "at their supplied paths, save scripts and tables here, print results, and inspect saved plots with view_image. "
     "Includes numpy, pandas, polars, scipy, matplotlib, openpyxl, pyarrow and the standard library."
 )

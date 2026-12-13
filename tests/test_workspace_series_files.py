@@ -50,6 +50,7 @@ class TestWorkspaceSeriesFiles:
             assert workspace.sources[filename] == source
         finally:
             current_workspace.reset(token)
+            await workspace.aclose()
 
     @pytest.mark.asyncio
     async def test_yahoo_columns_keep_distinct_workspace_files(self, tmp_path, monkeypatch):
@@ -120,6 +121,7 @@ class TestWorkspaceSeriesFiles:
             seen.append(True)
             return response()
 
+        result = None
         try:
             result = await run_agentic_loop(
                 "system",
@@ -130,9 +132,9 @@ class TestWorkspaceSeriesFiles:
                 resolution_source_urls=[url, image_url],
             )
             assert seen
-            if result.continuation_context:
-                result.continuation_context.cleanup()
         finally:
+            if result is not None and result.continuation_context is not None:
+                await result.continuation_context.cleanup()
             run_cache.clear()
 
     @pytest.mark.asyncio
@@ -163,6 +165,7 @@ class TestWorkspaceSeriesFiles:
             return response("Ready for forecasting.")
 
         monkeypatch.setattr("metaculus_bot.research.agentic.loop.build_default_llm_call", lambda config: llm)
+        loop = None
         try:
             _, loop = await orchestrator.run_research_with_loop(question)
             assert observed
@@ -175,6 +178,7 @@ class TestWorkspaceSeriesFiles:
             assert loop.continuation_context
             assert filename in loop.peer_transcript
             assert url in loop.peer_transcript
-            loop.continuation_context.cleanup()
         finally:
+            if loop is not None and loop.continuation_context is not None:
+                await loop.continuation_context.cleanup()
             run_cache.clear()

@@ -275,7 +275,7 @@ async def run_question(bot: ProbeForecaster, question: MetaculusQuestion) -> dic
         finally:
             for captured_result in capture.loop_results:
                 if captured_result.continuation_context is not None:
-                    captured_result.continuation_context.cleanup()
+                    await captured_result.continuation_context.cleanup()
     elapsed = time.monotonic() - started
     log_role_spend()
 

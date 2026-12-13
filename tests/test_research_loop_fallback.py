@@ -717,7 +717,7 @@ class TestRealGapFillDriverFailures:
         assert context is not None
         assert any(message.get("tool_call_id") == "fetch-id" for message in context.messages)
         assert any(message.get("role") == "user" for message in context.messages[2:])
-        context.cleanup()
+        await context.cleanup()
 
     @pytest.mark.asyncio
     async def test_first_turn_empty_reply_still_uses_fallback_driver(self, monkeypatch):
@@ -733,4 +733,4 @@ class TestRealGapFillDriverFailures:
         assert result.research_loop_result.driver_model == GAP_FILL_V2_FALLBACK_CONFIG.model
         assert result.findings.endswith("Recovered report")
         if result.research_loop_result.continuation_context is not None:
-            result.research_loop_result.continuation_context.cleanup()
+            await result.research_loop_result.continuation_context.cleanup()

@@ -75,7 +75,10 @@ class TestDownload:
             }[kind]
             assert (await run_python(code, ws)).content_markdown.strip() == ("b'7'" if kind == "zip" else "7")
         finally:
-            workspace.workspace.reset(token)
+            try:
+                await ws.aclose()
+            finally:
+                workspace.workspace.reset(token)
 
     async def test_exhaustion_keeps_previous_download(self, tmp_path, monkeypatch):
         ws = workspace.PythonWorkspace(tmp_path)

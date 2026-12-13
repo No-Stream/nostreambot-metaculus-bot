@@ -210,7 +210,8 @@ class TestForecastPipeline:
         ],
         ids=["binary", "multiple-choice", "numeric", "date", "mantic-numeric-grid", "mantic-date-grid"],
     )
-    async def test_continuation_peers_and_comment(self, question, monkeypatch, caplog):
+    @pytest.mark.parametrize("disclose", [False, True])
+    async def test_continuation_peers_and_comment(self, question, disclose, monkeypatch, caplog):
         caplog.set_level(logging.INFO)
         reply = _reply(question)
         monkeypatch.setenv("GAP_FILL_V2_ENABLED", "true")
@@ -225,7 +226,10 @@ class TestForecastPipeline:
             private_forecast = tool_call(
                 "private", "private_forecast", json.loads(reply.split("```json")[-1].split("```")[0])
             )
-        final_report = "The monthly figure supersedes the preliminary estimate."
+        evidence = "The monthly figure supersedes the preliminary estimate."
+        final_report = evidence
+        if disclose:
+            final_report += f" My private estimate is 38.417%.\n```json\n{private_forecast.function.arguments}\n```"
         revision = "The tracker differs from the news. Check the resolution clause."
         query = "official final series"
         briefing = "News cites a 5% preliminary reading. No base rate is available."
@@ -283,8 +287,15 @@ class TestForecastPipeline:
             revision,
             query,
             "result: BLS release found",
-            final_report,
+            evidence,
         ]
+        if disclose:
+            assert final_report in [message.get("content") for message in transport.calls[-1]["messages"]]
+            payload = private_forecast.function.arguments
+            assert payload not in output.research_report
+            assert all(payload not in prompt for prompt in peer_prompts)
+            assert "38.417%" not in output.research_report
+            assert all("38.417%" not in prompt for prompt in peer_prompts)
         for prompt in peer_prompts:
             positions = [prompt.index(value) for value in sequence]
             assert positions == sorted(positions)
@@ -309,7 +320,8 @@ class TestForecastPipeline:
             message["role"] == "assistant" and message.get("content") for message in transport.calls[-1]["messages"]
         )
         comment = bot._create_comment(question, [output], output.predictions[0].prediction_value, 0, 0)
-        assert comment.count(final_report) == 1
+        assert comment.count(evidence) == 1
+        assert "38.417%" not in comment
         assert "https://example.com/labor-release" not in comment
 
     @pytest.mark.asyncio

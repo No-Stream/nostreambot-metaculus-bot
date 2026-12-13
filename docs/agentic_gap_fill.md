@@ -15,10 +15,13 @@ Research quality is a judgment for the forecasters.
    researcher's messages, arguments, outputs, errors, corrections, image references and final
    report. The image inputs follow the text. Sources travel with the calls and results.
    We exclude the private call and its reply by tool identity and never forward provider
-   reasoning fields. We ask the researcher to keep its own probabilities private. We pass
-   visible text unchanged, including attributed odds and any accidental disclosure.
+   reasoning fields. The peer transcript and public report redact recognizable forecast
+   blocks and explicit personal estimates. Other evidence, including attributed odds and
+   conditional calculations, stays in order. A tool call that exposes a forecast retains
+   its position and name with its arguments and result withheld. Free prose and images
+   can still disclose estimates, so the researcher must keep its own answer private.
 3. The researcher continues its own conversation to forecast independently. It retains the
-   estimate, files and provider cache context. Its forecast and any further calculations occur
+   estimate, Python session, files and provider cache context. Its forecast and further calculations occur
    after the panel's inputs have been frozen. This forecast counts as a regular member.
 4. Only the briefing and a completed report enter the public research section. Publication still
    uses the existing aggregation, survivor, size and close-time rules. Internal research archives
@@ -54,8 +57,10 @@ reopen the file after cache eviction without repeating the request or spending a
 read. A ZIP signature and its directory distinguish archives from Office packages. A ZIP
 inventory reads directory entries before the researcher selects a member.
 
-`run_python` starts a fresh interpreter in the same writable directory each time. Save a
-script, join data, print a result or save a plot and open it with `view_image`. Long output
+`run_python` shares one interpreter per question through the continuing forecast. Variables,
+imports and functions survive between calls, including assignments before a Python exception.
+Calls run serially. If a timeout or cancellation kills the interpreter, the next call starts
+with an empty namespace in the same directory. Long output
 shows both ends and gives a read-only path under `../outputs`. A tool result is bounded
 before it enters the conversation. The panel sees exactly that result. It cannot inspect
 the working directory. Print the dates, units, denominator and missingness needed to interpret
@@ -76,7 +81,7 @@ workspace lock is acquired. The question deadline also covers the wait. Local im
 release the lock after taking a snapshot, before decoding. A batch returns completed views
 and reports individual timeouts. Polars receives the sandbox memory limit explicitly because
 it cannot query the host through `/proc`. Its temporary directory counts against work space
-and is removed when the process exits.
+and is cleared after each call.
 
 For an offline runner check, run
 `uv run pytest tests/test_agentic_python_tool.py tests/test_workspace_download.py tests/test_research_session.py tests/test_continuation_pipeline_e2e.py`.

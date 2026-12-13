@@ -1,10 +1,13 @@
 """Linux child entry point. Apply kernel permissions before reading the research program."""
 
 import errno
+import json
 import mimetypes
+import os
 import resource
 import sys
 import sysconfig
+import traceback
 from pathlib import Path
 
 import pyseccomp as seccomp
@@ -68,4 +71,20 @@ def isolate(memory: int, file_size: int) -> None:
 if __name__ == "__main__":
     isolate(int(sys.argv[1]), int(sys.argv[2]))
     sys.path.insert(0, str(Path.cwd()))
-    exec(compile(sys.stdin.read(), "<research>", "exec"), {"__name__": "__main__"})  # noqa: S102 reason: execute the research program only after isolation
+    namespace = {"__name__": "__main__"}
+    protocol = sys.stdin
+    sys.stdin = open("/dev/null")  # noqa: SIM115 reason: stdin stays open for the sandbox lifetime
+    for line in protocol:
+        request = json.loads(line)
+        os.environ["POLARS_OOC_SPILL_DIR"] = request["spill"]
+        resource.setrlimit(resource.RLIMIT_FSIZE, (request["space"], int(sys.argv[2])))
+        failed = False
+        try:
+            exec(compile(request["code"], "<research>", "exec"), namespace)  # noqa: S102 reason: execute research only after kernel isolation
+        except BaseException:  # noqa: BLE001  # HARNESS-SCAN-EXEMPT-broad-except: report cell failures without losing the session
+            traceback.print_exc()
+            failed = True
+        sys.stdout.flush()
+        sys.stderr.flush()
+        sys.stdout.write(request["marker"] + ("1" if failed else "0") + "\n")
+        sys.stdout.flush()

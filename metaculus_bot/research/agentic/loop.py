@@ -42,6 +42,7 @@ from metaculus_bot.research.agentic.loop_state import (
     parse_replay_message,
     replay_response_message,
 )
+from metaculus_bot.research.agentic.peer_transcript import shareable_text
 from metaculus_bot.research.agentic.tool_schemas import PRIVATE_FORECAST, _tool_schemas
 from metaculus_bot.research.agentic.tools import materialize_cached_file
 from metaculus_bot.research.agentic.types import (
@@ -389,7 +390,8 @@ def _finalize_loop_exit(
         t.stop_reason = "deadline"
     elif t.error:
         t.stop_reason = "error"
-    findings_markdown = f"## Agentic Research Findings\n\n{state.report}" if state.report else ""
+    report = shareable_text(state.report)
+    findings_markdown = f"## Agentic Research Findings\n\n{report}" if report else ""
     if not state.report and t.steps:
         state.messages.append(
             {"role": "user", "content": f"Research interrupted ({t.stop_reason}). No finished report."}
@@ -400,7 +402,7 @@ def _finalize_loop_exit(
     return result
 
 
-def _finish_workspace(
+async def _finish_workspace(
     result: LoopResult | None,
     workspace: PythonWorkspace,
     temporary_directory: tempfile.TemporaryDirectory[str] | None,
@@ -408,7 +410,10 @@ def _finish_workspace(
     if result is not None and result.continuation_context is not None:
         result.continuation_context.take_workspace(workspace, temporary_directory)
     elif temporary_directory is not None:
-        temporary_directory.cleanup()
+        try:
+            await workspace.aclose()
+        finally:
+            temporary_directory.cleanup()
 
 
 async def run_agentic_loop(
@@ -426,41 +431,41 @@ async def run_agentic_loop(
 ) -> LoopResult:
     workspace = workspace_context.get(None)
     temporary_directory, workspace = (None, workspace) if workspace is not None else new_workspace()
-    workspace.max_result_chars = config.max_result_chars
-    for url in resolution_source_urls or []:
-        materialize_cached_file(url, workspace, include_images=False)
-    user_brief += f"\n\nResearch budget: {config.wall_deadline_s:.0f}s, {config.max_tool_calls} tool calls, {config.max_steps} turns."
-    initial_files = workspace.inventory()
-    user_brief += initial_files
-    now_fn = now or time.monotonic
-    base_call = llm_call or build_default_llm_call(config)
-    state = _LoopState(
-        messages=[
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": user_brief},
-        ],
-        started_at_s=now_fn(),
-        deadline_at_s=now_fn() + config.wall_deadline_s,
-        log_prefix=log_prefix,
-        fallback_config=fallback_config,
-    )
-    state.telemetry.model = config.model
-    for view in initial_images or []:
-        state.image_views_by_id.setdefault(view.image_id, view)
-        state.image_sources_by_id.setdefault(view.image_id, set()).update(image_source_urls(view))
-        state.image_observations_by_id.setdefault(view.image_id, []).append(view.metadata())
-    if state.image_views_by_id:
-        state.delivered_image_ids.update(state.image_views_by_id)
-        image_message = image_reference_message(state.image_views_by_id, label="Resolution-source images follow.")
-        state.messages[1]["content"] = [{"type": "text", "text": user_brief}, *image_message["content"]]
-    call = bind_image_materialization(base_call, state.image_views_by_id, state.image_sources_by_id)
-    continuation_base = base_call.single_attempt if isinstance(base_call, DefaultLlmCall) else base_call
-    continuation_call = bind_image_materialization(
-        continuation_base, state.image_views_by_id, state.image_sources_by_id
-    )
     workspace_token = workspace_context.set(workspace)
-    result = None
+    result: LoopResult | None = None
     try:
+        workspace.max_result_chars = config.max_result_chars
+        for url in resolution_source_urls or []:
+            materialize_cached_file(url, workspace, include_images=False)
+        user_brief += f"\n\nResearch budget: {config.wall_deadline_s:.0f}s, {config.max_tool_calls} tool calls, {config.max_steps} turns."
+        initial_files = workspace.inventory()
+        user_brief += initial_files
+        now_fn = now or time.monotonic
+        base_call = llm_call or build_default_llm_call(config)
+        state = _LoopState(
+            messages=[
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_brief},
+            ],
+            started_at_s=now_fn(),
+            deadline_at_s=now_fn() + config.wall_deadline_s,
+            log_prefix=log_prefix,
+            fallback_config=fallback_config,
+        )
+        state.telemetry.model = config.model
+        for view in initial_images or []:
+            state.image_views_by_id.setdefault(view.image_id, view)
+            state.image_sources_by_id.setdefault(view.image_id, set()).update(image_source_urls(view))
+            state.image_observations_by_id.setdefault(view.image_id, []).append(view.metadata())
+        if state.image_views_by_id:
+            state.delivered_image_ids.update(state.image_views_by_id)
+            image_message = image_reference_message(state.image_views_by_id, label="Resolution-source images follow.")
+            state.messages[1]["content"] = [{"type": "text", "text": user_brief}, *image_message["content"]]
+        call = bind_image_materialization(base_call, state.image_views_by_id, state.image_sources_by_id)
+        continuation_base = base_call.single_attempt if isinstance(base_call, DefaultLlmCall) else base_call
+        continuation_call = bind_image_materialization(
+            continuation_base, state.image_views_by_id, state.image_sources_by_id
+        )
         offered = _tool_schemas(tools)
         wall = asyncio.timeout(config.wall_deadline_s)
         try:
@@ -484,7 +489,7 @@ async def run_agentic_loop(
         )
     finally:
         workspace_context.reset(workspace_token)
-        _finish_workspace(result, workspace, temporary_directory)
+        await _finish_workspace(result, workspace, temporary_directory)
     assert result is not None
     result.initial_files = initial_files
     return result

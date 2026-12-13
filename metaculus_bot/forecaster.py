@@ -852,7 +852,7 @@ class TemplateForecaster(CompactLoggingForecastBot):
             ) = await self._gather_predictions_with_wall_clock(tasks, qid_for_log, time_budget)
         finally:
             if context is not None:
-                context.cleanup()
+                await context.cleanup()
         if errors:
             logger.warning(f"Encountered errors while predicting: {errors}")
 
@@ -1064,7 +1064,7 @@ class TemplateForecaster(CompactLoggingForecastBot):
 
         finally:
             if not handed_off and context is not None:
-                context.cleanup()
+                await context.cleanup()
 
     async def _mantic_substitute(
         self,

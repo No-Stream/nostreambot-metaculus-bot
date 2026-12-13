@@ -1,4 +1,4 @@
-"""One directory per question. Programs share files and start with fresh interpreters."""
+"""One directory per question. Programs share files and a per-question interpreter."""
 
 from __future__ import annotations
 
@@ -33,6 +33,16 @@ class PythonWorkspace:
     content_types: dict[str, str] = field(default_factory=dict)
     used: int = 0
     output_count: int = 0
+    process: asyncio.subprocess.Process | None = None
+    spill_path: Path | None = None
+
+    async def aclose(self) -> None:
+        process, self.process = self.process, None
+        if process is not None and process.returncode is None:
+            process.kill()
+            if process.stdout is not None:
+                await process.stdout.read()
+            await process.wait()
 
     def __post_init__(self) -> None:
         for name in ("work", "inputs", "outputs"):

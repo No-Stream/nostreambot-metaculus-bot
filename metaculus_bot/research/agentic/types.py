@@ -104,16 +104,22 @@ class ContinuationContext:
     _temp_dir: TemporaryDirectory[str] | None = None
 
     def take_workspace(self, workspace: PythonWorkspace, directory: TemporaryDirectory[str] | None) -> None:
+        if directory is not None and self._temp_dir is not None:
+            raise ValueError("Continuation already owns a workspace directory")
         self.workspace = workspace
         if directory is not None:
-            if self._temp_dir is not None:
-                raise ValueError("Continuation already owns a workspace directory")
             self._temp_dir = directory
 
-    def cleanup(self) -> None:
-        if self._temp_dir is not None:
-            self._temp_dir.cleanup()
-            self._temp_dir = None
+    async def cleanup(self) -> None:
+        workspace = self.workspace
+        try:
+            if workspace is not None:
+                await workspace.aclose()
+        finally:
+            if self._temp_dir is not None:
+                self._temp_dir.cleanup()
+                self._temp_dir = None
+        self.workspace = None
 
 
 @dataclass(slots=True)

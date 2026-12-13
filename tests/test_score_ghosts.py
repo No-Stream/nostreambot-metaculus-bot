@@ -1142,7 +1142,7 @@ async def test_private_loop_marker_pairs_with_harvested_member(caplog):
         )
     assert "0.01" not in render_peer_transcript(loop.transcript)
     assert loop.continuation_context is not None
-    loop.continuation_context.cleanup()
+    await loop.continuation_context.cleanup()
     line = format_member_forecast_marker(
         question_id=100042,
         model=OPUS_FORECASTER.model,

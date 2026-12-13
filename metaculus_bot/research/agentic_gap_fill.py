@@ -167,7 +167,7 @@ async def _run_with_fallback(
             "ran" if can_run else "skipped_budget",
         )
         if result.continuation_context is not None:
-            result.continuation_context.cleanup()
+            await result.continuation_context.cleanup()
         if on_error is not None:
             on_error(RuntimeError(f"research loop fallback: {reason}"))
         if can_run:
@@ -278,4 +278,4 @@ async def run_gap_fill_v2(
         return GapFillResult()
     finally:
         if not transferred and result is not None and result.continuation_context is not None:
-            result.continuation_context.cleanup()
+            await result.continuation_context.cleanup()

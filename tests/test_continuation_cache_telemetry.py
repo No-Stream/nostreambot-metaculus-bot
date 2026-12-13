@@ -81,7 +81,7 @@ class TestContinuationCacheTelemetry:
             if failure == "python_cap":
                 assert run_python.await_count == CONTINUATION_MAX_PYTHON_CALLS
         finally:
-            context.cleanup()
+            await context.cleanup()
         assert not directory.exists()
 
     @pytest.mark.asyncio
@@ -156,6 +156,7 @@ class TestContinuationCacheTelemetry:
             assert await ContinuationForecaster("driver", context).invoke("question") == "forecast"
         finally:
             continuation_cache_usage.reset(token)
+            await context.cleanup()
         assert all(tools is tool_schema for _, tools in calls)
         assert calls[1][0][-2]["thinking_blocks"] == thinking
         assert calls[1][0][-1]["tool_call_id"] == "c1"

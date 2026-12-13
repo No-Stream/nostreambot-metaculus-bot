@@ -130,7 +130,7 @@ class ResearchOrchestrator:
     ) -> str:
         research, result = await self.run_research_with_loop(question, time_budget)
         if result is not None and result.continuation_context is not None:
-            result.continuation_context.cleanup()
+            await result.continuation_context.cleanup()
         return research
 
     async def run_research_with_loop(
@@ -173,7 +173,10 @@ class ResearchOrchestrator:
             finally:
                 workspace_context.reset(token)
                 if not transferred:
-                    directory.cleanup()
+                    try:
+                        await workspace.aclose()
+                    finally:
+                        directory.cleanup()
 
     async def _gather_research(
         self,

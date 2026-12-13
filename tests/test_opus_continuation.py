@@ -160,4 +160,4 @@ class TestLoopExitCause:
         result = await run_agentic_loop("system", "brief", [], loop_config(max_steps=1), llm_call=FakeLlm([reply]))
         assert result.telemetry.stop_reason == expected
         if result.continuation_context is not None:
-            result.continuation_context.cleanup()
+            await result.continuation_context.cleanup()

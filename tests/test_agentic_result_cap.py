@@ -54,6 +54,8 @@ class TestStoredResultCap:
         )
         config = loop_config(max_result_chars=2000, wall_deadline_s=10)
         result = await loop.run_agentic_loop("system", "brief", build_gap_fill_tools("topic"), config, llm_call=llm)
+        assert result.continuation_context is not None
+        await result.continuation_context.cleanup()
         python_message = next(message for message in result.transcript if message.get("tool_call_id") == "python")
         assert len(python_message["content"]) <= config.max_result_chars
         assert "truncated" in python_message["content"]

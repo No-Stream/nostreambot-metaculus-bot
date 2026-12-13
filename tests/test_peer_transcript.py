@@ -6,11 +6,9 @@ from metaculus_bot.research.agentic.peer_transcript import render_peer_transcrip
 
 
 @pytest.mark.parametrize("private", ["{bad 0.123", json.dumps({"posterior_prob": 0.123})])
-def test_only_private_channels_are_withheld(private):
-    visible = """Attributed 44%. My guess is 38%.
-```json
-{"bin_probs":{"yes":.44}}
-```"""
+def test_private_channels_and_visible_forecast_are_withheld(private):
+    evidence = "Attributed 44%."
+    visible = evidence + ' My guess is 38%.\n```json\n{"bin_probs":{"yes":.44}}\n```'
     messages = [
         {"role": "system", "content": "instruction"},
         {"role": "user", "content": "brief"},
@@ -28,5 +26,170 @@ def test_only_private_channels_are_withheld(private):
         {"role": "assistant", "content": "correction"},
     ]
     peer = render_peer_transcript(messages)
-    assert peer.index(visible) < peer.index("query") < peer.index("error 404") < peer.index("correction")
-    assert all(x not in peer for x in [private, "hidden", "secret", "brief", "instruction"])
+    assert peer.index(evidence) < peer.index("query") < peer.index("error 404") < peer.index("correction")
+    assert all(x not in peer for x in [private, "hidden", "secret", "brief", "instruction", "38%", ".44"])
+
+
+@pytest.mark.parametrize(
+    "disclosure",
+    [
+        'Here is my answer {"posterior_prob":0.38417} after research.',
+        '```json\n{"option_probs":{"A":0.38417, "B":0.61583}}\n```',
+        '```json\n{"declared_percentiles":{"0.5":0.38417',
+        'STRUCTURED FORECAST\n```json\n{"question_type":"numeric","prob_above_upper_bound":0.38417}',
+        '```json STRUCTURED FORECAST\n{"question_type":"numeric","prob_above_upper_bound":0.38417}\n```',
+        "My central expectation is a decline. That puts the median at 0.38417.",
+        "My forecast is 0.38417.",
+    ],
+)
+def test_redacts_forecast_without_dropping_evidence_or_later_messages(disclosure):
+    before = 'Agency estimate 44%.\n```json\n{"rate":14.93}\n```'
+    after = "The historical median was 0.63."
+    messages = [
+        {"role": "assistant", "content": f"{before}\n{disclosure}\n{after}"},
+        {"role": "assistant", "content": "next turn"},
+    ]
+    peer = render_peer_transcript(messages)
+    assert peer.index(before) < peer.index(after) < peer.index("next turn")
+    assert "0.38417" not in peer
+
+
+def test_tool_disclosure_preserves_other_calls_and_results():
+    calls = [
+        {
+            "id": "calc",
+            "function": {"name": "run_python", "arguments": json.dumps({"code": "posterior_prob = 0.38417"})},
+        },
+        {"id": "fetch", "function": {"name": "fetch", "arguments": "source"}},
+    ]
+    peer = render_peer_transcript(
+        [
+            {"role": "assistant", "tool_calls": calls},
+            {"role": "tool", "name": "run_python", "tool_call_id": "calc", "content": "0.38417"},
+            {"role": "tool", "name": "fetch", "tool_call_id": "fetch", "content": "series"},
+        ]
+    )
+    assert peer.index("calc") < peer.index("source") < peer.index("series")
+    assert "0.38417" not in peer
+
+
+def test_source_opinion_survives_and_interrupted_distribution_stays_private():
+    source = 'Analyst: "My estimate is 43%."'
+    peer = render_peer_transcript(
+        [
+            {"role": "tool", "name": "fetch", "tool_call_id": "source", "content": source},
+            {"role": "assistant", "content": 'Updated series.\n```json\n{"declared_percentiles": {\n "0.5": 11.182'},
+            {"role": "user", "content": "interruption"},
+        ]
+    )
+    assert peer.index(source) < peer.index("Updated series.") < peer.index("interruption")
+    assert "11.182" not in peer
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "**Final probability:** 37.82%.",
+        "After adjusting, 37.82% is my final probability.",
+        "Our median is 37.82.",
+        "I assign a 37.82% probability to YES.",
+        "My forecast is 37.82%.",
+    ],
+)
+def test_forecast_labels_before_and_after_values_preserve_adjacent_evidence(statement):
+    observed = "The published rate is 18.7%."
+    correction = "The prior release was revised."
+    message = {"role": "assistant", "content": f"{observed} {statement} {correction}"}
+    peer = render_peer_transcript([message])
+    assert "37.82" not in peer
+    assert peer.index(observed) < peer.index(correction)
+
+
+@pytest.mark.parametrize(
+    "evidence",
+    [
+        "Market YES probability: 41%.",
+        "The final answer keys were published on 21 May.",
+        "The department released its final forecast on 18 June.",
+        "NOAA's final forecast summary puts the index at 2.1.",
+        "Our estimate of the surveyed area was 275 square miles.",
+        "The author said 'I predict a 3% increase.'",
+        "> Fuel costs increased last month. Prices in our forecast average $3.80.",
+        "> I assign an 8% probability to this release.",
+        "Source tables include final median forecasts for each expert.",
+        "My estimate of the sample size is 347.",
+        "Across 36 comparable weeks the median was 12.8.",
+        "A 30% rise from 5 would imply 6.5.",
+        "The published forecast puts the annual growth rate at 6%.",
+        'The survey quoted a respondent: "My forecast is 20%."',
+    ],
+)
+def test_attribution_and_conditional_arithmetic_survive(evidence):
+    assert evidence in render_peer_transcript([{"role": "assistant", "content": evidence}])
+
+
+def test_parallel_tail_estimates_stay_private_but_scenario_data_survive():
+    content = (
+        "Upside requires a doubling. I\u2019d put it at 3%.\n"
+        "Downside requires a collapse, also a few percent.\n"
+        "Reported annual growth was 17%."
+    )
+    peer = render_peer_transcript([{"role": "assistant", "content": content}])
+    assert "3%" not in peer
+    assert "a few percent" not in peer
+    assert "17%" in peer
+    assert "Upside requires a doubling." in peer
+
+
+def test_multiline_ballot_and_directional_answer_preserve_source_assessment():
+    messages = [
+        {
+            "role": "assistant",
+            "content": "**My current probability-weighted answer: yes, slight lean.** The index rose 3%.",
+        },
+        {
+            "role": "assistant",
+            "content": "For this question, I would forecast:\n\n**Yes: 61\u201372%**  \n**No: 28\u201339%**\n\n"
+            "**Official outlook, not my forecast:** The source expects an increase of 10%.",
+        },
+    ]
+    peer = render_peer_transcript(messages)
+    assert "slight lean" not in peer
+    assert "61\u201372%" not in peer
+    assert "28\u201339%" not in peer
+    assert "3%" in peer
+    assert "10%" in peer
+
+
+def test_personal_forecast_table_does_not_hide_an_unrelated_observed_table():
+    evidence = "| Date | Observed |\n|---|---|\n| Jan | 24 |"
+    ballot = "| Month | Estimate |\n|---|---|\n| Feb | 28.42 |\n| Mar | 29.06 |"
+    content = f"My forecast for the next months is:\n\n{ballot}\n\nOfficial values:\n{evidence}"
+    peer = render_peer_transcript([{"role": "assistant", "content": content}])
+    assert "28.42" not in peer
+    assert "29.06" not in peer
+    assert evidence in peer
+
+
+@pytest.mark.parametrize("heading", ["*Final Prediction*", "*Forecaster 1*", "*Forecaster 2 (member)*"])
+def test_displayed_member_forecast_is_private_inside_research_only(heading):
+    content = (
+        f"{heading}: Probability distribution:\n- 10.00% chance of value below 3.25\n- 90.00% chance of value below 7.8"
+    )
+    peer = render_peer_transcript([{"role": "assistant", "content": content}])
+    assert "3.25" not in peer
+    assert "7.8" not in peer
+
+
+def test_private_estimate_in_search_arguments_does_not_reach_peers():
+    query = "Check whether my prediction of 37.82% is plausible"
+    call = {"id": "check", "function": {"name": "search_web", "arguments": json.dumps({"query": query})}}
+    peer = render_peer_transcript(
+        [
+            {"role": "assistant", "tool_calls": [call]},
+            {"role": "tool", "name": "search_web", "tool_call_id": "check", "content": query},
+            {"role": "assistant", "content": "Observed rate 20%."},
+        ]
+    )
+    assert "37.82" not in peer
+    assert peer.index("check") < peer.index("20%")

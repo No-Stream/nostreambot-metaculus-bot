@@ -4,6 +4,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from forecasting_tools import GeneralLlm
 
 from metaculus_bot.forecaster import ContinuationForecaster
 from metaculus_bot.research.agentic import python_tool
@@ -13,6 +14,7 @@ from metaculus_bot.research.agentic.python_tool import run_python
 from metaculus_bot.research.agentic.tools import build_gap_fill_tools
 from metaculus_bot.research.agentic.types import ToolOutcome
 from metaculus_bot.research.agentic_gap_fill import run_gap_fill_v2
+from metaculus_bot.research.orchestrator import ResearchOrchestrator
 from metaculus_bot.research.workspace import PythonWorkspace
 from scripts.telemetry.markers import parse_log_text
 from tests.agentic_fakes import FakeLlm, loop_config, response, tool_call, tool_spec
@@ -68,7 +70,7 @@ class TestResearchSession:
         assert "0.3841" in json.dumps(result.continuation_context.messages)
         assert "0.3841" in caplog.text
         assert result.findings_markdown.endswith(report)
-        result.continuation_context.cleanup()
+        await result.continuation_context.cleanup()
 
     async def test_cancelled_batch_keeps_completed_work(self):
         async def fast():
@@ -90,20 +92,23 @@ class TestResearchSession:
         assert "table 408" in render_peer_transcript(result.transcript)
         assert result.continuation_context is not None
         assert [m["tool_call_id"] for m in result.continuation_context.messages if m["role"] == "tool"] == ["a", "b"]
-        result.continuation_context.cleanup()
+        await result.continuation_context.cleanup()
 
     async def test_input_revisions_and_output_reuse(self, tmp_path: Path):
         ws = PythonWorkspace(tmp_path)
         url = "https://example.org/data.csv"
         first = ws.save(url, b"1")
         second = ws.save(url, b"2")
-        outcome = await run_python(
-            f"print('x'*20000); print(int(open('{first}').read()) + int(open('{second}').read()))", ws
-        )
-        assert outcome.truncated
-        assert outcome.content_markdown.rstrip().endswith("3")
-        reread = await run_python(f"print(len(open('{outcome.local_file}').read()))", ws)
-        assert int(reread.content_markdown) == 20003
+        try:
+            outcome = await run_python(
+                f"print('x'*20000); print(int(open('{first}').read()) + int(open('{second}').read()))", ws
+            )
+            assert outcome.truncated
+            assert outcome.content_markdown.rstrip().endswith("3")
+            reread = await run_python(f"print(len(open('{outcome.local_file}').read()))", ws)
+            assert int(reread.content_markdown) == 20003
+        finally:
+            await ws.aclose()
 
     @pytest.mark.parametrize("kind", ["report", "empty", "length", "refusal", "failure"])
     async def test_reply_disposition(self, kind):
@@ -120,7 +125,7 @@ class TestResearchSession:
         assert bool(result.findings_markdown) == (kind == "report")
         assert result.telemetry.pre_forecast == "missing"
         if result.continuation_context:
-            result.continuation_context.cleanup()
+            await result.continuation_context.cleanup()
 
     async def test_no_work_needed_does_not_invoke_fallback(self, monkeypatch):
         monkeypatch.setenv("GAP_FILL_V2_ENABLED", "true")
@@ -131,7 +136,7 @@ class TestResearchSession:
         assert result.research_loop_result is not None
         assert result.research_loop_result.exit_cause == "briefing_only"
         assert result.research_loop_result.continuation_context is not None
-        result.research_loop_result.continuation_context.cleanup()
+        await result.research_loop_result.continuation_context.cleanup()
 
     async def test_parallel_batch_and_write_up_at_budget(self, caplog):
         started = []
@@ -167,7 +172,7 @@ class TestResearchSession:
         assert session["stop"] == "report"
         assert session["pre"] == "missing"
         assert result.continuation_context is not None
-        result.continuation_context.cleanup()
+        await result.continuation_context.cleanup()
 
     async def test_full_record_through_failed_retries_and_cutoff(self):
         rows = "Border crossings | Nov 16 | 350"
@@ -194,7 +199,7 @@ class TestResearchSession:
         assert peer.count("Unavailable") == 6
         assert not result.findings_markdown
         assert result.continuation_context is not None
-        result.continuation_context.cleanup()
+        await result.continuation_context.cleanup()
 
     @pytest.mark.parametrize("invalid", [False, True])
     async def test_prior_survives_interrupted_first_turn_without_becoming_visible(self, invalid, caplog):
@@ -222,7 +227,7 @@ class TestResearchSession:
         assert str(prior["posterior_prob"]) not in render_peer_transcript(result.transcript)
         assert not result.findings_markdown
         assert result.continuation_context
-        result.continuation_context.cleanup()
+        await result.continuation_context.cleanup()
 
     async def test_outer_research_deadline_keeps_the_result_and_marks_pending_calls(self):
         started = asyncio.Event()
@@ -246,7 +251,7 @@ class TestResearchSession:
         assert result.continuation_context
         (tool,) = [m for m in result.continuation_context.messages if m["role"] == "tool"]
         assert tool["tool_call_id"] == "unfinished"
-        result.continuation_context.cleanup()
+        await result.continuation_context.cleanup()
 
     @pytest.mark.parametrize("content", [None, "", "   "])
     async def test_empty_turn_after_tool_is_omitted_from_continuation(self, content):
@@ -263,7 +268,7 @@ class TestResearchSession:
             for message in messages
             if message["role"] == "assistant"
         )
-        result.continuation_context.cleanup()
+        await result.continuation_context.cleanup()
 
     @pytest.mark.parametrize("content", [None, "", " \t "])
     async def test_outbound_forecast_continuation_keeps_tool_exchange_without_empty_turn(self, monkeypatch, content):
@@ -305,7 +310,7 @@ class TestResearchSession:
                 for message in outbound
             )
         finally:
-            context.cleanup()
+            await context.cleanup()
 
     async def test_outbound_forecast_continuation_keeps_empty_text_thinking_block(self, monkeypatch):
         thinking = [{"type": "thinking", "thinking": "The tool result changed my estimate."}]
@@ -332,7 +337,7 @@ class TestResearchSession:
             assert any(message.get("thinking_blocks") == thinking for message in outbound)
             assert any(message.get("tool_call_id") == "fetch-id" for message in outbound)
         finally:
-            context.cleanup()
+            await context.cleanup()
 
     async def test_dispatch_failures_complete_all_calls_and_continue(self):
         async def slow():
@@ -362,7 +367,7 @@ class TestResearchSession:
         assert statuses == {"slow": "timeout", "bad": "error", "malformed": "error", "ok": "ok"}
         assert result.findings_markdown.endswith("report")
         assert result.continuation_context is not None
-        result.continuation_context.cleanup()
+        await result.continuation_context.cleanup()
 
     @pytest.mark.parametrize(("remaining", "starts"), [(0.05, False), (0.2, True)])
     async def test_write_up_time_refuses_new_research(self, remaining, starts):
@@ -386,7 +391,7 @@ class TestResearchSession:
         assert any(message.get("tool_call_id") == "a" for message in result.transcript)
         assert result.findings_markdown.endswith("report")
         assert result.continuation_context is not None
-        result.continuation_context.cleanup()
+        await result.continuation_context.cleanup()
 
     async def test_driver_error_after_tool_preserves_exchange(self):
         async def fetch():
@@ -403,7 +408,7 @@ class TestResearchSession:
         assert result.telemetry.error is not None
         assert result.continuation_context is not None
         assert any(message.get("tool_call_id") == "a" for message in result.continuation_context.messages)
-        result.continuation_context.cleanup()
+        await result.continuation_context.cleanup()
 
     @pytest.mark.parametrize("finish_reason", ["stop", "length", "refusal"])
     async def test_thinking_block_survives_empty_text(self, finish_reason):
@@ -418,7 +423,7 @@ class TestResearchSession:
         result = await run_agentic_loop("sys", "brief", [], loop_config(), llm_call=FakeLlm([reply]))
         assert result.continuation_context is not None
         assert any(message.get("thinking_blocks") for message in result.continuation_context.messages)
-        result.continuation_context.cleanup()
+        await result.continuation_context.cleanup()
 
     async def test_real_python_queue_finishes_before_phase_deadline(self, monkeypatch):
         monkeypatch.setattr(python_tool, "PYTHON_TIMEOUT_S", 1.0)
@@ -437,7 +442,7 @@ class TestResearchSession:
         replies = [message["content"] for message in result.transcript if message["role"] == "tool"]
         assert [int(reply.partition("\n\n")[2]) for reply in replies] == [0, 1]
         assert result.continuation_context is not None
-        result.continuation_context.cleanup()
+        await result.continuation_context.cleanup()
 
     async def test_phase_deadline_cancels_queued_python_without_starting_it(self):
         calls = [tool_call(str(index), "run_python", {"code": "import time; time.sleep(5)"}) for index in range(2)]
@@ -452,4 +457,63 @@ class TestResearchSession:
         assert result.continuation_context is not None
         assert result.continuation_context.workspace is not None
         assert result.continuation_context.workspace.output_count == 1
-        result.continuation_context.cleanup()
+        await result.continuation_context.cleanup()
+
+    @pytest.mark.parametrize("orchestrated", [False, True])
+    async def test_research_python_namespace_survives_into_forecast_continuation(self, monkeypatch, orchestrated):
+        transport = FakeLlm(
+            [
+                response(tool_calls=[tool_call("research-python", "run_python", {"code": "research_value = 40"})]),
+                response("Research is complete."),
+                response(
+                    tool_calls=[
+                        tool_call(
+                            "forecast-python", "run_python", {"code": "research_value += 2; print(research_value)"}
+                        )
+                    ]
+                ),
+                response("The computed result is 42."),
+            ]
+        )
+        if orchestrated:
+            monkeypatch.setenv("GAP_FILL_V2_ENABLED", "true")
+            monkeypatch.delenv("GAP_FILL_V2_REVERT_TO_TERRA", raising=False)
+
+            async def provider(_question):
+                return "provider briefing"
+
+            monkeypatch.setattr("metaculus_bot.research.agentic.loop.build_default_llm_call", lambda _: transport)
+            llm = GeneralLlm(model="test-model", temperature=0.0)
+            orchestrator = ResearchOrchestrator(
+                default_llm=llm,
+                summarizer_llm=llm,
+                custom_provider=provider,
+            )
+            _, result = await orchestrator.run_research_with_loop(make_real_binary_question())
+
+            assert result is not None
+        else:
+            result = await run_agentic_loop(
+                "sys", "brief", build_gap_fill_tools("test"), loop_config(), llm_call=transport
+            )
+
+        context = result.continuation_context
+        assert context is not None
+        assert context.workspace is not None
+        workspace_path = context.workspace.path
+        process = context.workspace.process
+        assert process is not None
+        assert process.returncode is None
+        try:
+            forecast = ContinuationForecaster(context.driver_model, context)
+            assert await forecast.invoke("forecast") == "The computed result is 42."
+            continuation_call = transport.calls[-1]
+            (python_reply,) = [
+                message for message in continuation_call["messages"] if message.get("tool_call_id") == "forecast-python"
+            ]
+            assert python_reply["content"].rstrip().endswith("42")
+        finally:
+            await context.cleanup()
+        assert context.workspace is None
+        assert not workspace_path.exists()
+        assert process.returncode is not None
