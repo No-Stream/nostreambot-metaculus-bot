@@ -44,6 +44,7 @@ class ReadCapture:
     result: FetchResult
     artifact: ReadArtifact
     route: FetchRoute
+    aliases: frozenset[str] = frozenset()
 
 
 @dataclass(slots=True)
@@ -128,16 +129,19 @@ class LadderContext:
     shared: QuestionRungBudget = field(default_factory=QuestionRungBudget)
     rungs: list[RungAttempt] = field(default_factory=list)
     fast_path: bool = False
+    retain_source: bool = True
     policy: LadderPolicy = RESOLUTION_SOURCE_POLICY
     session: Any = None
     host_sems: dict[str, asyncio.Semaphore] | None = None
     read_captures: list[ReadCapture] = field(default_factory=list, repr=False)
     local_read_receipt: LocalReadReceipt = field(default_factory=LocalReadReceipt, repr=False)
 
-    def capture_read(self, result: FetchResult, artifact: ReadArtifact) -> None:
+    def capture_read(self, result: FetchResult, artifact: ReadArtifact, *, aliases: tuple[str, ...] = ()) -> None:
         fired: list[FetchRoute] = [attempt.rung for attempt in self.rungs if not attempt.skipped_reason]
         route = fired[-1] if fired and result.route == "direct" else result.route
-        self.read_captures.append(ReadCapture(result=result, artifact=artifact, route=route))
+        self.read_captures.append(
+            ReadCapture(result=result, artifact=artifact, route=route, aliases=frozenset(aliases))
+        )
 
     def read_capture_for(self, result: FetchResult) -> ReadCapture | None:
         return next((capture for capture in reversed(self.read_captures) if capture.result is result), None)
@@ -231,7 +235,7 @@ def _aux_ctx(ctx: LadderContext) -> LadderContext:
     URL the question never cited. Its attempts are deliberately NOT merged back: that would put
     ``pdf_local`` last again and the route would still be wrong.
     """
-    return replace(ctx, rungs=[], read_captures=[])
+    return replace(ctx, rungs=[], read_captures=[], retain_source=False)
 
 
 def _skip_for_fast_path(ctx: LadderContext, rung: FetchRoute, direct: FetchResult, url: str) -> None:

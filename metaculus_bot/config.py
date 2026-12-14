@@ -33,7 +33,7 @@ def load_environment() -> None:
             load_dotenv(".env.local", override=True)
         # Boundary: .env files are optional (in CI the env comes from Actions secrets), so a
         # dotenv read failure must never block process startup.
-        except Exception as exc:  # noqa: BLE001  # HARNESS-SCAN-EXEMPT-broad-except  # pragma: no cover
+        except (OSError, RuntimeError, UnicodeError) as exc:  # pragma: no cover
             _logger.warning("Failed to load environment files: %s", exc)
         finally:
             _ENV_LOADED = True

@@ -169,7 +169,13 @@ def _filters_only_params() -> dict[str, list[str]]:
 
 
 def _number(value: object, digits: int = 1) -> str:
-    return MISSING if value is None or pd.isna(value) else f"{float(value):+.{digits}f}"  # type: ignore[arg-type]
+    if value is None or value is pd.NA:
+        return MISSING
+    if not isinstance(value, (int, float, np.integer, np.floating)):
+        raise TypeError(f"Expected a numeric value, got {type(value).__name__}")
+    if np.isnan(value):
+        return MISSING
+    return f"{float(value):+.{digits}f}"
 
 
 def readable_markdown(text: str) -> str:
@@ -469,9 +475,11 @@ def _rationale_column(member: pd.Series, rationale: str | None) -> None:
 def _trait_value(trait_kind: str, value: object) -> str:
     if trait_kind == TRAIT_KIND_FLAG:
         return "yes" if _is_true(value) else "no"
+    if not isinstance(value, (int, float, np.integer, np.floating)):
+        raise TypeError(f"Expected a numeric trait, got {type(value).__name__}")
     if trait_kind == TRAIT_KIND_RATE:
-        return f"{float(value):.{TRAIT_DIGITS}f}"  # type: ignore[arg-type]
-    return f"{int(value):,}"  # type: ignore[arg-type]
+        return f"{float(value):.{TRAIT_DIGITS}f}"
+    return f"{int(value):,}"
 
 
 def trait_badges(member: pd.Series) -> str:
@@ -571,7 +579,7 @@ def _gap_fill_tab(forecast: pd.Series, texts: dict[str, object], telemetry: pd.D
         )
     else:
         st.markdown("No ghost forecast was scored for this question.")
-    lines = telemetry[telemetry["marker"] == "gap_fill_v2"]
+    lines = telemetry[telemetry["marker"].isin(["research_session", "gap_fill_v2"])]
     if len(lines):
         with st.expander("The run's gap-fill v2 summary line (raw)"):
             st.json(json.loads(lines.iloc[-1]["payload_json"]))
@@ -583,6 +591,8 @@ def _gap_fill_tab(forecast: pd.Series, texts: dict[str, object], telemetry: pd.D
         for index, message in enumerate(payload.get("transcript") or []):
             with st.expander(f"{index + 1}. {message.get('role', 'message')}"):
                 st.text(str(message.get("content")))
+                if message.get("tool_calls"):
+                    st.json(message["tool_calls"])
 
 
 def _telemetry_tab(telemetry: pd.DataFrame, key: str) -> None:

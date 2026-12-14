@@ -44,10 +44,12 @@ from metaculus_bot.constants import (
     SUMMARY_SECTION_CHAR_LIMIT,
 )
 from metaculus_bot.prompts import SUMMARIZER_SOFT_FAIL_BANNER
-from metaculus_bot.research.agentic.artifact import PENDING_LEADS_END_MARKER, PENDING_LEADS_START_MARKER
 from metaculus_bot.research.provider_diagnostics import PROVIDER_DIAGNOSTICS_HEADER
 
 logger = logging.getLogger(__name__)
+
+PENDING_LEADS_START_MARKER = "<!-- RESEARCH_PENDING_LEADS_START -->"
+PENDING_LEADS_END_MARKER = "<!-- RESEARCH_PENDING_LEADS_END -->"
 
 TRIM_NOTICE: Final[str] = "[... trimmed for length]"
 

@@ -80,7 +80,8 @@ async def test_long_html_digest_receives_full_text_and_reapplies_leads_and_cap_o
         assert result.text.startswith("Chart data lead\n\n")
         assert "917" in result.text
         assert result.unreadable_embeds == ["Infogram"]
-        assert len(result.text) <= policy.per_url_max_chars  # type: ignore[arg-type]
+        assert policy.per_url_max_chars is not None
+        assert len(result.text) <= policy.per_url_max_chars
         assert result.passages_returned == 4
         assert result.passages_grounded == 3
         assert result.fallback_used is False

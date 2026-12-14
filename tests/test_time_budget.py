@@ -1045,7 +1045,7 @@ class TestThinWindowThroughThePipeline:
             await asyncio.sleep(30 if len(started) > 1 else 0)
             return ReasonedPrediction(prediction_value=0.31, reasoning="Model: m1\n\nbeat the close")
 
-        bot._forecaster_with_soft_deadline = one_fast_two_hung  # type: ignore[method-assign]
+        monkeypatch.setattr(bot, "_forecaster_with_soft_deadline", one_fast_two_hung)
 
         with (
             patch.object(bot, "_get_notepad") as notepad,

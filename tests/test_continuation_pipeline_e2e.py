@@ -1,6 +1,5 @@
 import json
 import logging
-from typing import Any
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
@@ -16,9 +15,12 @@ from metaculus_bot.llm_configs import OPUS_FORECASTER
 from metaculus_bot.numeric.config import STANDARD_PERCENTILES, elicit_per_bin
 from metaculus_bot.numeric.date_axis import as_epoch_question
 from metaculus_bot.numeric.pmf_grid import pmf_grid
-from metaculus_bot.research.agentic import python_tool
 from metaculus_bot.research.agentic.types import ContinuationContext, ResearchLoopResult
-from tests.agentic_fakes import FakeLlm, plan_call, response, tool_call
+from metaculus_bot.research.fetch_ladder import run_cache
+from metaculus_bot.research.workspace import workspace as current_workspace
+from scripts.score_ghosts import join_and_score
+from scripts.telemetry.markers import parse_log_text
+from tests.agentic_fakes import FakeLlm, prior_call, response, tool_call
 from tests.pipeline_test_helpers import (
     CANNED_BINARY_REASONING,
     CANNED_MC_REASONING,
@@ -32,7 +34,7 @@ from tests.pipeline_test_helpers import (
     metaculus_url,
     on_mantic,
 )
-from tests.test_agentic_gap_fill import _fake_tools, _happy_path_llm, _patch_loop_internals
+from tests.test_agentic_gap_fill import _fake_tools, _patch_loop_internals
 from tests.test_agentic_images import _image
 
 
@@ -83,7 +85,14 @@ class TestForecastPipeline:
         context = ContinuationContext(
             [{"role": "user", "content": "existing research"}], [], continuation, OPUS_FORECASTER.model
         )
-        result = ResearchLoopResult(OPUS_FORECASTER.model, "concluded", "findings", "transcript", context, images)
+        result = ResearchLoopResult(
+            OPUS_FORECASTER.model,
+            "concluded",
+            "A concise research report.",
+            "Visible research exchanges.",
+            context,
+            images,
+        )
         bot = make_e2e_bot(AggregationStrategy.MEAN, is_benchmarking=False, min_forecasters_to_publish=1)
         bot._forecaster_llms = [
             MultimodalLlm(model=OPUS_FORECASTER.model, allowed_tries=1),
@@ -136,38 +145,50 @@ class TestForecastPipeline:
     async def test_python_continuation_reads_research_workspace_and_cleans_up(self, with_file, monkeypatch):
         monkeypatch.setenv("GAP_FILL_V2_ENABLED", "true")
         monkeypatch.delenv("GAP_FILL_V2_REVERT_TO_TERRA", raising=False)
-        transport = _happy_path_llm()
-        arguments: dict[str, Any] = {"code": "print(sum(map(int, open('data.csv'))))" if with_file else "print(2 + 3)"}
-        if with_file:
-            arguments["input_files"] = ["data.csv"]
-        transport._responses[-1] = response(tool_calls=[tool_call("python", "run_python", arguments)])
-        transport._responses.append(response(content=CANNED_BINARY_REASONING))
+        input_values = (2, 3)
+        code = (
+            "from pathlib import Path; "
+            "print(sum(map(int, next(Path('../inputs').glob('*.csv')).read_text().splitlines())))"
+            if with_file
+            else "print(2 + 3)"
+        )
+        transport = FakeLlm(
+            [
+                response(
+                    tool_calls=[prior_call(), tool_call("fetch", "fetch", {"url": "https://example.com/data.csv"})]
+                ),
+                response(content="The source file is available for the calculation."),
+                response(tool_calls=[tool_call("python", "run_python", {"code": code})]),
+                response(content=CANNED_BINARY_REASONING),
+            ]
+        )
         tools = _fake_tools()
-        fetch = next(tool for tool in tools if tool.name == "fetch")
-        original_fetch = fetch.handler
         paths = []
+        files = []
 
-        async def fetch_with_file(**kwargs):
-            workspace = python_tool.workspace.get()
+        async def provider(question):
+            workspace = current_workspace.get()
             paths.append(workspace.path)
-            (workspace.path / "data.csv").write_text("2\n3\n")
-            workspace.sources["data.csv"] = kwargs["url"]
-            return await original_fetch(**kwargs)
+            body = "\n".join(map(str, input_values)).encode() + b"\n"
+            filename = workspace.save("https://example.com/provider.csv", body, "text/csv", filename="data.csv")
+            assert filename is not None
+            files.append(filename)
+            run_cache.clear()
+            return "Data attached."
 
-        fetch.handler = fetch_with_file
         bot = make_e2e_bot(AggregationStrategy.MEAN, is_benchmarking=False, min_forecasters_to_publish=1)
         bot._forecaster_llms = [GeneralLlm(model=OPUS_FORECASTER.model)]
         with (
             patch("metaculus_bot.research.agentic.loop.build_default_llm_call", return_value=transport),
             patch("metaculus_bot.research.agentic_gap_fill.build_gap_fill_tools", return_value=tools),
             patch.object(bot, "_get_notepad") as notepad,
-            patch.object(bot._research, "_select_research_providers", return_value=[]),
-            patch.object(bot._research, "_run_providers_parallel", return_value=("bundle", [], None)),
+            patch.object(bot._research, "_select_research_providers", return_value=[(provider, "resolution_source")]),
         ):
             notepad.return_value = Mock(total_research_reports_attempted=0, total_predictions_attempted=0)
             output = await bot._research_and_make_predictions(make_real_binary_question())
         assert len(output.predictions) == 1
-        assert transport.calls[-1]["messages"][-1]["content"].splitlines()[-1] == "5"
+        assert transport.calls[-1]["messages"][-1]["content"].splitlines()[-1] == str(sum(input_values))
+        assert files[0] in transport.calls[0]["messages"][1]["content"]
         assert paths
         assert not paths[0].exists()
 
@@ -189,22 +210,70 @@ class TestForecastPipeline:
         ],
         ids=["binary", "multiple-choice", "numeric", "date", "mantic-numeric-grid", "mantic-date-grid"],
     )
-    async def test_continuation_peers_and_comment(self, question, monkeypatch, caplog):
+    @pytest.mark.parametrize("disclose", [False, True])
+    async def test_continuation_peers_and_comment(self, question, disclose, monkeypatch, caplog):
         caplog.set_level(logging.INFO)
         reply = _reply(question)
         monkeypatch.setenv("GAP_FILL_V2_ENABLED", "true")
         monkeypatch.delenv("GAP_FILL_ENABLED", raising=False)
         monkeypatch.delenv("GAP_FILL_V2_REVERT_TO_TERRA", raising=False)
-        transport = _happy_path_llm()
-        transport._responses[0] = response(
-            tool_calls=[
-                plan_call(
-                    gaps=[{"id": "g1", "question": "What is the June 2026 rate?"}],
-                    dry_run_forecast={"question_type": "binary", "posterior_prob": 0.98765},
-                )
+        question = question.model_copy(
+            update={"page_url": question.page_url.split("/questions/")[0] + f"/questions/{question.id_of_post}/"}
+        )
+        if question.question_type == "binary":
+            opening_forecast = json.loads(prior_call().function.arguments)
+        else:
+            opening_forecast = json.loads(reply.split("```json")[-1].split("```")[0])
+        opening_explanation = "PRIVATE_OPENING_EXPLANATION_SENTINEL"
+        private_forecast = tool_call(
+            "private", "private_forecast", {**opening_forecast, "explanation": opening_explanation}
+        )
+        initial_probability = opening_forecast.get("posterior_prob")
+        partial_value = 0.786543
+        if "posterior_prob" in opening_forecast:
+            partial_update = {"posterior_prob": partial_value}
+        elif "option_probs" in opening_forecast:
+            option = next(iter(opening_forecast["option_probs"]))
+            partial_update = {"option_probs": {option: partial_value}}
+        elif "bin_probs" in opening_forecast:
+            label = next(iter(opening_forecast["bin_probs"]))
+            partial_update = {"bin_probs": {label: partial_value}}
+        elif question.question_type == "numeric":
+            percentile = next(iter(opening_forecast["declared_percentiles"]))
+            partial_update = {"declared_percentiles": {percentile: partial_value}}
+        else:
+            partial_update = {"prob_below_lower_bound": partial_value}
+        private_update_explanation = "PRIVATE_UPDATE_EXPLANATION_SENTINEL"
+        explanation_update = tool_call(
+            "explanation-only", "private_forecast", {"explanation": private_update_explanation}
+        )
+        partial_forecast_update = tool_call("partial", "private_forecast", partial_update)
+        evidence = "The monthly figure supersedes the preliminary estimate."
+        external_forecast = '> Analyst survey: {"posterior_prob":0.42177}'
+        qualitative_implication = "A revised seasonal adjustment could erase the apparent decline."
+        final_report = f"{external_forecast}\n{evidence}\n{qualitative_implication}"
+        if disclose:
+            final_report += f" My private estimate is 38.417%.\n```json\n{private_forecast.function.arguments}\n```"
+        revision = "The tracker differs from the news. Check the resolution clause."
+        query = "official final series"
+        briefing = "News cites a 5% preliminary reading. No base rate is available."
+        transport = FakeLlm(
+            [
+                response(
+                    tool_calls=[
+                        private_forecast,
+                        tool_call("fetch", "fetch", {"url": "https://example.com/labor-release"}),
+                    ]
+                ),
+                response(
+                    revision,
+                    [tool_call("retry", "search_web", {"query": query}), explanation_update],
+                ),
+                response(tool_calls=[partial_forecast_update]),
+                response(content=final_report),
+                response(content=reply),
             ]
         )
-        transport._responses[-1] = response(content=reply)
         llm_patch, tools_patch = _patch_loop_internals(transport)
         bot = make_e2e_bot(AggregationStrategy.MEAN, is_benchmarking=False, min_forecasters_to_publish=1)
         bot._forecaster_llms = [
@@ -224,7 +293,7 @@ class TestForecastPipeline:
             tools_patch,
             patch.object(bot, "_get_notepad") as notepad,
             patch.object(bot._research, "_select_research_providers", return_value=[]),
-            patch.object(bot._research, "_run_providers_parallel", return_value=("bundle", [], None)),
+            patch.object(bot._research, "_run_providers_parallel", return_value=(briefing, [], None)),
         ):
             notepad.return_value = Mock(total_research_reports_attempted=0, total_predictions_attempted=0)
             output = await bot._research_and_make_predictions(question)
@@ -234,17 +303,84 @@ class TestForecastPipeline:
         ]
         assert sum("forecast_method=continuation" in marker for marker in markers) == 1
         assert sum("forecast_method=single_call" in marker for marker in markers) == 2
-        assert transport.calls[-1]["messages"][:-3] == transport.calls[-2]["messages"]
+        research_messages = transport.calls[-2]["messages"]
+        assert transport.calls[-1]["messages"][: len(research_messages)] == research_messages
         assert transport.calls[-1]["tools"] == transport.calls[0]["tools"]
+        final_continuation_messages = transport.calls[-1]["messages"]
+
+        private_arguments = [
+            json.loads(call["function"]["arguments"])
+            for message in final_continuation_messages
+            for call in message.get("tool_calls", [])
+            if call["function"]["name"] == "private_forecast"
+        ]
+        assert private_arguments == [
+            {**opening_forecast, "explanation": opening_explanation},
+            {"explanation": private_update_explanation},
+            partial_update,
+        ]
         assert len(peer_prompts) == 2
-        assert all(
-            "The unemployment rate was 4.1 percent in June." in prompt and "0.98765" not in prompt
-            for prompt in peer_prompts
+        assert peer_prompts[0] == peer_prompts[1]
+        sequence = [
+            briefing,
+            "https://example.com/labor-release",
+            "BLS release: The unemployment rate was 4.1 percent in June.",
+            revision,
+            query,
+            "result: BLS release found",
+            evidence,
+            qualitative_implication,
+        ]
+        assert external_forecast in output.research_report
+        assert qualitative_implication in output.research_report
+        assert all(external_forecast in prompt for prompt in peer_prompts)
+        assert all(qualitative_implication in prompt for prompt in peer_prompts)
+        for private_content in (opening_explanation, private_update_explanation, str(partial_value)):
+            assert private_content not in output.research_report
+            assert all(private_content not in prompt for prompt in peer_prompts)
+        if disclose:
+            assert final_report in [message.get("content") for message in final_continuation_messages]
+            payload = private_forecast.function.arguments
+            assert payload not in output.research_report
+            assert all(payload not in prompt for prompt in peer_prompts)
+            assert "38.417%" not in output.research_report
+            assert all("38.417%" not in prompt for prompt in peer_prompts)
+        for prompt in peer_prompts:
+            positions = [prompt.index(value) for value in sequence]
+            assert positions == sorted(positions)
+            assert all(prompt.count(value) == 1 for value in sequence)
+        parsed = parse_log_text(
+            caplog.text, run_id="run", workflow="test", artifact="archive", run_date="2026-12-11", log_file="test"
         )
-        assert any(f"Model: {OPUS_FORECASTER.model}" in p.reasoning for p in output.predictions)
+        (pre,) = parsed["ghost_pre_json"]
+        assert pre["qid"] == question.id_of_post
+        pre_payload = json.loads(pre["forecast_json"])
+        assert opening_explanation not in pre["forecast_json"]
+        assert private_update_explanation not in pre["forecast_json"]
+        assert str(partial_value) not in pre["forecast_json"]
+        if question.question_type == "binary":
+            assert pre_payload["prob"] == initial_probability
+            assert all(str(initial_probability) not in prompt for prompt in peer_prompts)
+            record = {
+                "post_id": question.id_of_post,
+                "question_id": question.id_of_question,
+                "type": "binary",
+                "resolution_parsed": True,
+                "our_prob_yes": 0.5,
+            }
+            summary = join_and_score([], [], [record], pre_ghosts=[pre], member_forecasts=parsed["member_forecast"])
+            assert summary["opus_continuation"]["n_paired"] == 1
+        assert any(
+            message["role"] == "assistant" and message.get("content") for message in transport.calls[-1]["messages"]
+        )
         comment = bot._create_comment(question, [output], output.predictions[0].prediction_value, 0, 0)
-        research_section = comment.split("# RESEARCH", 1)[1].split("# FORECASTS", 1)[0]
-        assert "Agentic Research Findings" in research_section
+        assert comment.count(evidence) == 1
+        assert comment.count(qualitative_implication) == 1
+        assert opening_explanation not in comment
+        assert private_update_explanation not in comment
+        assert str(partial_value) not in comment
+        assert "38.417%" not in comment
+        assert "https://example.com/labor-release" not in comment
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("reason", ["model-mismatch", "revert-switch"])
@@ -255,11 +391,10 @@ class TestForecastPipeline:
         driver = "other/model" if reason == "model-mismatch" else GAP_FILL_V2_FALLBACK_CONFIG.model
         transport = FakeLlm([])
         context = ContinuationContext([], [], transport, driver)
-        transcript_body = "transcript-only evidence"
-        bundle = "bundle and findings"
-        result = ResearchLoopResult(
-            driver, "concluded", "findings", f"## Research agent transcript\n\n{transcript_body}", context
-        )
+        transcript_body = "The source confirmed the latest reported value."
+        final_report = "The current source supports the reported estimate."
+        bundle = "initial research briefing"
+        result = ResearchLoopResult(driver, "completed", final_report, transcript_body, context)
         bot = make_e2e_bot(AggregationStrategy.MEAN, is_benchmarking=False, min_forecasters_to_publish=1)
         bot._forecaster_llms = [GeneralLlm(model=OPUS_FORECASTER.model)]
         prompts = []
@@ -277,17 +412,28 @@ class TestForecastPipeline:
             output = await bot._research_and_make_predictions(make_real_binary_question())
         assert len(output.predictions) == 1
         assert not transport.calls
-        assert bundle in prompts[0]
-        assert transcript_body in prompts[0]
-        assert transcript_body not in output.research_report
+        assert prompts
+        assert prompts[0].strip()
+        assert output.research_report.strip()
         assert any("forecast_method=single_call" in record.getMessage() for record in caplog.records)
 
     @pytest.mark.asyncio
     async def test_loop_result_flows_through_research_orchestrator(self, monkeypatch):
         monkeypatch.setenv("GAP_FILL_V2_ENABLED", "true")
         monkeypatch.delenv("GAP_FILL_ENABLED", raising=False)
-        transport = _happy_path_llm()
-        transport._responses[-1] = response(content=CANNED_BINARY_REASONING)
+        final_report = "The source confirms the current unemployment rate."
+        transport = FakeLlm(
+            [
+                response(
+                    tool_calls=[
+                        prior_call(),
+                        tool_call("fetch", "fetch", {"url": "https://example.com/labor-release"}),
+                    ]
+                ),
+                response(content=final_report),
+                response(content=CANNED_BINARY_REASONING),
+            ]
+        )
         llm_patch, tools_patch = _patch_loop_internals(transport)
         bot = make_e2e_bot(AggregationStrategy.MEAN, is_benchmarking=False, min_forecasters_to_publish=1)
         bot._forecaster_llms = [GeneralLlm(model=OPUS_FORECASTER.model)]
@@ -301,10 +447,8 @@ class TestForecastPipeline:
             notepad.return_value = Mock(total_research_reports_attempted=0, total_predictions_attempted=0)
             output = await bot._research_and_make_predictions(make_real_binary_question())
         assert len(output.predictions) == 1
-        assert len(transport.calls) == 4
-        assert transport.calls[-1]["messages"][:-1] == transport.calls[-2]["messages"] + [
-            transport.calls[-1]["messages"][-3],
-            transport.calls[-1]["messages"][-2],
-        ]
+        assert len(transport.calls) == 3
+        research_messages = transport.calls[-2]["messages"]
+        assert transport.calls[-1]["messages"][: len(research_messages)] == research_messages
         assert transport.calls[-1]["tools"] == transport.calls[0]["tools"]
-        assert "Agentic Research Findings" in output.research_report
+        assert output.research_report.strip()

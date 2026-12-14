@@ -21,7 +21,7 @@ import json
 import re
 from collections.abc import AsyncIterator, Callable, Mapping
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -125,9 +125,9 @@ class FakeSession:
                 idx = min(self._call_counts[prefix], len(handler_list) - 1)
                 self._call_counts[prefix] += 1
                 handler = handler_list[idx]
-                if callable(handler):
-                    return handler(params or {})
-                return handler
+                if isinstance(handler, FakeResponse):
+                    return handler
+                return handler(params or {})
         raise AssertionError(f"no handler for URL {url}")
 
     async def close(self) -> None:
@@ -196,7 +196,9 @@ def market_llm(
 
         async def invoke(self, prompt: str) -> str:
             if RANKER_CUE in prompt:
-                return ranking(prompt) if callable(ranking) else ranking
+                if isinstance(ranking, str):
+                    return ranking
+                return ranking(prompt)
             return author
 
     return FakeLlm
@@ -460,13 +462,13 @@ async def fetch_snapshot(
 def market_row(
     title: str,
     *,
-    platform: str = "polymarket",
+    platform: Literal["polymarket", "kalshi", "manifold", "predictit"] = "polymarket",
     tier: str = "same_quantity_other_cut",
     why: str = "same series, adjacent month",
     rules: str = "rules text",
 ) -> MarketMatch:
     return MarketMatch(
-        platform=platform,  # type: ignore[arg-type]
+        platform=platform,
         market_title=title,
         market_url=f"https://example.com/{platform}",
         implied_prob_yes=0.5,

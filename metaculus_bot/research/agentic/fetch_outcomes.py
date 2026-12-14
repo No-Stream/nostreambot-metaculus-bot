@@ -16,7 +16,6 @@ from metaculus_bot.constants import MANTIC_HOST, METACULUS_HOST
 from metaculus_bot.research.image_leads import ImageLead
 from metaculus_bot.research.resolution_fetch_result import LocalKind
 from metaculus_bot.research.resolution_url_scan import is_metaculus_self_ref
-from metaculus_bot.research.source_evidence import SourceExcerpt
 
 _FETCH_LINK_CAP = 25
 
@@ -41,8 +40,8 @@ class PlainFetchResult:
     navigation_only: bool = False
     local_read_refused: bool = False
     image_leads: tuple[ImageLead, ...] = ()
-    evidence_passages: list[SourceExcerpt] | None = None
     source_text: str | None = None
+    local_file: str | None = None
 
 
 class _LinkCollector(HTMLParser):
@@ -90,12 +89,7 @@ _DOCUMENT_NEEDED_MSG = "This URL is a PDF — use read_document(url, ask) to rea
 
 
 def _document_needed_result(current_url: str, content_type: str) -> PlainFetchResult:
-    """The escalate-to-a-document-read outcome, for the three rungs that can reach it.
-
-    ``status="ok"`` with a method the tier map does not carry: nothing has been read yet, so
-    this can never be stamped ``fetched``, but it is not a failure either — the fetch handler
-    reads the method and escalates.
-    """
+    """Signal that fetch should call the document reader before returning an answer."""
     return PlainFetchResult(
         status="ok",
         method=DOCUMENT_NEEDED_METHOD,

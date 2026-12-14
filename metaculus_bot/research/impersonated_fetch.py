@@ -677,18 +677,13 @@ def _pinned_session(resolve_entry: str, hop_timeout_s: float) -> AsyncSession:
         CurlOpt.RESOLVE: [resolve_entry],
         CurlOpt.PROXY: "",
         CurlOpt.NOPROXY: "*",
+        CurlOpt.CAINFO: certifi.where(),
     }
     return AsyncSession(
-        # The concrete profile, never the ``"chrome"`` alias (see the constant). curl-cffi types the
-        # parameter as a Literal of its profile names; the constant is a plain ``str``.
-        impersonate=IMPERSONATE_BROWSER_TARGET,  # pyright: ignore[reportArgumentType]  # profile name held as str
+        impersonate=IMPERSONATE_BROWSER_TARGET,
         allow_redirects=False,
-        # Mirrors ``http_fetch.build_session``'s certifi pinning: trade.gov failed the handshake
-        # against the machine's default store and succeeded against certifi's, so which sources are
-        # reachable was a property of the machine. curl-cffi routes a ``str`` to ``CURLOPT_CAINFO``
-        # and otherwise reads ``REQUESTS_CA_BUNDLE`` / ``CURL_CA_BUNDLE`` from the environment; its
-        # hint says ``bool``, its runtime accepts the path.
-        verify=certifi.where(),  # pyright: ignore[reportArgumentType]  # CA bundle path; the hint is narrower than the runtime
+        # curl-cffi types ``verify`` as ``bool``; set the same CA bundle through libcurl's option.
+        verify=True,
         timeout=hop_timeout_s,
         curl_options=curl_options,
         # The session is single-use and nothing reads its jar. curl-cffi parses every

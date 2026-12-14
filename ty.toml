@@ -1,3 +1,15 @@
-# ty type checker config (secondary checker; basedpyright is primary)
+# Match CI and the minimum supported Python version.
+[environment]
+python-version = "3.12"
+
 [rules]
-unused-type-ignore-comment = "ignore"
+unused-ignore-comment = "error"
+unused-type-ignore-comment = "error"
+redundant-cast = "error"
+blanket-ignore-comment = "error"
+invalid-ignore-comment = "error"
+ignore-comment-unknown-rule = "error"
+division-by-zero = "error"
+possibly-missing-import = "error"
+possibly-unresolved-reference = "error"
+unused-awaitable = "error"

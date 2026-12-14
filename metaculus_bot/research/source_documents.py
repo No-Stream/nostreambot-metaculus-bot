@@ -15,6 +15,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import date, datetime, time
 from io import BytesIO, StringIO
+from pathlib import Path
 from typing import Any, Literal
 from zipfile import BadZipFile, LargeZipFile, ZipFile, ZipInfo
 
@@ -27,6 +28,8 @@ from docx.text.pagebreak import RenderedPageBreak
 from docx.text.paragraph import Paragraph
 from lxml.etree import XMLSyntaxError
 from openpyxl import load_workbook
+from openpyxl.cell.cell import Cell
+from openpyxl.cell.read_only import ReadOnlyCell
 from openpyxl.utils.cell import range_boundaries
 from openpyxl.utils.exceptions import InvalidFileException
 from xlrd.biffh import XLRDError
@@ -162,13 +165,33 @@ def _normalized_mime(content_type: str) -> str:
 
 
 def is_local_source(body: bytes, content_type: str) -> bool:
-    """Recognize a supported local container from a short signature or MIME value."""
-    mime = _normalized_mime(content_type)
-    if mime in _ZIP_MIMES or mime in {_XLSX_MIME, _XLSM_MIME, _DOCX_MIME, _XLS_MIME}:
-        return True
-    if mime == "application/msword":
-        return True
+    """Recognize a container by its bytes even when the declared media type is misleading."""
+    del content_type
     return body.startswith(_OLE_MAGIC) or _has_zip_signature(body)
+
+
+def local_source_kind(path: Path, content_type: str) -> Literal["archive", "workbook", "word"] | None:
+    """Identify a local container by signature and bounded ZIP directory metadata."""
+    with path.open("rb") as stream:
+        signature = stream.read(8)
+    mime = _normalized_mime(content_type)
+    if signature.startswith(_OLE_MAGIC):
+        return "word" if mime == "application/msword" else "workbook"
+    if not _has_zip_signature(signature):
+        return None
+    try:
+        with ZipFile(path) as archive:
+            infos = archive.infolist()
+            if len(infos) > LOCAL_SOURCE_MAX_ENTRIES:
+                return "archive"  # The bounded preview reports the limit after publication.
+            names = {info.filename for info in infos}
+    except (BadZipFile, LargeZipFile, EOFError):
+        return "archive"
+    if "[Content_Types].xml" in names and "xl/workbook.xml" in names:
+        return "workbook"
+    if "[Content_Types].xml" in names and "word/document.xml" in names:
+        return "word"
+    return "archive"
 
 
 def parse_source(body: bytes, content_type: str) -> ParsedSource:
@@ -296,13 +319,39 @@ def _validate_office_package(body: bytes, budget: _ReadBudget, *, expected_root:
         raise SourceReadError(f"malformed office package: {error}") from error
 
 
-def _parse_archive(body: bytes, *, budget: _ReadBudget) -> ParsedSource:
+def _describe_member(info: ZipInfo) -> SourceMember:
+    kind = _kind_for_suffix(_suffix(info.filename))
+    if info.is_dir():
+        return SourceMember(
+            info.filename, info.file_size, readable=False, kind="directory", reason="directory has no file content"
+        )
+    if kind is None:
+        return SourceMember(info.filename, info.file_size, readable=False, reason="Use Python to inspect this member")
+    return SourceMember(info.filename, info.file_size, readable=True, kind=kind)
+
+
+def archive_preview(path: Path, member: str | None) -> ParsedSource:
+    return _parse_archive(path, budget=_ReadBudget(), member=member, inventory_only=member is None)
+
+
+def _parse_archive(
+    body: bytes | Path, *, budget: _ReadBudget, member: str | None = None, inventory_only: bool = False
+) -> ParsedSource:
     sections: list[SourceSection] = []
     members: list[SourceMember] = []
     notices: list[str] = []
     try:
-        with ZipFile(BytesIO(body)) as archive:
+        with ZipFile(BytesIO(body) if isinstance(body, bytes) else body) as archive:
             infos = _register_zip(archive, budget, label="archive")
+            if inventory_only:
+                return ParsedSource(
+                    "archive",
+                    (),
+                    tuple(_describe_member(i) for i in infos),
+                    (),
+                )
+            if member is not None:
+                infos = [i for i in infos if i.filename == member]
             _parse_archive_entries(
                 archive,
                 infos,
@@ -628,18 +677,18 @@ def _format_xlsx_cell(value_cell: Any, formula_cell: Any) -> tuple[str, bool]:
     return f"{_format_openpyxl_value(value_cell)} [cached result]", True
 
 
-def _format_openpyxl_value(cell: object) -> str:
-    value = cell.value  # type: ignore[attr-defined]
+def _format_openpyxl_value(cell: Cell | ReadOnlyCell) -> str:
+    value = cell.value
     if value is None:
         return "[blank]"
-    if cell.data_type == "e":  # type: ignore[attr-defined]
+    if cell.data_type == "e":
         return f"[Excel error: {_safe_cell_text(str(value))}]"
     if isinstance(value, (datetime, date, time)):
         return value.isoformat()
     if isinstance(value, bool):
         return str(value)
     if isinstance(value, (int, float)):
-        return _format_number(value, cell.number_format)  # type: ignore[attr-defined]
+        return _format_number(value, cell.number_format)
     return _safe_cell_text(str(value))
 
 
@@ -785,7 +834,7 @@ def _render_word_container(content: Iterable[Paragraph | Table], budget: _ReadBu
     lines: list[str] = []
     paragraph_number = 0
     table_number = 0
-    for item in content:  # type: ignore[union-attr]
+    for item in content:
         if isinstance(item, Paragraph):
             paragraph_number += 1
             text, omissions = _paragraph_text(item)
@@ -801,7 +850,7 @@ def _render_word_container(content: Iterable[Paragraph | Table], budget: _ReadBu
 
 def _render_word_table(table: Table, label: str, budget: _ReadBudget) -> list[str]:
     lines: list[str] = []
-    for row_number, row in enumerate(table.rows, start=1):  # type: ignore[attr-defined]
+    for row_number, row in enumerate(table.rows, start=1):
         budget.add_cells(len(row.cells))
         for column_number, cell in enumerate(row.cells, start=1):
             cell_label = f"{label} row {row_number} cell {column_number}"

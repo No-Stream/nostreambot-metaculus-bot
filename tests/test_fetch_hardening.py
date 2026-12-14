@@ -72,7 +72,7 @@ def test_is_retryable_for_unrelated_exception():
 def test_is_retryable_handles_httperror_without_response():
     """When the chain has no response anywhere, treat as non-retryable (fail-fast)."""
     err = requests.HTTPError("no response attached")
-    err.response = None  # type: ignore[assignment]
+    err.response = None
     assert fetch_hardening._is_retryable(err) is False
 
 

@@ -22,7 +22,10 @@ from forecasting_tools import (
     structure_output,
 )
 from forecasting_tools.data_models.binary_report import BinaryPrediction
+from forecasting_tools.data_models.forecast_report import ForecastReport
 
+from main import TemplateForecaster
+from metaculus_bot.aggregation_strategies import AggregationStrategy
 from metaculus_bot.prompts import binary_prompt, multiple_choice_prompt, numeric_prompt
 from metaculus_bot.structured_output_schema import NumericStructured, parse_structured_block
 
@@ -168,10 +171,6 @@ async def test_free_model_structured_output_parseable():
 @pytest.mark.live
 @skip_no_key
 async def test_full_pipeline_single_question_free_model():
-    from forecasting_tools.data_models.forecast_report import ForecastReport
-
-    from main import TemplateForecaster
-    from metaculus_bot.aggregation_strategies import AggregationStrategy
 
     llm = _make_llm()
 

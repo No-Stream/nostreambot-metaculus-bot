@@ -10,6 +10,7 @@ parser-compatibility check that runs the live parsing.py regexes.
 
 import json
 import math
+from pathlib import Path
 from typing import ClassVar
 
 import pytest
@@ -28,6 +29,13 @@ from metaculus_bot.constants import (
     FORECASTS_SECTION_CHAR_LIMIT,
     RESEARCH_SECTION_CHAR_LIMIT,
     SUMMARY_SECTION_CHAR_LIMIT,
+)
+from metaculus_bot.performance_analysis.parsing import (
+    parse_forecaster_model_map,
+    parse_per_model_forecasts,
+    parse_per_model_numeric_percentiles,
+    parse_per_model_reasoning_text,
+    parse_stacked_marker,
 )
 from metaculus_bot.prompts import SUMMARIZER_SOFT_FAIL_BANNER
 from metaculus_bot.research.provider_diagnostics import PROVIDER_DIAGNOSTICS_HEADER
@@ -656,7 +664,6 @@ class TestParserCompatibility:
         )
 
     def test_parse_per_model_forecasts_survives_trim(self) -> None:
-        from metaculus_bot.performance_analysis.parsing import parse_per_model_forecasts
 
         comment = self._comment()
         assert len(comment) > COMMENT_CHAR_LIMIT
@@ -673,7 +680,6 @@ class TestParserCompatibility:
         )
 
     def test_parse_stacked_marker_survives_trim(self) -> None:
-        from metaculus_bot.performance_analysis.parsing import parse_stacked_marker
 
         for flag in (True, False):
             comment = self._comment(stacked=flag)
@@ -689,7 +695,6 @@ class TestParserCompatibility:
         # attribution silently would be a regression; missing some
         # rationales entirely is acceptable and already handled by
         # anonymized fallback in the parser.
-        from metaculus_bot.performance_analysis.parsing import parse_forecaster_model_map
 
         comment = self._comment()
         trimmed = trim_comment(comment)
@@ -723,8 +728,6 @@ class TestAgainstRealHistoricalData:
 
     def _load_real_comments(self) -> list[str]:
         """Return only the string comment_text values from the Q2 dataset."""
-        import json
-        from pathlib import Path
 
         path = Path(__file__).parent.parent / "scratch" / "analysis_2026-04" / "performance_data.json"
         if not path.exists():
@@ -746,11 +749,6 @@ class TestAgainstRealHistoricalData:
         parser output on the re-trimmed version should not REGRESS vs. the
         stored version.
         """
-        from metaculus_bot.performance_analysis.parsing import (
-            parse_forecaster_model_map,
-            parse_per_model_forecasts,
-            parse_stacked_marker,
-        )
 
         comments = self._load_real_comments()
         assert comments, "precondition: some real comments must exist"
@@ -770,10 +768,6 @@ class TestAgainstRealHistoricalData:
     def test_inflated_real_comment_still_parses_after_trim(self) -> None:
         """Take a real comment, inflate it past the limit, and confirm the
         trim preserves everything the parsers need."""
-        from metaculus_bot.performance_analysis.parsing import (
-            parse_per_model_forecasts,
-            parse_stacked_marker,
-        )
 
         comments = self._load_real_comments()
 
@@ -828,10 +822,6 @@ class TestAgainstRealHistoricalData:
         forecasts and STACKED marker that residual analysis depends on. This is
         the closest thing to a production replay without spending API credits.
         """
-        from metaculus_bot.performance_analysis.parsing import (
-            parse_per_model_forecasts,
-            parse_stacked_marker,
-        )
 
         comments = self._load_real_comments()
         assert comments, "precondition: some real comments must exist"
@@ -886,9 +876,6 @@ class TestAgainstCheckedInMiniComments:
     """
 
     def _load_mini_comments(self) -> list[str]:
-        from pathlib import (
-            Path,  # HARNESS-SCAN-EXEMPT-function-level-import  # matches this file's local style
-        )
 
         path = Path(__file__).parent / "data" / "performance_comments_mini.jsonl"
         with path.open() as f:
@@ -896,10 +883,6 @@ class TestAgainstCheckedInMiniComments:
         return [rec["comment_text"] for rec in records if isinstance(rec.get("comment_text"), str)]
 
     def test_inflated_mini_comments_hold_invariant_and_parse(self) -> None:
-        from metaculus_bot.performance_analysis.parsing import (
-            parse_per_model_forecasts,
-            parse_stacked_marker,
-        )
 
         comments = self._load_mini_comments()
         assert comments, "precondition: checked-in miniature must contain comments"
@@ -1002,11 +985,6 @@ class TestRationaleBlockAwareTrim:
     """An over-budget FORECASTS section keeps every block's Model: line + JSON block."""
 
     def test_all_six_model_lines_and_blocks_survive(self) -> None:
-        from metaculus_bot.performance_analysis.parsing import (
-            parse_forecaster_model_map,
-            parse_per_model_numeric_percentiles,
-            parse_per_model_reasoning_text,
-        )
 
         rationales = _rationales_section(prose_tokens=1500)  # ~145k, well over budget
         assert len(rationales) > FORECASTS_SECTION_CHAR_LIMIT
@@ -1085,10 +1063,6 @@ class TestStackerCombinedBlockTrim:
         return [(10.0, base), (50.0, base + 10.0), (90.0, base + 20.0)]
 
     def test_each_base_model_keeps_own_line_and_block_after_trim(self) -> None:
-        from metaculus_bot.performance_analysis.parsing import (
-            parse_per_model_numeric_percentiles,
-            parse_per_model_reasoning_text,
-        )
 
         # ~130k across 4 sub-blocks — large enough that the pre-fix single-body
         # trim would cut off a later base model's Model: line and orphan its
@@ -1134,11 +1108,6 @@ class TestFullCommentPreservesAttribution:
     """End-to-end: a >150k raw comment trims to under the ceiling with attribution intact."""
 
     def test_within_budgets_and_fully_parseable(self) -> None:
-        from metaculus_bot.performance_analysis.parsing import (
-            parse_forecaster_model_map,
-            parse_per_model_forecasts,
-            parse_per_model_numeric_percentiles,
-        )
 
         bullets = "\n".join(f"*Forecaster {i} ({m})*: Median: {100 + i}" for i, m in _RATIONALE_MODELS)
         raw_summary = f"## Report 1 Summary\n### Forecasts\n{bullets}\n\n### Research Summary\n_stub_"

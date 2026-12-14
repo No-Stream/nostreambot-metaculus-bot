@@ -17,8 +17,8 @@ from metaculus_bot.llm_configs import OPUS_FORECASTER
 from metaculus_bot.llm_retry import invoke_with_broad_retry
 from metaculus_bot.member_forecast import continuation_cache_usage
 from metaculus_bot.research.agentic import python_tool
-from metaculus_bot.research.agentic.python_tool import PythonWorkspace
 from metaculus_bot.research.agentic.types import ContinuationContext, ToolOutcome
+from metaculus_bot.research.workspace import PythonWorkspace
 from metaculus_bot.time_budget import QuestionTimeBudget
 from tests.agentic_fakes import FakeLlm, response, tool_call
 from tests.pipeline_test_helpers import make_e2e_bot, make_real_binary_question
@@ -41,7 +41,6 @@ class TestContinuationCacheTelemetry:
     @pytest.mark.asyncio
     @pytest.mark.parametrize("failure", ["python_cap", "step_cap", "wall"])
     async def test_limits_and_timeout_trigger_fallback(self, failure, monkeypatch):
-        monkeypatch.setattr(python_tool, "namespaces_available", lambda: False)
         temp_dir = tempfile.TemporaryDirectory()
         directory = Path(temp_dir.name)
         workspace = PythonWorkspace(directory)
@@ -82,7 +81,7 @@ class TestContinuationCacheTelemetry:
             if failure == "python_cap":
                 assert run_python.await_count == CONTINUATION_MAX_PYTHON_CALLS
         finally:
-            context.cleanup()
+            await context.cleanup()
         assert not directory.exists()
 
     @pytest.mark.asyncio
@@ -113,12 +112,17 @@ class TestContinuationCacheTelemetry:
     @pytest.mark.asyncio
     @pytest.mark.parametrize("with_file", [True, False])
     async def test_python_turn_replays_thinking_and_accumulates_usage(self, tmp_path, with_file):
-        (tmp_path / "data.csv").write_text("2\n3\n")
+        workspace = PythonWorkspace(tmp_path)
         calls = []
         tool_schema = [{"name": "run_python"}]
-        arguments: dict[str, Any] = {"code": "print(sum(map(int, open('data.csv'))))" if with_file else "print(2 + 3)"}
+        code = "print(2 + 3)"
+        values = (2, 3)
         if with_file:
-            arguments["input_files"] = ["data.csv"]
+            body = "\n".join(map(str, values)).encode() + b"\n"
+            filename = workspace.save("https://example.com/data.csv", body, "text/csv")
+            assert filename is not None
+            code = f"print(sum(map(int, open({filename!r}))))"
+        arguments: dict[str, Any] = {"code": code}
         thinking = [{"type": "thinking", "thinking": "reason", "signature": "signed"}]
 
         async def llm_call(messages, tools_json):
@@ -144,7 +148,7 @@ class TestContinuationCacheTelemetry:
             tool_schema,
             llm_call,
             "driver",
-            workspace=PythonWorkspace(tmp_path, {"data.csv": "https://example.com/data"}),
+            workspace=workspace,
         )
         usage = {"cache_read_tokens": 0, "cache_write_tokens": 0}
         token = continuation_cache_usage.set(usage)
@@ -152,10 +156,11 @@ class TestContinuationCacheTelemetry:
             assert await ContinuationForecaster("driver", context).invoke("question") == "forecast"
         finally:
             continuation_cache_usage.reset(token)
+            await context.cleanup()
         assert all(tools is tool_schema for _, tools in calls)
         assert calls[1][0][-2]["thinking_blocks"] == thinking
         assert calls[1][0][-1]["tool_call_id"] == "c1"
-        assert calls[1][0][-1]["content"].splitlines()[-1] == "5"
+        assert calls[1][0][-1]["content"].splitlines()[-1] == str(sum(values))
         assert usage["cache_read_tokens"] == 6
 
     @pytest.mark.asyncio
@@ -261,6 +266,7 @@ class TestContinuationRetry:
 
         monkeypatch.setattr("metaculus_bot.forecaster.CONTINUATION_MAX_STEPS", 2)
         calls = 0
+        wrapper_invocations = 0
 
         async def transport(messages, tools_json):
             nonlocal calls
@@ -269,9 +275,13 @@ class TestContinuationRetry:
                 raise RuntimeError("transient")
             return response(tool_calls=[tool_call(str(calls), "fetch", {})])
 
+        async def invoke_continuation():
+            nonlocal wrapper_invocations
+            wrapper_invocations += 1
+            return await forecaster.invoke("question")
+
         forecaster = ContinuationForecaster("driver", ContinuationContext([], [], transport, "driver"))
         with pytest.raises(ValueError, match=r".+"):
-            await invoke_with_broad_retry(
-                lambda: forecaster.invoke("question"), wall_timeout=10, label="test", backoffs=(0,)
-            )
+            await invoke_with_broad_retry(invoke_continuation, wall_timeout=10, label="test", backoffs=(0, 0, 0))
         assert calls == 3
+        assert wrapper_invocations == 2

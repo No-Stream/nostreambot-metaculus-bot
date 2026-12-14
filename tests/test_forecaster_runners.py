@@ -795,7 +795,8 @@ class TestPerBinBranch:
 
         assert discrete_vote is None
         assert prompt.call_args.args[0] is question  # the view of a numeric question is the question itself
-        grid = extract.await_args.args[1]  # type: ignore[union-attr]
+        assert extract.await_args is not None
+        grid = extract.await_args.args[1]
         assert grid.keys == (*(str(count) for count in range(11)), PMF_ABOVE_RANGE_KEY)
 
         heights = cdf_heights(result.prediction_value)

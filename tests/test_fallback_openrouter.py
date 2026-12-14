@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import threading
 import time
@@ -21,11 +22,15 @@ from metaculus_bot.credit_telemetry import (
     reset_donated_key_state_cache,
 )
 from metaculus_bot.fallback_openrouter import (
+    _DEPRECATION_ALERTS,
     DONATED_KEY_PROVIDERS,
     FallbackOpenRouterLlm,
     MultimodalLlm,
     MultimodalPrompt,
+    _record_deprecation_if_matched,
     build_llm_with_openrouter_fallback,
+    check_deprecation_alerts_and_exit,
+    clear_deprecation_alerts,
     get_credit_key_fallback_count,
     get_donated_404_fallback_count,
     get_generic_key_fallback_count,
@@ -1047,11 +1052,6 @@ class TestDeprecationTripwire:
 
     def test_records_deprecation_404(self) -> None:
         """A canonical OpenRouter deprecation 404 is recorded with model + msg."""
-        from metaculus_bot.fallback_openrouter import (
-            _DEPRECATION_ALERTS,
-            _record_deprecation_if_matched,
-            clear_deprecation_alerts,
-        )
 
         clear_deprecation_alerts()
         msg = "Grok 4.1 Fast is deprecated. xAI recommends switching to Grok 4.3"
@@ -1062,11 +1062,6 @@ class TestDeprecationTripwire:
 
     def test_does_not_record_unrelated_error(self) -> None:
         """Plain 401/429/etc. don't match — false positives turn CI red without cause."""
-        from metaculus_bot.fallback_openrouter import (
-            _DEPRECATION_ALERTS,
-            _record_deprecation_if_matched,
-            clear_deprecation_alerts,
-        )
 
         clear_deprecation_alerts()
         for msg in (
@@ -1083,11 +1078,6 @@ class TestDeprecationTripwire:
 
     def test_check_exits_on_populated_list(self) -> None:
         """Tripwire fires sys.exit(1) when at least one deprecation was seen."""
-        from metaculus_bot.fallback_openrouter import (
-            _record_deprecation_if_matched,
-            check_deprecation_alerts_and_exit,
-            clear_deprecation_alerts,
-        )
 
         clear_deprecation_alerts()
         _record_deprecation_if_matched("x-ai/grok-4.1-fast", "Grok 4.1 Fast is deprecated.")
@@ -1098,10 +1088,6 @@ class TestDeprecationTripwire:
 
     def test_check_returns_silently_on_empty(self) -> None:
         """No deprecation observed → tripwire is a no-op (run completes cleanly)."""
-        from metaculus_bot.fallback_openrouter import (
-            check_deprecation_alerts_and_exit,
-            clear_deprecation_alerts,
-        )
 
         clear_deprecation_alerts()
         # Must not raise SystemExit
@@ -1313,8 +1299,6 @@ class TestFallbackAccountingConcurrency:
     @pytest.mark.asyncio
     async def test_blocking_probe_does_not_stall_the_event_loop(self) -> None:
         """A slow probe must not prevent other tasks from making progress."""
-        import asyncio
-        import time
 
         ticks: list[int] = []
 
@@ -1346,7 +1330,6 @@ class TestFallbackAccountingConcurrency:
 
         Guards the trap in the fix itself: the accounting has to run on the event loop.
         """
-        import asyncio
 
         def _drained() -> DonatedKeyState:
             return DonatedKeyState.DRAINED

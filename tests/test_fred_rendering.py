@@ -144,11 +144,18 @@ class TestFetchFredData:
 
     def test_fred_exception_returns_empty_string(self) -> None:
         with patch("metaculus_bot.research.fred_rendering.Fred") as mock_fred_class:
-            mock_fred_class.return_value.get_series.side_effect = Exception("API error")
+            mock_fred_class.return_value.get_series.side_effect = ValueError("API error")
 
             result = _fetch_fred_data("INVALID", "fake_api_key")
 
         assert result == ""
+
+    def test_unexpected_programming_error_propagates(self) -> None:
+        with patch("metaculus_bot.research.fred_rendering.Fred") as mock_fred_class:
+            mock_fred_class.return_value.get_series.side_effect = RuntimeError("broken renderer")
+
+            with pytest.raises(RuntimeError):
+                _fetch_fred_data("UNRATE", "fake_api_key")
 
     @pytest.mark.parametrize(
         ("status", "body", "error"),

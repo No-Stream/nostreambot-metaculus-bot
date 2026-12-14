@@ -1,0 +1,136 @@
+"""One directory per question. Programs share files and a per-question interpreter."""
+
+from __future__ import annotations
+
+import asyncio
+import mimetypes
+import re
+from contextvars import ContextVar
+from dataclasses import dataclass, field
+from pathlib import Path
+from tempfile import NamedTemporaryFile, TemporaryDirectory
+from typing import Any
+from urllib.parse import urlparse
+
+from metaculus_bot.constants import (
+    LOCAL_SOURCE_READ_CHUNK_BYTES,
+    PYTHON_OUTPUT_LIMIT,
+    RESEARCH_FILE_BYTES,
+    RESEARCH_INPUT_BYTES,
+)
+
+
+@dataclass
+class PythonWorkspace:
+    path: Path
+    sources: dict[str, str] = field(default_factory=dict)
+    max_result_chars: int = PYTHON_OUTPUT_LIMIT
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    latest: dict[str, str] = field(default_factory=dict)
+    dates: dict[str, str] = field(default_factory=dict)
+    failures: dict[str, str] = field(default_factory=dict)
+    preview_errors: dict[str, str] = field(default_factory=dict)
+    content_types: dict[str, str] = field(default_factory=dict)
+    used: int = 0
+    output_count: int = 0
+    process: asyncio.subprocess.Process | None = None
+    spill_path: Path | None = None
+
+    async def aclose(self) -> None:
+        process, self.process = self.process, None
+        if process is not None and process.returncode is None:
+            process.kill()
+            if process.stdout is not None:
+                await process.stdout.read()
+            await process.wait()
+
+    def __post_init__(self) -> None:
+        for name in ("work", "inputs", "outputs"):
+            (self.path / name).mkdir(parents=True, exist_ok=True)
+
+    @property
+    def cwd(self) -> Path:
+        return self.path / "work"
+
+    def save(self, url: str, body: bytes, content_type: str = "", filename: str | None = None) -> str | None:
+        if len(body) > min(RESEARCH_FILE_BYTES, RESEARCH_INPUT_BYTES - self.used):
+            self.failures[url] = "File exceeds remaining download space"
+            return None
+        return self.publish(url, body, content_type, filename=filename)
+
+    def publish(
+        self, url: str, data: bytes | Path, content_type: str, *, date: str = "", filename: str | None = None
+    ) -> str:
+        stem = re.sub(r"[^\w.-]", "_", filename or Path(urlparse(url).path).name)[-72:] or "source"
+        name = f"../inputs/{len(self.sources) + 1}-{stem}"
+        if not Path(name).suffix:
+            name += mimetypes.guess_extension(content_type.partition(";")[0].strip().lower()) or ".bin"
+        target = self.cwd / name
+        if isinstance(data, bytes):
+            target.write_bytes(data)
+        else:
+            data.rename(target)
+        self.used += target.stat().st_size
+        self.sources[name] = url
+        self.latest[url] = name
+        self.dates[name] = date
+        self.content_types[name] = content_type
+        self.failures.pop(url, None)
+        return name
+
+    async def stage(self, resp: Any, url: str) -> Path | None:
+        """Reserve streamed bytes until the caller publishes or discards them."""
+        self.failures.pop(url, None)
+        with NamedTemporaryFile(dir=self.path, delete=False) as stream:
+            partial = Path(stream.name)
+            reserved = 0
+            complete = False
+            try:
+                async for chunk in resp.content.iter_chunked(LOCAL_SOURCE_READ_CHUNK_BYTES):
+                    if reserved + len(chunk) > RESEARCH_FILE_BYTES:
+                        self.failures[url] = f"Download exceeded the file limit of {RESEARCH_FILE_BYTES} bytes."
+                        return None
+                    if self.used + len(chunk) > RESEARCH_INPUT_BYTES:
+                        self.failures[url] = f"Download exceeded the workspace limit of {RESEARCH_INPUT_BYTES} bytes."
+                        return None
+                    reserved += len(chunk)
+                    self.used += len(chunk)
+                    stream.write(chunk)
+                stream.flush()
+                complete = True
+                return partial
+            finally:
+                if not complete:
+                    self.failures.setdefault(url, "Download interrupted. No partial file saved.")
+                    self.discard(partial, reserved)
+
+    def discard(self, path: Path, reserved: int | None = None) -> None:
+        self.used -= path.stat().st_size if reserved is None else reserved
+        path.unlink()
+
+    def publish_staged(self, url: str, path: Path, content_type: str, *, date: str = "") -> str:
+        self.used -= path.stat().st_size
+        return self.publish(url, path, content_type, date=date)
+
+    async def download(self, resp: Any, url: str, content_type: str) -> Path | None:
+        path = await self.stage(resp, url)
+        if path is None:
+            return None
+        name = self.publish_staged(url, path, content_type, date=resp.headers.get("Last-Modified", ""))
+        return self.cwd / name
+
+    def inventory(self) -> str:
+        if not self.sources:
+            return ""
+        return "\n\nFiles ready for Python (read-only)\n" + "\n".join(
+            f"{name} ({(self.cwd / name).stat().st_size} bytes) {url} {self.dates[name]}".rstrip()
+            for name, url in self.sources.items()
+        )
+
+
+workspace: ContextVar[PythonWorkspace] = ContextVar("python_workspace")
+
+
+def new_workspace() -> tuple[TemporaryDirectory[str], PythonWorkspace]:
+    directory = TemporaryDirectory(prefix="research-")
+    return directory, PythonWorkspace(Path(directory.name))

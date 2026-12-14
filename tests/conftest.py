@@ -16,8 +16,10 @@ from litellm.litellm_core_utils.logging_worker import GLOBAL_LOGGING_WORKER
 # checkout is fine. See `_block_native_egress` for why the guard needs this class specifically.
 from playwright._impl._browser_type import BrowserType as PlaywrightBrowserType
 
+from metaculus_bot.llm_configs import PARSER_LLM, RESEARCHER_LLM, SUMMARIZER_LLM
 from metaculus_bot.publish_gate import reset_publish_skipped_closed
 from metaculus_bot.publish_hardening import reset_publish_attempt_failures
+from metaculus_bot.research import gemini_search as gsp
 from metaculus_bot.research import page_digest
 from metaculus_bot.research.degradation_views import reset_run_degradation_counters
 from metaculus_bot.research.fetch_ladder import run_cache
@@ -464,7 +466,6 @@ def _clear_gemini_client_cache():
     cost is negligible — leaving the autouse global is the simpler,
     safer choice.
     """
-    from metaculus_bot.research import gemini_search as gsp
 
     gsp._cached_client_for_key.cache_clear()
     yield
@@ -479,14 +480,21 @@ def _stop_litellm_logging_worker() -> Iterator[None]:
     loop without cancelling leftover tasks, so a sync test driving the CLI strands the worker's
     ``_worker_loop`` task on an open loop. When that loop is closed later, the pending coroutine's
     garbage collection raises ``RuntimeError: Event loop is closed`` into an unrelated test.
-    Async tests need nothing: pytest-asyncio's runner already cancelled the task (``done()``).
+    Async tests may leave a completed task reference after pytest-asyncio closes its loop; a closed
+    loop cannot run ``stop()``, so teardown clears that completed reference directly.
     ``_bound_loop`` is private; litellm's public ``stop()`` is a coroutine and needs that loop.
     """
     yield
     worker_task = GLOBAL_LOGGING_WORKER._worker_task
     worker_loop = GLOBAL_LOGGING_WORKER._bound_loop
-    if worker_task is not None and not worker_task.done() and worker_loop is not None and not worker_loop.is_closed():
-        worker_loop.run_until_complete(GLOBAL_LOGGING_WORKER.stop())
+    if worker_task is not None:
+        assert worker_loop is not None
+        if worker_loop.is_closed():
+            assert worker_task.done()
+            GLOBAL_LOGGING_WORKER._worker_task = None
+        else:
+            worker_loop.run_until_complete(GLOBAL_LOGGING_WORKER.stop())
+            assert worker_task.done()
 
 
 def _zero_alertable_counters() -> None:
@@ -514,7 +522,6 @@ def _isolate_alertable_counters() -> Iterator[None]:
 @pytest.fixture
 def test_llms():
     """Shared LLM config with a mock default and real parser/researcher/summarizer."""
-    from metaculus_bot.llm_configs import PARSER_LLM, RESEARCHER_LLM, SUMMARIZER_LLM
 
     return {
         "default": MagicMock(),

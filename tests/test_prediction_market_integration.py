@@ -47,6 +47,16 @@ from unittest.mock import MagicMock, patch
 import aiohttp
 import pytest
 
+from metaculus_bot.research import prediction_market as pmp
+from metaculus_bot.research.market_retrieval.venues import (
+    kalshi_event_match,
+    kalshi_prefetch_events,
+    manifold_search,
+    polymarket_search,
+    predictit_market_match,
+    predictit_prefetch,
+)
+
 pytestmark = [pytest.mark.integration, pytest.mark.allow_network]
 
 # Canned completions for the two LLM stages, in the shapes their parsers accept. The ranker
@@ -99,7 +109,6 @@ def _build_integration_question() -> MagicMock:
 @pytest.mark.asyncio
 @pytest.mark.skipif(not os.getenv("RUN_INTEGRATION_TESTS"), reason=_SKIP_REASON)
 async def test_polymarket_real_search_returns_parseable_response():
-    from metaculus_bot.research.market_retrieval.venues import polymarket_search
 
     async with aiohttp.ClientSession() as session:
         try:
@@ -136,7 +145,6 @@ async def test_polymarket_real_search_returns_parseable_response():
 @pytest.mark.asyncio
 @pytest.mark.skipif(not os.getenv("RUN_INTEGRATION_TESTS"), reason=_SKIP_REASON)
 async def test_manifold_real_search_returns_parseable_response():
-    from metaculus_bot.research.market_retrieval.venues import manifold_search
 
     async with aiohttp.ClientSession() as session:
         try:
@@ -176,7 +184,6 @@ async def test_manifold_search_term_is_still_a_strict_conjunction():
     token that appears in no market zeroes the result, while reordering present tokens does
     not. A relevance floor would behave the opposite way.
     """
-    from metaculus_bot.research.market_retrieval.venues import manifold_search
 
     async with aiohttp.ClientSession() as session:
         try:
@@ -200,7 +207,6 @@ async def test_manifold_search_term_is_still_a_strict_conjunction():
 @pytest.mark.asyncio
 @pytest.mark.skipif(not os.getenv("RUN_INTEGRATION_TESTS"), reason=_SKIP_REASON)
 async def test_kalshi_real_prefetch_and_search_returns_parseable_response():
-    from metaculus_bot.research.market_retrieval.venues import kalshi_event_match, kalshi_prefetch_events
 
     async with aiohttp.ClientSession() as session:
         try:
@@ -257,7 +263,6 @@ async def test_predictit_real_prefetch_and_search_returns_parseable_response():
     """PredictIt's /marketdata/all/ is free + no-auth. Assert the schema
     (top-level `markets` list, contracts carrying `lastTradePrice`) and that a
     every market becomes a candidate row. Schema breaks fail loud; transient errors skip."""
-    from metaculus_bot.research.market_retrieval.venues import predictit_market_match, predictit_prefetch
 
     async with aiohttp.ClientSession() as session:
         try:
@@ -300,7 +305,6 @@ async def test_predictit_real_prefetch_and_search_returns_parseable_response():
 @pytest.mark.asyncio
 @pytest.mark.skipif(not os.getenv("RUN_INTEGRATION_TESTS"), reason=_SKIP_REASON)
 async def test_full_orchestrator_against_real_apis():
-    from metaculus_bot.research import prediction_market as pmp
 
     q = _build_integration_question()
     pmp._reset_session_caches()

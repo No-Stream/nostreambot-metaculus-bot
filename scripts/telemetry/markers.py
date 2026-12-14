@@ -148,6 +148,19 @@ MARKER_SPECS: list[MarkerSpec] = [
         qid_kind=QID_KIND_QUESTION_ID,  # value_extraction.py emits question.id_of_question
     ),
     MarkerSpec(
+        "research_session",
+        re.compile(
+            r"(?:question=(?P<question>\S+)\s+)?RESEARCH_SESSION:\s+model=(?P<model>\S+)\s+stop=(?P<stop>\S+)\s+pre=(?P<pre>\S+)"
+            r"\s+steps=(?P<steps>\S+)\s+tool_calls=(?P<tool_calls>\S+)"
+            r"\s+searches=(?P<searches>\S+)\s+fetches=(?P<fetches>\S+)\s+rendered=(?P<rendered>\S+)"
+            r"\s+reads=(?P<reads>\S+)\s+dup_tool_calls=(?P<dup_tool_calls>\S+)"
+            r"\s+wall_s=(?P<wall_s>\S+)\s+python_calls=(?P<python_calls>\S+)"
+            r"\s+cache_read_tokens=(?P<cache_read_tokens>\S+)\s+cache_write_tokens=(?P<cache_write_tokens>\S+)"
+            r"\s+fallback_config=(?P<fallback_config>\S+)\s+error=(?P<error>.*)"
+        ),
+        qid_kind=QID_KIND_POST_ID,
+    ),
+    MarkerSpec(
         "gap_fill_v2",
         # Why: optional tail groups keep pre-branch logs harvestable. Receipt: docs/telemetry_markers.md "GAP_FILL_V2".
         re.compile(
@@ -493,12 +506,13 @@ MARKER_SPECS: list[MarkerSpec] = [
             r"\s+qtype=(?P<qtype>\S+)\s+raw=(?P<raw>\S+)\s+published=(?P<published>\S+)"
             r"(?:\s+oor_low=(?P<oor_low>\S+)\s+oor_high=(?P<oor_high>\S+))?"
             r"(?:\s+elicitation=(?P<elicitation>\S+))?"
+            r"(?:\s+stated_tails=(?P<stated_tails>\S+))?"
             r"(?:\s+forecast_method=(?P<forecast_method>\S+))?"
             r"(?:\s+cache_read_tokens=(?P<cache_read_tokens>\S+)"
             r"\s+cache_write_tokens=(?P<cache_write_tokens>\S+))?"
         ),
         qid_kind=QID_KIND_QUESTION_ID,  # every emitter passes question.id_of_question
-        raw_fields=frozenset({"raw", "published"}),
+        raw_fields=frozenset({"raw", "published", "stated_tails"}),
     ),
     MarkerSpec(
         "percentile_roundtrip",

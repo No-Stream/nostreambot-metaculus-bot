@@ -8,6 +8,7 @@ from typing import Any
 
 import httpx
 import litellm.exceptions
+import openai
 from forecasting_tools import GeneralLlm
 
 from metaculus_bot.constants import (
@@ -473,7 +474,7 @@ class FallbackOpenRouterLlm(MultimodalLlm):
             else None
         )
 
-    async def invoke(self, prompt: Any, system_prompt: str | None = None) -> str:  # type: ignore[override]
+    async def invoke(self, prompt: Any, system_prompt: str | None = None) -> str:
         """Try the donated key, then the personal key when the failure is key-scoped.
 
         ``system_prompt`` is threaded through both key paths, so it survives a fallback unchanged
@@ -483,7 +484,7 @@ class FallbackOpenRouterLlm(MultimodalLlm):
         """
         try:
             return await self._invoke_once_using_primary(prompt, system_prompt)
-        except Exception as e:
+        except Exception as e:  # HARNESS-SCAN-EXEMPT-broad-except: classify any provider error before the key swap
             # Re-record with the real slug; duplicates are harmless, cli.py only checks non-empty.
             _record_deprecation_if_matched(self.model, str(e))
             if self._secondary_llm is not None and should_retry_with_general_key(e):
@@ -542,7 +543,13 @@ class DirectAnthropicFallbackLlm(MultimodalLlm):
             result = await self._direct_llm.invoke(prompt, system_prompt)
         except (TimeoutError, httpx.TimeoutException, litellm.exceptions.Timeout):
             raise
-        except Exception as exc:
+        except (
+            openai.APIError,
+            httpx.HTTPError,
+            OSError,
+            ValueError,
+            RuntimeError,
+        ) as exc:
             reason = direct_anthropic_failure_reason(exc) or "other"
             if time.monotonic() - started >= TRANSIENT_RETRY_MAX_ELAPSED_S:
                 raise

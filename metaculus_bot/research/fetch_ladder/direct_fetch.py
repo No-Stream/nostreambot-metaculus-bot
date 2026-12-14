@@ -78,9 +78,13 @@ async def _fetch_one_hop(
                 exc=type(e).__name__,
             )
     if isinstance(outcome, classify._PendingDocument):
-        return await classify._finish_document(outcome, ctx)
+        result = await classify._finish_document(outcome, ctx)
+        result.local_file = outcome.local_file
+        return result
     if isinstance(outcome, classify._PendingSource):
-        return await classify._finish_source(outcome, ctx)
+        result = await classify._finish_source(outcome, ctx)
+        result.local_file = outcome.local_file
+        return result
     return outcome
 
 

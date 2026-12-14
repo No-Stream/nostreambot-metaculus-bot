@@ -618,7 +618,7 @@ class TestCandidateLine:
         """Set at measured distributions: Kalshi's p90 is 174 chars so 700 truncates nothing
         real, while Polymarket's median description is 900 and is the biggest token lever."""
         for platform in ("kalshi", "polymarket", "manifold"):
-            line = render_candidate_line(0, _row(platform, rules="r" * 5000))  # type: ignore[arg-type]
+            line = render_candidate_line(0, _row(platform, rules="r" * 5000))
             rendered = line.split("rules: ", 1)[1]
             assert len(rendered) == RULES_CHARS[platform]
 
@@ -657,7 +657,7 @@ class TestCandidateLine:
         """The flip must be invisible on the ~97% of the pool that is not multi-outcome, or every
         Kalshi, Polymarket and PredictIt line pays for it."""
         for platform in ("kalshi", "polymarket", "manifold", "predictit"):
-            line = render_candidate_line(0, _row(platform, rules="r"))  # type: ignore[arg-type]
+            line = render_candidate_line(0, _row(platform, rules="r"))
 
             assert "answers:" not in line
 
@@ -706,7 +706,7 @@ class TestCandidateLine:
         """The regression guard: the segment must be invisible on every row that is not scalar, or
         all four venues pay for a shape one of them has."""
         for platform in ("kalshi", "polymarket", "manifold", "predictit"):
-            line = render_candidate_line(0, _row(platform, rules="r"))  # type: ignore[arg-type]
+            line = render_candidate_line(0, _row(platform, rules="r"))
 
             assert "scale:" not in line
 

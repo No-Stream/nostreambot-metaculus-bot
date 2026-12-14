@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 from litellm import ModelResponse
-from litellm.exceptions import APIError
+from litellm.exceptions import APIError, RateLimitError
 from litellm.llms.anthropic.chat.transformation import AnthropicConfig
 
 from metaculus_bot.fallback_openrouter import DirectAnthropicFallbackLlm, MultimodalPrompt
@@ -68,6 +68,19 @@ async def test_direct_failure_falls_back(monkeypatch: pytest.MonkeyPatch, status
     )
     openrouter_invoke = AsyncMock(return_value="ok")
     monkeypatch.setattr(llm._openrouter_llm, "invoke", openrouter_invoke)
+    assert await llm.invoke("prompt") == "ok"
+    openrouter_invoke.assert_awaited_once_with("prompt", None)
+
+
+async def test_litellm_rate_limit_falls_back(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PERSONAL_ANT_KEY", "test-key")
+    llm = next(llm for llm in mantic_forecasters() if isinstance(llm, DirectAnthropicFallbackLlm))
+    llm._direct_llm.invoke = AsyncMock(
+        side_effect=RateLimitError("provider rate limit", llm_provider="anthropic", model="test")
+    )
+    openrouter_invoke = AsyncMock(return_value="ok")
+    monkeypatch.setattr(llm._openrouter_llm, "invoke", openrouter_invoke)
+
     assert await llm.invoke("prompt") == "ok"
     openrouter_invoke.assert_awaited_once_with("prompt", None)
 

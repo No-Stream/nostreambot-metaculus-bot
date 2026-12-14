@@ -176,10 +176,11 @@ def detect_aggregator(
     """
     if not members or stacker_verdict == CONFIRMED_STACKER:
         return "unknown"
-    for candidate in ("median", "mean"):
+    candidates: tuple[Literal["median", "mean"], ...] = ("median", "mean")
+    for candidate in candidates:
         rebuilt = replay_members(members, is_binary=is_binary, lo=lo, hi=hi, aggregator=candidate)
         if max(abs(a - b) for a, b in zip(rebuilt, published, strict=True)) <= REPLAY_DISAGREE_ATOL:
-            return candidate  # type: ignore[return-value]
+            return candidate
     return "unknown"
 
 

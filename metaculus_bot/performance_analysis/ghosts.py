@@ -14,9 +14,11 @@ from collections import Counter
 from pathlib import Path
 
 from metaculus_bot.mc_processing import clamp_and_renormalize_probs
+from metaculus_bot.numeric import pchip_cdf
 from metaculus_bot.numeric.config import grid_step_constraints
 from metaculus_bot.performance_analysis.clip_threshold_sweep import in_force_bounds
 from metaculus_bot.performance_analysis.collector import resolve_numeric_record_to_score_inputs
+from metaculus_bot.performance_analysis.member_replay import member_cdf, member_scoring_inputs
 from metaculus_bot.performance_analysis.round_dataset import load_marker_records
 from metaculus_bot.time_utils import parse_iso_utc
 
@@ -184,7 +186,9 @@ def records_by_post_id(records: list[dict]) -> dict[int, dict]:
     return {record["post_id"]: record for record in records if record["post_id"] not in ambiguous_ids}
 
 
-def ghost_cdf_on_published_grid(percentiles: dict[float, float], record: dict) -> list[float] | None:
+def ghost_cdf_on_published_grid(
+    percentiles: dict[float, float], record: dict, *, stated_tails: dict | None = None
+) -> list[float] | None:
     """The ghost's CDF rebuilt on the published grid, or None when it cannot be built.
 
     Uses the production PCHIP builder with the published grid length and the step bounds scaled to it, so
@@ -198,17 +202,23 @@ def ghost_cdf_on_published_grid(percentiles: dict[float, float], record: dict) -
     if score_inputs is None:
         return None
 
-    # Function-scoped so tests patching pchip_cdf.generate_pchip_cdf at its source see this call.
-    from metaculus_bot.numeric.pchip_cdf import (  # noqa: PLC0415  # HARNESS-SCAN-EXEMPT-function-level-import  # late import: tests patch numeric.pchip_cdf.generate_pchip_cdf at source
-        generate_pchip_cdf,
-    )
+    if stated_tails is not None:
+        inputs = member_scoring_inputs(record, n_points=len(published_cdf))
+        if inputs is None:
+            return None
+        try:
+            return member_cdf(
+                [(pct * 100, value) for pct, value in percentiles.items()], inputs, stated_tails=stated_tails
+            )
+        except (ValueError, RuntimeError):
+            return None
 
     _, lower, upper, zero_point = score_inputs
     pct_values = {frac * 100.0: value for frac, value in percentiles.items()}
     num_points = len(published_cdf)
     min_step, max_step = grid_step_constraints(num_points)
     try:
-        ghost_cdf, _ = generate_pchip_cdf(
+        ghost_cdf, _ = pchip_cdf.generate_pchip_cdf(
             pct_values,
             open_upper_bound=bool(record.get("open_upper_bound", False)),
             open_lower_bound=bool(record.get("open_lower_bound", False)),

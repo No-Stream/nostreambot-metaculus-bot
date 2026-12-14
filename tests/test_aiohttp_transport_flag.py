@@ -24,6 +24,8 @@ import importlib
 import os
 from pathlib import Path
 
+import metaculus_bot
+
 
 def test_package_import_sets_disable_aiohttp_transport() -> None:
     """Importing the package leaves DISABLE_AIOHTTP_TRANSPORT set to a truthy value.
@@ -32,7 +34,6 @@ def test_package_import_sets_disable_aiohttp_transport() -> None:
     package is a ``sys.modules`` cache hit, so the variable is set no matter when it was
     set. Ordering is guarded by the AST test below.
     """
-    import metaculus_bot  # noqa: F401  # HARNESS-SCAN-EXEMPT-function-level-import  # import for env side effect
 
     assert os.environ.get("DISABLE_AIOHTTP_TRANSPORT") == "true"
 
@@ -50,7 +51,6 @@ def test_setdefault_precedes_every_import_in_package_init() -> None:
     maintained prefix list and also catches a third-party import hoisted above the line
     that transitively pulls litellm.
     """
-    import metaculus_bot  # HARNESS-SCAN-EXEMPT-function-level-import  # kept in-function so the formatter cannot strip it
 
     body = ast.parse(Path(metaculus_bot.__file__).read_text()).body
     setdefault_idx = next(

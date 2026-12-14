@@ -13,7 +13,7 @@ import json
 import logging
 import re
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urlparse
@@ -72,8 +72,9 @@ from metaculus_bot.research.resolution_fetch_result import (
     server_header_token,
     vacuous_body_status,
 )
-from metaculus_bot.research.source_documents import ParsedSource, SourceReadError, parse_source
+from metaculus_bot.research.source_documents import ParsedSource, SourceReadError, local_source_kind, parse_source
 from metaculus_bot.research.source_presentation import source_text
+from metaculus_bot.research.workspace import workspace
 
 logger = logging.getLogger(__name__)
 
@@ -307,9 +308,11 @@ class _HtmlClassification:
     artifact: run_cache.HtmlRead
 
 
-def capture_html_read(ctx: context.LadderContext, classified: _HtmlClassification) -> None:
+def capture_html_read(
+    ctx: context.LadderContext, classified: _HtmlClassification, *, aliases: tuple[str, ...] = ()
+) -> None:
     if classified.result.status == "success":
-        ctx.capture_read(classified.result, classified.artifact)
+        ctx.capture_read(classified.result, classified.artifact, aliases=aliases)
 
 
 def _routing_body(body: bytes) -> bytes:
@@ -514,6 +517,7 @@ class _PendingDocument:
     http_status: int
     content_type: str
     from_status: FetchStatus
+    local_file: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -523,6 +527,7 @@ class _PendingSource:
     http_status: int
     content_type: str
     local_kind: LocalKind
+    local_file: str | None = None
 
 
 def _parse_and_read(
@@ -705,6 +710,8 @@ async def _finish_source(pending: _PendingSource, ctx: context.LadderContext) ->
         try:
             artifact, result = await asyncio.wait_for(asyncio.shield(worker), timeout=parse_budget_s)
         except SourceReadError as exc:
+            if pending.local_file is not None:
+                workspace.get().preview_errors[pending.local_file] = exc.reason
             logger.info("local source read refused for %s: %s", pending.url, exc.reason)
             _record_source_read(pending, ctx, refusal_reason=exc.reason)
             return _local_refusal(pending)
@@ -808,18 +815,100 @@ async def _resolution_response_outcome(
 
     pol = ctx.policy
     unread = pol.verdict.unread_route(content_type)
-    if unread is not None:
-        return _unread_body_outcome(unread, current_url, content_type, http_status=status)
     declared_pdf = any(ct in content_type for ct in PDF_CONTENT_TYPES)
-    netloc = urlparse(current_url).netloc
-    body = await read_body_capped(
-        resp,
-        max_bytes=DOCUMENT_TEXT_PDF_MAX_BYTES if declared_pdf else RESOLUTION_SOURCE_MAX_RESPONSE_BYTES,
-        label=f"{pol.caller} pdf {netloc}" if declared_pdf else f"{pol.caller} {netloc}",
-    )
-    if body is None:
-        return _over_cap_outcome(current_url, content_type, http_status=status, declared_pdf=declared_pdf)
-    return await _classify_body_or_hop(body, current_url, content_type, ctx, http_status=status)
+    cap = DOCUMENT_TEXT_PDF_MAX_BYTES if declared_pdf else RESOLUTION_SOURCE_MAX_RESPONSE_BYTES
+    ws = workspace.get(None) if ctx.retain_source else None
+    if ws is None:
+        if unread is not None:
+            return _unread_body_outcome(unread, current_url, content_type, http_status=status)
+        body = await read_body_capped(resp, max_bytes=cap, label=f"{pol.caller} {urlparse(current_url).netloc}")
+        if body is None:
+            return _over_cap_outcome(current_url, content_type, http_status=status, declared_pdf=declared_pdf)
+        return await _classify_body_or_hop(body, current_url, content_type, ctx, http_status=status)
+
+    return await _stage_response(resp, current_url, content_type, ctx, cap=cap, unread=unread)
+
+
+async def _stage_response(
+    resp: Any, current_url: str, content_type: str, ctx: context.LadderContext, *, cap: int, unread: BodyRoute | None
+) -> FetchResult | _PendingDocument | _PendingSource | str:
+    ws = workspace.get()
+    status = resp.status
+    pol = ctx.policy
+    path = await ws.stage(resp, current_url)
+    if path is None:
+        return FetchResult(
+            url=current_url,
+            status="unsupported_type",
+            http_status=status,
+            content_type=content_type,
+            text="",
+            local_read_refused=True,
+            download_error=ws.failures[current_url],
+        )
+    try:
+        kind = await asyncio.to_thread(local_source_kind, path, content_type)
+        with path.open("rb") as stream:
+            prefix = stream.read(8192)
+        image_source = pol.verdict.body_route(content_type, prefix, current_url) in ("image", "svg", "invalid_image")
+        if pol.caller == "gap_fill_v2" and kind == "archive":
+            result = FetchResult(
+                url=current_url,
+                status="success",
+                http_status=status,
+                content_type=content_type,
+                text="Archive downloaded.",
+                local_kind="archive",
+                navigation_only=True,
+            )
+        elif path.stat().st_size > cap or unread is not None:
+            result = FetchResult(
+                url=current_url,
+                status="unsupported_type",
+                http_status=status,
+                content_type=content_type,
+                text="",
+                local_read_refused=True,
+                local_kind=kind,
+            )
+        else:
+            body = path.read_bytes()
+            result = await _classify_body_or_hop(body, current_url, content_type, ctx, http_status=status)
+            if isinstance(result, _PendingSource) and kind is not None:
+                result = replace(result, local_kind=kind)
+        if isinstance(result, str):
+            return result
+        if isinstance(result, FetchResult) and (
+            result.status == "throttled" or (image_source and pol.caller != "gap_fill_v2")
+        ):
+            return result
+        size = path.stat().st_size
+        name = ws.publish_staged(current_url, path, content_type, date=resp.headers.get("Last-Modified", ""))
+        if isinstance(result, FetchResult) and result.local_read_refused:
+            ws.preview_errors[name] = f"Preview exceeds {cap} bytes" if size > cap else f"No preview for {content_type}"
+        return _attach_retained_path(result, name)
+    finally:
+        if path.exists():
+            ws.discard(path)
+
+
+def _attach_retained_path(
+    result: FetchResult | _PendingDocument | _PendingSource, name: str
+) -> FetchResult | _PendingDocument | _PendingSource:
+    if isinstance(result, FetchResult):
+        result.local_file = name
+        return result
+    return replace(result, local_file=name)
+
+
+async def read_retained(body: bytes, url: str, content_type: str, ctx: context.LadderContext) -> FetchResult:
+    """Classify already retained bytes without fetching a refresh target."""
+    outcome = await _classify_body(body, url, content_type, ctx, http_status=200)
+    if isinstance(outcome, _PendingDocument):
+        return await _finish_document(outcome, ctx)
+    if isinstance(outcome, _PendingSource):
+        return await _finish_source(outcome, ctx)
+    return outcome
 
 
 async def _classify_body(
@@ -896,6 +985,16 @@ async def _classify_body(
             local_read_refused=True,
         )
     if route == "unsupported":
+        ws = workspace.get(None)
+        if ws and ctx.retain_source:
+            return FetchResult(
+                url=current_url,
+                status="unsupported_type",
+                http_status=http_status,
+                content_type=content_type,
+                text="",
+                local_read_refused=True,
+            )
         return _unread_body_outcome(route, current_url, content_type, http_status=http_status)
     return _document_outcome(
         body, current_url, content_type, ctx, http_status=http_status, from_status="unsupported_type"

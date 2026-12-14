@@ -15,8 +15,9 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
-from forecasting_tools import GeneralLlm, MetaculusApi, NumericQuestion
+from forecasting_tools import GeneralLlm, NumericQuestion
 from forecasting_tools.ai_models import general_llm as ft_general_llm
+from forecasting_tools.helpers.metaculus_client import MetaculusClient
 
 from metaculus_bot.llm_configs import FORECASTER_LLMS, FORECASTER_MODEL_NAMES
 from metaculus_bot.numeric.utils import bound_messages
@@ -25,6 +26,7 @@ from metaculus_bot.structured_output_schema import parse_structured_block
 from scripts.download_research import SOURCE_ARTIFACT, record_source
 
 ARCHIVE_DIR = Path("backtests/research_archive/by_qid")
+METACULUS_CLIENT = MetaculusClient()
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -48,7 +50,7 @@ def load_probe_input(qid: int, archive_dir: Path = ARCHIVE_DIR) -> tuple[Numeric
     record = max(artifact_records, key=lambda item: item["timestamp"])
     if record["qid"] != qid or not record["research_text"]:
         raise ValueError("Archive record has the wrong question or no research")
-    question = MetaculusApi.get_question_by_url(record["page_url"])
+    question = METACULUS_CLIENT.get_question_by_url(record["page_url"])
     if not isinstance(question, NumericQuestion) or question.id_of_question != qid:
         raise ValueError("Archive question must identify a numeric Metaculus question")
     upper, lower = bound_messages(question, stated_tail_fields=True)

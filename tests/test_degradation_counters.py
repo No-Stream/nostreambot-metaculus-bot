@@ -79,7 +79,7 @@ def test_snapshot_is_immutable_and_conditional_counts_are_not_alertable() -> Non
 
     assert alertable_total(snapshot) == 2
     with pytest.raises(FrozenInstanceError):
-        snapshot.forecasters_dropped = 4  # pyright: ignore[reportAttributeAccessIssue]
+        snapshot.forecasters_dropped = 4  # pyright: ignore[reportAttributeAccessIssue]  # ty: ignore[invalid-assignment]
 
 
 def test_formatters_accept_snapshot_without_a_forecaster() -> None:

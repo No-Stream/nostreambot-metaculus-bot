@@ -2,7 +2,7 @@
 
 from collections import defaultdict
 from statistics import fmean
-from typing import Any, cast
+from typing import Any, TypedDict, cast
 
 from metaculus_bot.backtest.analysis.correlations import Member
 from metaculus_bot.backtest.ensemble import mean_forecast, median_forecast, production_forecast, score_forecast
@@ -10,6 +10,16 @@ from metaculus_bot.backtest.manifest import ManifestQuestion, manifest_resolutio
 from metaculus_bot.backtest.metrics import anchored_peer_points
 from metaculus_bot.backtest.run_dir import CallRow
 from metaculus_bot.llm_configs import PARSER_LLM
+
+
+class EnsembleQuestionResult(TypedDict):
+    question_id: int
+    qtype: str
+    draws: int
+    draw_indices: list[int]
+    production: float
+    mean: float
+    median: float
 
 
 def evaluate(entries: dict[int, ManifestQuestion], rows: list[CallRow], members: list[Member]) -> dict[str, Any]:
@@ -22,7 +32,7 @@ def evaluate(entries: dict[int, ManifestQuestion], rows: list[CallRow], members:
         member = (row.arm, row.model)
         if member in selected and row.status == "scored" and row.forecast is not None:
             by_question[row.question_id][member][row.draw] = row
-    results = []
+    results: list[EnsembleQuestionResult] = []
     for qid, per_member in by_question.items():
         if any(member not in per_member for member in members):
             continue
@@ -55,7 +65,9 @@ def evaluate(entries: dict[int, ManifestQuestion], rows: list[CallRow], members:
                 "qtype": entry.qtype,
                 "draws": len(common_draws),
                 "draw_indices": sorted(common_draws),
-                **{method: fmean(values) for method, values in scores.items()},
+                "production": fmean(scores["production"]),
+                "mean": fmean(scores["mean"]),
+                "median": fmean(scores["median"]),
             }
         )
     return {

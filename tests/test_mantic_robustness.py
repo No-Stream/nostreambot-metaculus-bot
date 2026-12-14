@@ -25,6 +25,7 @@ carries the same fields and more. ``series-3`` stands in for a season the consta
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from typing import Any
@@ -191,8 +192,6 @@ class TestTournamentFetchWalksEveryPage:
         full_page = [_question_stub(index) for index in range(page_size)]
         offsets_seen = self._serve_pages(client, monkeypatch, {0: full_page, page_size: full_page})
         api_filter = ApiFilter(allowed_tournaments=[MANTIC_TOURNAMENT_ID], allowed_statuses=["open"], allowed_types=[])
-
-        import asyncio  # HARNESS-SCAN-EXEMPT-function-level-import  # one contrast call on the framework's own coroutine
 
         asyncio.run(client.get_questions_matching_filter(api_filter))
 

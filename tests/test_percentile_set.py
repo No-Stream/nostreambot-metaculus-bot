@@ -126,7 +126,8 @@ class TestOrderedViews:
     def test_no_positional_integer_access(self):
         ps = PercentileSet.from_percentiles(_standard_percentile_list())
         with pytest.raises(TypeError):
-            _ = ps[2]  # type: ignore[index]  # ty: ignore[not-subscriptable]
+            # Runtime must reject positional lookup even though the type checkers reject it first.
+            _ = ps[2]  # pyright: ignore[reportIndexIssue]  # ty: ignore[not-subscriptable]
 
 
 # Regression: documents the positional foot-gun this object prevents

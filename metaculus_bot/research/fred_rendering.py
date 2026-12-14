@@ -303,7 +303,7 @@ def _fetch_fred_data(series_id: str, api_key: str, *, is_resolving_source: bool 
                 title = cast(pd.Series, info_df["title"]).iloc[0]
             elif isinstance(info_df, pd.Series) and "title" in info_df.index:
                 title = info_df["title"]
-        except Exception:  # HARNESS-SCAN-EXEMPT-broad-except  # cosmetic title lookup, logged
+        except (OSError, ValueError, ParseError):
             logger.debug(f"FRED series title lookup failed for {series_id=}", exc_info=True)
 
         first_releases = None
@@ -318,7 +318,7 @@ def _fetch_fred_data(series_id: str, api_key: str, *, is_resolving_source: bool 
 
         return _render_fred_series(series_id, data, title, first_releases=first_releases)
 
-    except Exception as exc:  # HARNESS-SCAN-EXEMPT-broad-except  # provider soft-fail boundary, logged
+    except (OSError, ValueError, ParseError) as exc:
         if is_unknown_fred_series_error(exc):
             logger.warning(
                 "FRED_UNKNOWN_SERIES: series_id=%s proposed_by=%s",

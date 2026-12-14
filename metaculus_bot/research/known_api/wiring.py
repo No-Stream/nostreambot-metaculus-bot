@@ -11,7 +11,7 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from metaculus_bot.research.known_api import backends
+from metaculus_bot.research.known_api import adapters, backends
 from metaculus_bot.research.known_api.result import KnownApiResult
 from metaculus_bot.research.known_api.translate import KnownApiCall, translate
 from metaculus_bot.research.resolution_fetch_result import FetchResult
@@ -112,10 +112,6 @@ def build_known_api_fetcher(
         )
         if result is None or result.status != "ok":
             return None
-        # Local import avoids the agentic package-init cycle: adapters imports agentic.types while
-        # agentic.__init__ imports agentic.tools, which constructs this callback.
-        from metaculus_bot.research.known_api import adapters  # noqa: PLC0415  # real circular import
-
         return adapters.to_fetch_result(result, url=url)
 
     return _fetch

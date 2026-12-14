@@ -53,7 +53,7 @@ def _rationale_with_json(payload: dict) -> str:
 
 def _make_bot() -> TemplateForecaster:
     test_llm = GeneralLlm(model="test-model", temperature=0.0)
-    llms: dict = {
+    llms: dict[str, str | GeneralLlm | list[GeneralLlm] | None] = {
         "forecasters": [test_llm],
         "stacker": test_llm,
         "analyzer": test_llm,
@@ -67,7 +67,7 @@ def _make_bot() -> TemplateForecaster:
         predictions_per_research_report=1,
         publish_reports_to_metaculus=False,
         aggregation_strategy=AggregationStrategy.MEAN,
-        llms=llms,  # type: ignore[arg-type]
+        llms=llms,
         is_benchmarking=True,
     )
 

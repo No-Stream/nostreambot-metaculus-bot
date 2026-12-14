@@ -258,16 +258,13 @@ class TestDeclaredPercentileCurveTolerance:
         aggregate, so pooling it into a median-of-members counts the aggregate as an extra
         member and pulls the median toward itself. ``max_step_clamp_screen`` next door and
         ``per_model_cohort`` both filter these; this consumer used not to."""
-        curves = cast(
-            "dict[str, list[list[float]]]",
-            {"model-a": self._GOOD, "Forecaster 1": [[10.0, 10.0], [50.0, 12.0], [90.0, 14.0]]},
-        )
+        curves = {"model-a": self._GOOD, "Forecaster 1": [[10.0, 10.0], [50.0, 12.0], [90.0, 14.0]]}
 
         # The anonymous curve would read ~0.90 at resolution 50 and swing the median.
         assert declared_percentile_pit(curves, 50.0) == pytest.approx(0.10, abs=1e-9)
 
     def test_an_all_anonymous_record_yields_none_rather_than_the_stacker_curve(self):
-        curves = cast("dict[str, list[list[float]]]", {"Forecaster 1": self._GOOD})
+        curves = {"Forecaster 1": self._GOOD}
 
         assert declared_percentile_pit(curves, 50.0) is None
 

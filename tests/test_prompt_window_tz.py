@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from datetime import UTC, datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone, tzinfo
 from types import SimpleNamespace
 from typing import cast
 
@@ -19,10 +19,10 @@ _RESOLVE = datetime(2026, 5, 1, 0, 0, 0)
 
 class _FrozenDatetime(datetime):
     @classmethod
-    def now(cls, tz: object | None = None) -> datetime:  # type: ignore[override]
+    def now(cls, tz: tzinfo | None = None) -> datetime:
         if tz is None:
             return _FROZEN_NOW_UTC.replace(tzinfo=None)
-        return _FROZEN_NOW_UTC.astimezone(cast(timezone, tz))
+        return _FROZEN_NOW_UTC.astimezone(tz)
 
 
 @pytest.fixture
@@ -70,7 +70,7 @@ class TestForecastingWindowTzRobustness:
 
         class _OneDayEarlier(datetime):
             @classmethod
-            def now(cls, tz: object | None = None) -> datetime:  # type: ignore[override]
+            def now(cls, tz: tzinfo | None = None) -> datetime:
                 return shifted_now if tz is not None else shifted_now.replace(tzinfo=None)
 
         monkeypatch.setattr(prompts_module, "datetime", _OneDayEarlier)

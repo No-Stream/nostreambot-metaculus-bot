@@ -17,7 +17,6 @@ from dataclasses import dataclass
 from functools import partial
 from typing import Any
 
-from forecasting_tools import MetaculusApi
 from forecasting_tools.helpers.metaculus_client import MetaculusClient
 
 from metaculus_bot.constants import (
@@ -35,7 +34,7 @@ from metaculus_bot.constants import (
 
 # Deduplicated so re-pointing METACULUS_CUP_ID at the dated fall slug probes it once (docs/supply_probe.md).
 DEFAULT_SLUGS: tuple[str, ...] = tuple(
-    dict.fromkeys([TOURNAMENT_ID, METACULUS_CUP_ID, FALL_CUP_SLUG, MetaculusApi.CURRENT_MINIBENCH_ID])
+    dict.fromkeys([TOURNAMENT_ID, METACULUS_CUP_ID, FALL_CUP_SLUG, MetaculusClient.CURRENT_MINIBENCH_ID])
 )
 
 # What a forecast-state read can answer. UNKNOWN is a measurement failure, not a forfeit.

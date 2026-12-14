@@ -14,6 +14,7 @@ from unittest.mock import MagicMock
 from forecasting_tools import NumericQuestion
 
 from metaculus_bot.forecaster_runners import build_parse_notes
+from metaculus_bot.numeric.config import STANDARD_PERCENTILES_CSV
 
 
 def _numeric_question(
@@ -101,7 +102,6 @@ class TestBuildParseNotes:
     def test_parse_notes_lists_all_13_percentiles_generated(self):
         """The parser instruction lists the full 13-label set (incl. 1 and 99), generated
         from STANDARD_PERCENTILES — not the stale hardcoded 11-list."""
-        from metaculus_bot.numeric.config import STANDARD_PERCENTILES_CSV
 
         q = _numeric_question(lower=0, upper=1000, open_lower=False, open_upper=False)
         notes = build_parse_notes(q)

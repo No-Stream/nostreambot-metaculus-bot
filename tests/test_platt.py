@@ -58,7 +58,8 @@ class TestPlattParams:
     def test_frozen_assignment_raises(self):
         params = PlattParams.identity()
         with pytest.raises(FrozenInstanceError):
-            params.bias = 0.5  # ty: ignore[invalid-assignment]  # type: ignore[misc]
+            # Runtime must reject mutation even though the type checkers reject the assignment.
+            params.bias = 0.5  # pyright: ignore[reportAttributeAccessIssue]  # ty: ignore[invalid-assignment]
 
 
 class TestApplyBinaryPlatt:

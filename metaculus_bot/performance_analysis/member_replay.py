@@ -50,8 +50,8 @@ from metaculus_bot.scoring_common import (
     numeric_log_score,
     resolution_to_bucket_index,
 )
-from metaculus_bot.structured_output_schema import NumericStructured
-from metaculus_bot.value_extraction import _tail_probabilities_from_block
+from metaculus_bot.structured_output_schema import NumericStructured, _read_declared_tail_probability
+from metaculus_bot.value_extraction import _tail_probabilities_from_block, _validate_tail_probabilities
 
 NUMERIC_RECORD_TYPES: tuple[str, ...] = ("numeric", "discrete")
 
@@ -144,7 +144,11 @@ def member_reasoning(record: dict, model: str | None) -> str:
 
 
 def member_cdf(
-    percentile_pairs: Sequence[Sequence[float]], inputs: MemberScoringInputs, *, reasoning: str = ""
+    percentile_pairs: Sequence[Sequence[float]],
+    inputs: MemberScoringInputs,
+    *,
+    reasoning: str = "",
+    stated_tails: dict | None = None,
 ) -> list[float]:
     """One member's declared curve as a CDF on ``inputs.cdf_size`` points.
 
@@ -154,10 +158,23 @@ def member_cdf(
     anchors, _conflicts = declared_anchors(percentile_pairs)
     block = _parse_block_in_body(reasoning, "numeric") if reasoning else None
     below = above = None
-    if isinstance(block, NumericStructured):
+    if stated_tails is not None:
+        lower_key, upper_key = "prob_below_lower_bound", "prob_above_upper_bound"
+        tails = _validate_tail_probabilities(
+            _read_declared_tail_probability(stated_tails.get(lower_key)),
+            _read_declared_tail_probability(stated_tails.get(upper_key)),
+            below_declared=lower_key in stated_tails,
+            above_declared=upper_key in stated_tails,
+            open_lower_bound=inputs.open_lower,
+            open_upper_bound=inputs.open_upper,
+        )
+    elif isinstance(block, NumericStructured):
         tails = _tail_probabilities_from_block(
             block, open_lower_bound=inputs.open_lower, open_upper_bound=inputs.open_upper
         )
+    else:
+        tails = None
+    if tails is not None:
         below = tails.below.value if inputs.open_lower and tails.below.status == "valid" else None
         above = tails.above.value if inputs.open_upper and tails.above.status == "valid" else None
     if below is not None or above is not None:

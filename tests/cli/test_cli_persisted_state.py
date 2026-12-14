@@ -12,7 +12,7 @@ from typing import ClassVar, get_args
 from unittest.mock import patch
 
 import pytest
-from forecasting_tools import MetaculusApi
+from forecasting_tools import MetaculusClient
 
 from metaculus_bot.cli import RunMode, persisted_platform, persisted_tournament_id
 from metaculus_bot.cli import main as cli_main
@@ -38,7 +38,7 @@ class TestPersistedTournamentId:
 
     EXPECTED_LABEL: ClassVar[dict[str, str]] = {
         "tournament": TOURNAMENT_ID,
-        "minibench": str(MetaculusApi.CURRENT_MINIBENCH_ID),
+        "minibench": str(MetaculusClient.CURRENT_MINIBENCH_ID),
         "quarterly_cup": METACULUS_CUP_ID,
         "metaculus_cup": METACULUS_CUP_ID,
         "mantic": MANTIC_TOURNAMENT_ID,
@@ -61,7 +61,10 @@ class TestPersistedTournamentId:
 
     def test_an_unknown_mode_raises_rather_than_mislabelling(self) -> None:
         with pytest.raises(ValueError, match="Invalid run mode"):
-            persisted_tournament_id("world_cup")  # type: ignore[arg-type]  # deliberately outside RunMode
+            # Keep the unsupported input to exercise the runtime guard.
+            persisted_tournament_id(
+                "world_cup",  # ty: ignore[invalid-argument-type]  # pyright: ignore[reportArgumentType]
+            )
 
     def test_a_cup_run_archives_its_records_under_the_cup_slug(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

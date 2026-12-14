@@ -104,57 +104,47 @@ def record_raw_research(
     ``hot``/``historical`` searches); ``None`` for single-payload providers.
     No-op when ``RAW_RESEARCH_LOG_ENABLED`` is unset. Never raises.
     """
-    if not source_capture_enabled():
-        return
-
     try:
+        if not source_capture_enabled():
+            return
+
         payload_json = json.dumps(payload, default=_json_default, ensure_ascii=False)
-    except Exception as exc:  # noqa: BLE001  # HARNESS-SCAN-EXEMPT-broad-except  # broad by contract: side-channel must never break a forecast (see module docstring)
-        # Serialization guard: a non-str dict key `default=` can't rescue (TypeError),
-        # or an arbitrary error raised inside a payload's model_dump/__str__
-        # (RuntimeError, AttributeError, ...) must not propagate into the forecast.
-        logger.warning(
-            "raw_research: could not serialize payload for qid=%s provider=%s phase=%s: %s",
-            qid,
-            provider,
-            phase,
-            exc,
-        )
-        return
+        payload_chars = len(payload_json)
+        truncated = payload_chars > RAW_RESEARCH_MAX_PAYLOAD_CHARS
+        if truncated:
+            payload_field: object = {
+                "_truncated": True,
+                "_original_chars": payload_chars,
+                "_preview": payload_json[:RAW_RESEARCH_MAX_PAYLOAD_CHARS],
+            }
+        else:
+            # Round-trip so the outer dump sees JSON-native values (no second default=).
+            payload_field = json.loads(payload_json)
 
-    payload_chars = len(payload_json)
-    truncated = payload_chars > RAW_RESEARCH_MAX_PAYLOAD_CHARS
-    if truncated:
-        payload_field: object = {
-            "_truncated": True,
-            "_original_chars": payload_chars,
-            "_preview": payload_json[:RAW_RESEARCH_MAX_PAYLOAD_CHARS],
+        record = {
+            "schema_version": RAW_RESEARCH_SCHEMA_VERSION,
+            "qid": qid,
+            "provider": provider,
+            "phase": phase,
+            "fetched_at": datetime.now(UTC).isoformat(),
+            "payload_chars": payload_chars,
+            "truncated": truncated,
+            "payload": payload_field,
         }
-    else:
-        # Round-trip so the outer dump sees JSON-native values (no second default=).
-        payload_field = json.loads(payload_json)
 
-    record = {
-        "schema_version": RAW_RESEARCH_SCHEMA_VERSION,
-        "qid": qid,
-        "provider": provider,
-        "phase": phase,
-        "fetched_at": datetime.now(UTC).isoformat(),
-        "payload_chars": payload_chars,
-        "truncated": truncated,
-        "payload": payload_field,
-    }
-
-    path = _log_path()
-    try:
+        path = _log_path()
         path.parent.mkdir(parents=True, exist_ok=True)
         with open(path, "a", encoding="utf-8") as f:
             f.write(json.dumps(record, ensure_ascii=False) + "\n")
-    except Exception as exc:  # noqa: BLE001  # HARNESS-SCAN-EXEMPT-broad-except  # broad by contract: side-channel must never break a forecast (see module docstring)
-        # Write guard: OSError from a bad path, but also UnicodeEncodeError (a
-        # ValueError, not OSError) when a payload carries a lone surrogate that
-        # survives json.dumps(ensure_ascii=False) and only fails at utf-8 encode.
-        logger.warning("raw_research: failed to append record to %s: %s", path, exc)
+    except Exception as exc:  # noqa: BLE001  # HARNESS-SCAN-EXEMPT-broad-except  # forecast output cannot depend on best-effort sidecar serialization or writes
+        logger.warning(
+            "raw_research: failed to capture payload for qid=%s provider=%s phase=%s: %s: %s",
+            qid,
+            provider,
+            phase,
+            type(exc).__name__,
+            exc,
+        )
 
 
 def record_source_capture(

@@ -117,7 +117,7 @@ def _cli_main_test_mode(
             # TemplateForecaster(...) call returns our stub
             patch("metaculus_bot.cli.TemplateForecaster", forecaster_class),
             # ``get_question_by_url`` hands back a Mock so list construction doesn't explode.
-            patch("metaculus_bot.cli.MetaculusApi", MagicMock()),
+            patch("metaculus_bot.cli.METACULUS_CLIENT", MagicMock()),
             # The real hardening permanently mutates MetaculusClient, leaking into every later test in the session.
             patch("metaculus_bot.cli.apply_publish_hardening"),
             patch("metaculus_bot.cli.apply_fetch_hardening"),

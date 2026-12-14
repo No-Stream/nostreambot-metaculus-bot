@@ -61,6 +61,7 @@ FALL_MARKET_METADATA_MERGED_AT = datetime(2026, 11, 6, 1, 53, 38, tzinfo=UTC)
 FALL_FOUR_MEMBER_MERGED_AT = datetime(2026, 11, 25, 6, 47, 15, tzinfo=UTC)
 # 2f50b5b, PR #89: the Opus research loop as a published member, Astra and Sol, mean aggregation for every type.
 AGENT_FORECASTER_MERGED_AT = datetime(2026, 12, 6, 1, 56, 19, tzinfo=UTC)
+ASTRA_63_MERGED_AT = datetime(2026, 12, 12, 5, 27, 51, tzinfo=UTC)
 
 # 9f1175c (grid-scaled max-step for discrete CDF resampling) rode b4e9df0: one instant, two gates.
 GRID_SCALED_MAX_STEP_MERGED_AT = B4E9DF0_MERGED_AT
@@ -87,6 +88,7 @@ BOUNDARIES_UTC: dict[str, str] = {
     "fall_gemini4_argon_return_79c1d7a": FALL_GEMINI4_ARGON_RETURN_MERGED_AT.isoformat(),
     "fall_four_member_87590c8": FALL_FOUR_MEMBER_MERGED_AT.isoformat(),
     "agent_forecaster_2f50b5b": AGENT_FORECASTER_MERGED_AT.isoformat(),
+    "astra_63_219bb4d": ASTRA_63_MERGED_AT.isoformat(),
     "linters_eded193_not_a_boundary": LINTERS_MERGED_AT.isoformat(),
 }
 
@@ -119,6 +121,7 @@ FINE_SUBERA_TABLE: SuberaTable = (
     ("fall_gemini4_argon_return", FALL_GEMINI4_ARGON_RETURN_MERGED_AT),
     ("fall_four_member", FALL_FOUR_MEMBER_MERGED_AT),
     ("agent_forecaster", AGENT_FORECASTER_MERGED_AT),
+    ("astra_63", ASTRA_63_MERGED_AT),
     # A new sub-era is one appended row: (<name>, <merge-to-main committer timestamp>).
 )
 

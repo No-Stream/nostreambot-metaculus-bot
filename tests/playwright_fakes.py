@@ -1,10 +1,10 @@
 """One fake Playwright object graph for every test that drives ``rendered_fetch.render_page``.
 
-The transport is faked through ``sys.modules["playwright.async_api"]`` rather than by patching
-``render_page``: these tests exercise the launch, the route guard, the navigation budget, the
-DOM read, the XHR harvest and the teardown, so the double has to honour the slice of
-Playwright's API the transport touches. Nothing here launches a browser, and the suite's
-autouse ``_block_native_egress`` refuses a real launch anyway.
+The transport's ``async_playwright`` entry point is patched rather than ``render_page``: these
+tests exercise the launch, the route guard, the navigation budget, the DOM read, the XHR harvest
+and the teardown, so the double has to honour the slice of Playwright's API the transport
+touches. Nothing here launches a browser, and the suite's autouse ``_block_native_egress`` refuses
+a real launch anyway.
 
 One copy here so they can't drift. Before this module the graph was hand-copied nine times
 across ``tests/test_agentic_tools.py``, and the transport change that put ``http_status`` on
@@ -14,15 +14,14 @@ with bespoke behaviour (a launch that blocks on a barrier, a goto that drives th
 a manager that records when the driver started) SUBCLASSES the class it needs and hands the
 instance to :func:`install_fake_playwright` rather than growing a hook parameter.
 
-The error class is Playwright's real ``Error``: the transport catches whatever class the fake
-module exposes as ``Error``, and tests that raise Playwright's real ``TimeoutError`` (a subclass
-of that ``Error``) from ``goto`` need the salvage path to recognise it.
+The error class is Playwright's real ``Error`` because the transport catches that imported class,
+and tests that raise Playwright's real ``TimeoutError`` (a subclass of ``Error``) from ``goto``
+need the salvage path to recognise it.
 """
 
 from __future__ import annotations
 
 import asyncio
-import sys
 from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Any
@@ -402,11 +401,7 @@ def install_fake_playwright(
     """
     launcher = chromium or FakeChromium(page, faults, launch_delay_s=launch_delay_s)
     manager = manager_cls(launcher)
-    monkeypatch.setitem(
-        sys.modules,
-        "playwright.async_api",
-        SimpleNamespace(async_playwright=lambda: manager, Error=PlaywrightError),
-    )
+    monkeypatch.setattr(rendered_fetch, "async_playwright", lambda: manager)
     resolve = _pin_the_requested_host if isinstance(pinned, _PinTheRequestedHost) else _async_return(pinned)
     monkeypatch.setattr(rendered_fetch, "resolve_pinned_host", resolve)
     return launcher

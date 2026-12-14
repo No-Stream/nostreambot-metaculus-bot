@@ -1,9 +1,8 @@
 from datetime import datetime, timedelta
-from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from forecasting_tools import BinaryQuestion, GeneralLlm, MultipleChoiceQuestion, PredictedOptionList
+from forecasting_tools import BinaryQuestion, GeneralLlm, MultipleChoiceQuestion, NumericQuestion, PredictedOptionList
 from forecasting_tools.data_models.multiple_choice_report import PredictedOption
 from forecasting_tools.data_models.numeric_report import Percentile
 
@@ -11,6 +10,7 @@ from main import TemplateForecaster
 from metaculus_bot.exceptions import ValueExtractionError
 from metaculus_bot.numeric.discrete_snap import OutcomeTypeResult
 from metaculus_bot.value_extraction import ExtractionOutcome, McForecast
+from tests.conftest import make_mock_numeric_question
 
 
 def _stub_open_time() -> datetime:
@@ -80,23 +80,16 @@ async def test_numeric_parsing_raises_on_wrong_count():
         }
     )
 
-    q = SimpleNamespace(
+    q: NumericQuestion = make_mock_numeric_question(
         question_text="num?",
         background_info="",
         resolution_criteria="",
         fine_print="",
-        unit_of_measure=None,
-        open_upper_bound=False,
-        open_lower_bound=False,
-        lower_bound=0,
-        upper_bound=100,
         page_url="http://ex/q",
-        api_json={"question": {}},
         zero_point=None,
         id_of_question=2,
         cdf_size=201,
-        open_time=_stub_open_time(),
-        scheduled_resolution_time=_stub_resolve_time(),
+        with_open_resolve_times=True,
     )
 
     # Only 5 percentiles returned -> ladder validation drops the wrong count and
@@ -105,7 +98,8 @@ async def test_numeric_parsing_raises_on_wrong_count():
     # is gone).
     bad = [Percentile(value=v, percentile=p) for v, p in zip([1, 2, 3, 4, 5], [0.1, 0.2, 0.4, 0.6, 0.8], strict=False)]
 
-    llm = SimpleNamespace(model="dummy")
+    llm = MagicMock(spec=GeneralLlm)
+    llm.model = "dummy"
     llm.invoke = AsyncMock(return_value="rationale")
 
     # Two independent module bindings are patched here: the C3 outcome_type read
@@ -125,11 +119,11 @@ async def test_numeric_parsing_raises_on_wrong_count():
         ),
         pytest.raises(ValueExtractionError),
     ):
-        await bot._run_forecast_on_numeric(q, "", llm)  # type: ignore[arg-type]
+        await bot._run_forecast_on_numeric(q, "", llm)
 
 
 @pytest.mark.asyncio
-async def test_parser_llm_used_for_structured_output():
+async def test_parser_llm_used_for_structured_output(monkeypatch: pytest.MonkeyPatch) -> None:
     bot = TemplateForecaster(
         llms={
             "default": "mock",
@@ -141,9 +135,13 @@ async def test_parser_llm_used_for_structured_output():
 
     sentinel_parser_model = object()
     original_get_llm = bot.get_llm
-    bot.get_llm = MagicMock(
-        side_effect=lambda purpose, *_: sentinel_parser_model if purpose == "parser" else original_get_llm(purpose)
-    )  # type: ignore[method-assign]
+    monkeypatch.setattr(
+        bot,
+        "get_llm",
+        MagicMock(
+            side_effect=lambda purpose, *_: sentinel_parser_model if purpose == "parser" else original_get_llm(purpose)
+        ),
+    )
 
     captured = {}
 
@@ -214,23 +212,16 @@ async def test_parser_llm_used_for_structured_output():
         assert captured["model"] is sentinel_parser_model
 
     # Minimal numeric question
-    nq = SimpleNamespace(
+    nq: NumericQuestion = make_mock_numeric_question(
         question_text="num?",
         background_info="",
         resolution_criteria="",
         fine_print="",
-        unit_of_measure=None,
-        open_upper_bound=False,
-        open_lower_bound=False,
-        lower_bound=0,
-        upper_bound=100,
         page_url="url",
-        api_json={"question": {}},
         zero_point=None,
         id_of_question=11,
         cdf_size=201,
-        open_time=_stub_open_time(),
-        scheduled_resolution_time=_stub_resolve_time(),
+        with_open_resolve_times=True,
     )
     captured.clear()
     # C3 outcome_type path still calls parse_structured for OutcomeTypeResult when the
@@ -242,7 +233,7 @@ async def test_parser_llm_used_for_structured_output():
         ),
         patch("metaculus_bot.forecaster_runners.extract_numeric", _fake_extract_numeric),
     ):
-        await bot._run_forecast_on_numeric(nq, "", llm)  # type: ignore[arg-type]
+        await bot._run_forecast_on_numeric(nq, "", llm)
         assert captured["model"] is sentinel_parser_model
 
 

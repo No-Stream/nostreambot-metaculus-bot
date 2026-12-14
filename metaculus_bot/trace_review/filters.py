@@ -49,6 +49,8 @@ TEXT_COLUMNS_BY_CHOICE: dict[str, tuple[str, ...]] = {
     TEXT_IN_COMMENT: ("comment_text",),
     TEXT_IN_RESEARCH: ("research_text",),
 }
+FilterValue = list[object] | tuple[float | int, ...] | tuple[date | None, ...] | str | None
+FilterExtent = tuple[float, float] | tuple[date, date]
 
 BIND_TO_URL: Literal["query-params"] = "query-params"
 SORT_PARAM = "sort"
@@ -216,8 +218,8 @@ PRESET_HELP: dict[str, str] = {
 class FilterState:
     """The value of every rendered filter, keyed by query parameter, plus the sort."""
 
-    values: dict[str, object] = field(default_factory=dict)
-    extents: dict[str, tuple] = field(default_factory=dict)
+    values: dict[str, FilterValue] = field(default_factory=dict)
+    extents: dict[str, FilterExtent] = field(default_factory=dict)
     sort: str = DEFAULT_SORT
     descending: bool = True
 
@@ -242,7 +244,7 @@ def contains_mask(values: pd.Series, selected: list) -> pd.Series:
     return values.map(lambda items: isinstance(items, list) and bool(wanted.intersection(items))).astype(bool)
 
 
-def range_mask(values: pd.Series, chosen: tuple, extent: tuple) -> pd.Series:
+def range_mask(values: pd.Series, chosen: tuple[float, float], extent: tuple[float, float]) -> pd.Series:
     """Full extent filters nothing and keeps nulls; a narrowed range drops them."""
     if tuple(chosen) == tuple(extent):
         return _all(values)
@@ -250,10 +252,12 @@ def range_mask(values: pd.Series, chosen: tuple, extent: tuple) -> pd.Series:
     return values.between(low, high).fillna(value=False).astype(bool)
 
 
-def dates_mask(values: pd.Series, chosen: tuple, extent: tuple) -> pd.Series:
+def dates_mask(values: pd.Series, chosen: tuple[date | None, ...], extent: tuple[date | None, ...]) -> pd.Series:
     if len(chosen) != 2 or tuple(chosen) == tuple(extent):
         return _all(values)
     start, end = chosen
+    if start is None or end is None:
+        return _all(values)
     days = values.dt.date
     return (values.notna() & (days >= start) & (days <= end)).fillna(value=False).astype(bool)
 
@@ -281,16 +285,55 @@ def share_mask(counts: pd.Series, denominators: pd.Series, choice: str) -> pd.Se
     return (recorded & by_choice[choice]).fillna(value=False).astype(bool)
 
 
-def spec_mask(spec: FilterSpec, forecasts: pd.DataFrame, value: object, extent: tuple | None) -> pd.Series:
+def _selected_values(value: FilterValue) -> list[object]:
+    return [] if value is None else list(value)
+
+
+def _numeric_bounds(value: FilterValue, *, parameter: str) -> tuple[float, float]:
+    if not isinstance(value, (list, tuple)) or len(value) != 2:
+        raise ValueError(f"range filter {parameter} must have two numeric bounds")
+    low, high = value
+    if not isinstance(low, (int, float)) or not isinstance(high, (int, float)):
+        raise TypeError(f"range filter {parameter} must have two numeric bounds")
+    return float(low), float(high)
+
+
+def _date_bounds(value: FilterValue, *, parameter: str) -> tuple[date | None, ...]:
+    if value is None:
+        return ()
+    if not isinstance(value, (list, tuple)):
+        raise TypeError(f"date filter {parameter} must have date bounds")
+    bounds: list[date | None] = []
+    for bound in value:
+        if bound is None:
+            bounds.append(None)
+        elif isinstance(bound, date):
+            bounds.append(bound)
+        else:
+            raise TypeError(f"date filter {parameter} must have date bounds")
+    return tuple(bounds)
+
+
+def spec_mask(spec: FilterSpec, forecasts: pd.DataFrame, value: FilterValue, extent: FilterExtent | None) -> pd.Series:
     column = forecasts[spec.column]
     if spec.kind == KIND_CHOICE:
-        return choice_mask(column, list(value or []))  # type: ignore[arg-type]
+        return choice_mask(column, _selected_values(value))
     if spec.kind == KIND_CONTAINS:
-        return contains_mask(column, list(value or []))  # type: ignore[arg-type]
+        return contains_mask(column, _selected_values(value))
     if spec.kind == KIND_RANGE:
-        return range_mask(column, tuple(value), extent or ())  # type: ignore[arg-type]
+        if extent is None:
+            raise ValueError(f"range filter {spec.param} has no extent")
+        return range_mask(
+            column, _numeric_bounds(value, parameter=spec.param), _numeric_bounds(extent, parameter=spec.param)
+        )
     if spec.kind == KIND_DATES:
-        return dates_mask(column, tuple(value), extent or ())  # type: ignore[arg-type]
+        if extent is None:
+            raise ValueError(f"date filter {spec.param} has no extent")
+        return dates_mask(
+            column,
+            _date_bounds(value, parameter=spec.param),
+            _date_bounds(extent, parameter=spec.param),
+        )
     if spec.kind == KIND_TRISTATE:
         return tristate_mask(column, str(value))
     if spec.kind == KIND_SHARE:

@@ -84,9 +84,8 @@ class TestBinaryStructuredHappyPath:
             BinaryStructured(question_type="binary", posterior_prob=1.5)
 
     def test_extra_fields_forbidden(self) -> None:
-        """extra="forbid" rejects an unknown field at runtime, so the static-typing complaint is expected."""
         with pytest.raises(ValidationError):
-            BinaryStructured(question_type="binary", posterior_prob=0.5, unknown_field="oops")  # type: ignore[call-arg]
+            BinaryStructured.model_validate({"question_type": "binary", "posterior_prob": 0.5, "unknown_field": "oops"})
 
 
 class TestBinaryTelemetryFields:
@@ -166,10 +165,12 @@ class TestNumericStructuredHappyPath:
     def test_tails_field_removed(self) -> None:
         """The dead ``tails`` / ``TailMass`` slot is gone: the key is rejected and the name is unimportable."""
         with pytest.raises(ValidationError):
-            NumericStructured(
-                question_type="numeric",
-                declared_percentiles={0.1: 1.0, 0.5: 5.0, 0.9: 9.0},
-                tails={"below_min_expected": 0.05, "above_max_expected": 0.05},  # type: ignore[call-arg]
+            NumericStructured.model_validate(
+                {
+                    "question_type": "numeric",
+                    "declared_percentiles": {0.1: 1.0, 0.5: 5.0, 0.9: 9.0},
+                    "tails": {"below_min_expected": 0.05, "above_max_expected": 0.05},
+                }
             )
         assert not hasattr(schema, "TailMass")
 
@@ -212,10 +213,12 @@ class TestNumericStructuredHappyPath:
         ``resolve_discrete_vote`` on exactly the parser fallback it already has.
         """
         with caplog.at_level(logging.WARNING, logger="metaculus_bot.structured_output_schema"):
-            n = NumericStructured(
-                question_type="numeric",
-                declared_percentiles={0.1: 1.0, 0.5: 5.0, 0.9: 9.0},
-                outcome_type=declared,  # type: ignore[arg-type]
+            n = NumericStructured.model_validate(
+                {
+                    "question_type": "numeric",
+                    "declared_percentiles": {0.1: 1.0, 0.5: 5.0, 0.9: 9.0},
+                    "outcome_type": declared,
+                }
             )
         assert n.outcome_type is None
         assert n.declared_percentiles == {0.1: 1.0, 0.5: 5.0, 0.9: 9.0}
@@ -384,12 +387,14 @@ class TestStatedHazardValidators:
 
     def test_invalid_unit_raises(self) -> None:
         with pytest.raises(ValidationError):
-            StatedHazard(
-                rate_per_unit=0.1,
-                unit="decade",  # type: ignore[arg-type]
-                window_duration_units=10.0,
-                elapsed_fraction=0.5,
-                remaining_fraction=0.5,
+            StatedHazard.model_validate(
+                {
+                    "rate_per_unit": 0.1,
+                    "unit": "decade",
+                    "window_duration_units": 10.0,
+                    "elapsed_fraction": 0.5,
+                    "remaining_fraction": 0.5,
+                }
             )
 
     def test_negative_rate_raises(self) -> None:
@@ -404,11 +409,13 @@ class TestStatedHazardValidators:
 
     def test_missing_window_duration_units_raises(self) -> None:
         with pytest.raises(ValidationError, match="window_duration_units"):
-            StatedHazard(
-                rate_per_unit=0.1,  # type: ignore[call-arg]
-                unit="day",
-                elapsed_fraction=0.5,
-                remaining_fraction=0.5,
+            StatedHazard.model_validate(
+                {
+                    "rate_per_unit": 0.1,
+                    "unit": "day",
+                    "elapsed_fraction": 0.5,
+                    "remaining_fraction": 0.5,
+                }
             )
 
     def test_zero_window_duration_units_raises(self) -> None:
@@ -440,9 +447,9 @@ class TestEvidenceItemValidators:
         assert e.likelihood_ratio == pytest.approx(2.5)
 
     def test_invalid_direction_raises(self) -> None:
-        """A direction outside the Literal is rejected at runtime, so the type-ignore is expected."""
+        """A direction outside the Literal is rejected during raw payload validation."""
         with pytest.raises(ValidationError):
-            EvidenceItem(summary="x", direction="sideways", strength="weak")  # type: ignore[arg-type]
+            EvidenceItem.model_validate({"summary": "x", "direction": "sideways", "strength": "weak"})
 
     def test_empty_summary_raises(self) -> None:
         with pytest.raises(ValidationError):
@@ -737,10 +744,12 @@ class TestMultipleChoiceOptionProbs:
 
     @pytest.mark.parametrize("declared", [0.0, -3.0, float("inf"), float("nan"), "twenty", True, {"alpha": 20.0}])
     def test_unusable_concentration_never_costs_the_ballot(self, declared: object) -> None:
-        block = MultipleChoiceStructured(
-            question_type="multiple_choice",
-            option_probs={"A": 0.5, "B": 0.5},
-            concentration=declared,  # type: ignore[arg-type]  # the point is a value the schema must tolerate
+        block = MultipleChoiceStructured.model_validate(
+            {
+                "question_type": "multiple_choice",
+                "option_probs": {"A": 0.5, "B": 0.5},
+                "concentration": declared,
+            }
         )
         assert block.concentration is None
 
@@ -757,10 +766,12 @@ class TestMultipleChoiceOptionProbs:
         """Same rule as concentration: the field is a retired Dirichlet input, so an
         out-of-range declaration is worth nothing and must cost nothing. MC has no
         telemetry strip-and-retry, so a raise here means the LLM salvage rung."""
-        block = MultipleChoiceStructured(
-            question_type="multiple_choice",
-            option_probs={"A": 0.5, "B": 0.5},
-            other_mass=declared,  # type: ignore[arg-type]  # the point is a value the schema must tolerate
+        block = MultipleChoiceStructured.model_validate(
+            {
+                "question_type": "multiple_choice",
+                "option_probs": {"A": 0.5, "B": 0.5},
+                "other_mass": declared,
+            }
         )
         assert block.other_mass is None
 

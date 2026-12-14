@@ -8,13 +8,17 @@ are passed in (the per-question seam the loop wiring will fill).
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import Any, ClassVar
+from typing import Any, ClassVar, Literal
 
 import pytest
 
-from metaculus_bot.research.known_api import backends
+from metaculus_bot.research.agentic.dispatch import format_tool_content
+from metaculus_bot.research.agentic.types import LoopConfig
+from metaculus_bot.research.known_api import backends, tools
 from metaculus_bot.research.market_retrieval import venues
 from metaculus_bot.research.market_retrieval.types import MarketMatch
+from metaculus_bot.research.workspace import PythonWorkspace
+from metaculus_bot.research.workspace import workspace as current_workspace
 
 pytestmark = pytest.mark.anyio
 
@@ -24,9 +28,15 @@ def anyio_backend() -> str:
     return "asyncio"
 
 
-def _match(title: str, prob: float, *, platform: str = "polymarket") -> MarketMatch:
+def _match(
+    title: str,
+    prob: float,
+    *,
+    platform: Literal["polymarket", "kalshi", "manifold", "predictit"] = "polymarket",
+    rules: str = "",
+) -> MarketMatch:
     return MarketMatch(
-        platform=platform,  # type: ignore[arg-type]
+        platform=platform,
         market_title=title,
         market_url=f"https://example.com/{title.replace(' ', '-')}",
         implied_prob_yes=prob,
@@ -37,8 +47,14 @@ def _match(title: str, prob: float, *, platform: str = "polymarket") -> MarketMa
         close_time=datetime(2026, 12, 31, tzinfo=UTC),
         is_resolved=False,
         match_confidence=1.0,
-        raw_rules="",
+        raw_rules=rules,
     )
+
+
+def _long_criteria(index: int, size: int = 2_000) -> str:
+    prefix = f"Rule for market {index}: "
+    suffix = f" End criterion {index}."
+    return prefix + "x" * (size - len(prefix) - len(suffix)) + suffix
 
 
 class TestVenueSearch:
@@ -52,6 +68,40 @@ class TestVenueSearch:
 
         assert result.status == "ok"
         assert "Fed cuts rates in December" in result.content_markdown
+
+    @pytest.mark.parametrize("market_count", [1, 2, 5])
+    async def test_market_rules_reach_the_researcher_inline_or_in_the_workspace(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path, market_count: int
+    ) -> None:
+        criteria = [_long_criteria(index) for index in range(market_count)]
+        matches = [_match(f"Market {index}", 0.5, rules=rule) for index, rule in enumerate(criteria)]
+
+        async def _market_search(session, query, *, width):
+            return matches
+
+        monkeypatch.setattr(venues, "polymarket_search", _market_search)
+        market = next(spec for spec in tools.build_known_api_tools(session=object()) if spec.name == "market_snapshot")
+        ws = PythonWorkspace(tmp_path)
+        ws.max_result_chars = LoopConfig(model="test").max_result_chars
+        token = current_workspace.set(ws)
+        try:
+            outcome = await market.handler(venue="polymarket", market="query")
+        finally:
+            current_workspace.reset(token)
+
+        content = format_tool_content(market.name, outcome, ws.max_result_chars)
+        assert len(content) <= ws.max_result_chars
+        assert outcome.links == [match.market_url for match in matches]
+        assert not set(outcome.links).intersection(ws.latest)
+        if market_count <= 2:
+            assert all(rule in content for rule in criteria)
+            assert outcome.local_file is None
+        else:
+            assert len(outcome.content_markdown) > ws.max_result_chars
+            assert outcome.local_file is not None
+            assert outcome.local_file in content
+            full_snapshot = (ws.cwd / outcome.local_file).read_text()
+            assert all(rule in full_snapshot for rule in criteria)
 
     async def test_manifold_search(self, monkeypatch: pytest.MonkeyPatch):
         async def _fake_search(session, query, *, width):

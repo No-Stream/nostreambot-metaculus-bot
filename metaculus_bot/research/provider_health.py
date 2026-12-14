@@ -370,8 +370,7 @@ def log_provider_degradation_summary(today: date | None = None) -> list[Degradat
     suppression_note = ""
     if suppressed:
         rendered = "; ".join(
-            f"{finding.venue}:{finding.signal} suppressed until {finding.suppressed_until}"  # type: ignore[union-attr]
-            for finding in suppressed
+            f"{finding.venue}:{finding.signal} suppressed until {finding.suppressed_until}" for finding in suppressed
         )
         suppression_note = f" ({rendered}); run stays green on those."
     logger.info(

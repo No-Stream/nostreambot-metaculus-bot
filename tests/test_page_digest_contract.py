@@ -14,7 +14,7 @@ from metaculus_bot.research.fetch_ladder import run_cache
 from metaculus_bot.research.fetch_ladder.digest import LadderDigest
 from metaculus_bot.research.fetch_ladder.policy import RESOLUTION_SOURCE_POLICY
 from metaculus_bot.research.fetch_ladder.verdict import PageExtraction
-from metaculus_bot.research.page_digest import digest_page
+from metaculus_bot.research.page_digest import DigestOutcome, digest_page
 from tests.test_page_digest import PAGE, QUERY, ScriptedLlm, _passages_json
 
 _URL = "https://report.example.gov/employment"
@@ -162,7 +162,7 @@ async def test_digest_memo_is_scoped_to_url_content_query_and_digest_function() 
 
 @pytest.mark.parametrize("outcome", ["api_error", "timeout", "empty_completion", "insufficient_budget"])
 @pytest.mark.asyncio
-async def test_transient_digest_outcomes_are_not_memoized(outcome: str) -> None:
+async def test_transient_digest_outcomes_are_not_memoized(outcome: DigestOutcome) -> None:
     calls = 0
 
     async def digest(text: str, query: str, *, budget_seconds: float) -> LadderDigest:
@@ -175,7 +175,7 @@ async def test_transient_digest_outcomes_are_not_memoized(outcome: str) -> None:
             passages_grounded=0,
             fallback_used=True,
             method="bm25",
-            outcome=outcome,  # type: ignore[arg-type]
+            outcome=outcome,
         )
 
     for _ in range(2):

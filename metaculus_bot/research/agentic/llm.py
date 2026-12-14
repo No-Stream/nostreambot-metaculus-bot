@@ -141,7 +141,7 @@ def build_default_llm_call(config: LoopConfig) -> LlmCall:
             assert personal_key is not None
             try:
                 return await _call_once(messages, tools_json, api_key=donated_key, key_alias=DONATED_KEY_ALIAS)
-            except Exception as exc:  # HARNESS-SCAN-EXEMPT-broad-except  # classifier re-raises non-key-scoped errors
+            except openai.APIError as exc:
                 if not should_retry_with_general_key(exc):
                     raise
                 # Without this the bot's highest-volume donated-key path failed to the paid key silently.

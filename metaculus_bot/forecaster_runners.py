@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import base64
 import logging
+import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, cast
@@ -688,6 +689,11 @@ def build_guarded_numeric_distribution(
             raw=percentile_pairs(declared_percentiles),
             published=percentile_pairs(sanitized_percentiles),
             out_of_range=out_of_range_mass(prediction),
+            stated_tails={
+                key: tail.value if tail.value is not None and math.isfinite(tail.value) else None
+                for key, tail in (("prob_below_lower_bound", below), ("prob_above_upper_bound", above))
+                if tail is not None and tail.status != "missing"
+            },
         )
     )
 

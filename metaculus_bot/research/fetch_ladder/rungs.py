@@ -17,6 +17,9 @@ from dataclasses import replace
 from typing import Any
 from urllib.parse import urlparse
 
+import httpx
+from google.genai.errors import APIError as GeminiAPIError
+
 from metaculus_bot.constants import (
     DOCUMENT_TEXT_PDF_MAX_BYTES,
     GAP_FILL_V2_READER_MODEL,
@@ -600,7 +603,7 @@ async def _rendered_rung(
         content_type=page.content_type or "text/html",
         raw_body=page.html.encode("utf-8", errors="replace"),
     )
-    classify.capture_html_read(ctx, classified)
+    classify.capture_html_read(ctx, classified, aliases=(direct.url,))
     if classified.result.chrome_metric_withheld:
         # The metric withheld the rendered DOM's extraction. `chrome_metric_withholds` counts a
         # withhold anywhere on the URL's ladder, and a js_wall direct fetch had nothing for the
@@ -1158,7 +1161,7 @@ async def _url_context_rung(
     except TimeoutError:
         logger.warning("resolution_source url_context read timed out for %s", urlparse(url).netloc)
         return None
-    except Exception as exc:  # noqa: BLE001  # HARNESS-SCAN-EXEMPT-broad-except  # paid-rung soft-fail boundary: a dead reader leaves the direct result, never takes the provider down
+    except (GeminiAPIError, httpx.HTTPError, OSError, RuntimeError) as exc:
         logger.warning(
             "resolution_source url_context read failed for %s: %s: %s",
             urlparse(url).netloc,

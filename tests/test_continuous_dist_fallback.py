@@ -1,10 +1,10 @@
 from datetime import datetime, timedelta
 from itertools import pairwise
-from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from forecasting_tools.data_models.numeric_report import Percentile as FTPercentile
+from forecasting_tools.data_models.questions import NumericQuestion
 
 from main import TemplateForecaster
 from metaculus_bot.exceptions import ValueExtractionError
@@ -29,9 +29,8 @@ class DummyLLM:  # minimal async LLM for tests
         return self._reasoning
 
 
-# Lightweight dummy object with the attrs _run_forecast_on_numeric needs.
-def make_dummy_numeric_question():
-    return SimpleNamespace(
+def make_dummy_numeric_question() -> NumericQuestion:
+    return NumericQuestion(
         question_text="dummy numeric",
         background_info="",
         resolution_criteria="",
@@ -93,7 +92,7 @@ async def test_numeric_parsing_success_without_fallback(dummy_forecaster):
             new=AsyncMock(return_value=ExtractionOutcome(value=fake_percentiles, rung="block", block_present=True)),
         ),
     ):
-        result = await dummy_forecaster._run_forecast_on_numeric(q, "", llm)  # type: ignore[arg-type]
+        result = await dummy_forecaster._run_forecast_on_numeric(q, "", llm)
 
     values = [p.value for p in result.prediction_value.declared_percentiles]
     # Basic sanity with tail widening enabled: monotone, median unchanged, tails not narrower
@@ -133,4 +132,4 @@ async def test_fallback_reraises_when_insufficient_numbers(dummy_forecaster):
         ),
         pytest.raises(ValueExtractionError),
     ):
-        await dummy_forecaster._run_forecast_on_numeric(q, "", llm)  # type: ignore[arg-type]
+        await dummy_forecaster._run_forecast_on_numeric(q, "", llm)

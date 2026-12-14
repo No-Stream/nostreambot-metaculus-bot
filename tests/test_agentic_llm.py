@@ -48,6 +48,14 @@ def _messages() -> list[dict[str, Any]]:
     return [{"role": "system", "content": "sys"}, {"role": "user", "content": "brief"}]
 
 
+def _authentication_error(message: str = "401 unauthorized: invalid api key") -> litellm_exc.AuthenticationError:
+    return litellm_exc.AuthenticationError(
+        message=message,
+        llm_provider="openai",
+        model=_config().model,
+    )
+
+
 def _last_kwargs(mock: AsyncMock) -> Any:
     assert mock.await_args is not None
     return mock.await_args.kwargs
@@ -143,7 +151,7 @@ class TestKeyRouting:
         _set_keys(monkeypatch, donated=_DONATED, personal=_PERSONAL)
         monkeypatch.setattr(agentic_llm, "should_route_via_donated_key", lambda model: True)
         monkeypatch.setattr(agentic_llm, "should_retry_with_general_key", lambda exc: True)
-        acompletion.side_effect = [RuntimeError("401 unauthorized: invalid api key"), {"ok": True}]
+        acompletion.side_effect = [_authentication_error(), {"ok": True}]
 
         call = agentic_llm.build_default_llm_call(_config())
         result = await call(_messages(), None)
@@ -159,7 +167,7 @@ class TestKeyRouting:
         _set_keys(monkeypatch, donated=_DONATED, personal=_PERSONAL)
         monkeypatch.setattr(agentic_llm, "should_route_via_donated_key", lambda model: True)
         monkeypatch.setattr(agentic_llm, "should_retry_with_general_key", lambda exc: True)
-        acompletion.side_effect = [RuntimeError("401 unauthorized: invalid api key"), {"ok": True}]
+        acompletion.side_effect = [_authentication_error(), {"ok": True}]
         tools = [{"type": "function", "function": {"name": "fetch"}}]
 
         await agentic_llm.build_default_llm_call(_config())(_messages(), tools)
@@ -176,7 +184,7 @@ class TestKeyRouting:
         _set_keys(monkeypatch, donated=_DONATED, personal=_PERSONAL)
         monkeypatch.setattr(agentic_llm, "should_route_via_donated_key", lambda model: True)
         monkeypatch.setattr(agentic_llm, "should_retry_with_general_key", lambda exc: True)
-        acompletion.side_effect = [RuntimeError("401 unauthorized: invalid api key"), {"ok": True}]
+        acompletion.side_effect = [_authentication_error(), {"ok": True}]
 
         await agentic_llm.build_default_llm_call(_config())(_messages(), None)
 
@@ -230,7 +238,7 @@ class TestKeyRouting:
         _set_keys(monkeypatch, donated=_DONATED, personal=_PERSONAL)
         monkeypatch.setattr(agentic_llm, "should_route_via_donated_key", lambda model: True)
         monkeypatch.setattr(agentic_llm, "should_retry_with_general_key", lambda exc: True)
-        acompletion.side_effect = [RuntimeError("401 unauthorized: invalid api key"), {"ok": True}]
+        acompletion.side_effect = [_authentication_error(), {"ok": True}]
         fallback_openrouter.reset_generic_key_fallback_count()
         fallback_openrouter.reset_credit_key_fallback_count()
 
@@ -254,7 +262,15 @@ class TestKeyRouting:
         _set_keys(monkeypatch, donated=_DONATED, personal=_PERSONAL)
         monkeypatch.setattr(agentic_llm, "should_route_via_donated_key", lambda model: True)
         monkeypatch.setattr(agentic_llm, "should_retry_with_general_key", lambda exc: True)
-        acompletion.side_effect = [RuntimeError("402 payment required: insufficient credits"), {"ok": True}]
+        acompletion.side_effect = [
+            litellm_exc.APIError(
+                402,
+                "payment required: insufficient credits",
+                llm_provider="openai",
+                model=_config().model,
+            ),
+            {"ok": True},
+        ]
         fallback_openrouter.reset_generic_key_fallback_count()
         fallback_openrouter.reset_credit_key_fallback_count()
 
@@ -272,11 +288,11 @@ class TestKeyRouting:
         _set_keys(monkeypatch, donated=_DONATED, personal=_PERSONAL)
         monkeypatch.setattr(agentic_llm, "should_route_via_donated_key", lambda model: True)
         monkeypatch.setattr(agentic_llm, "should_retry_with_general_key", lambda exc: False)
-        acompletion.side_effect = RuntimeError("403 forbidden: moderation")
+        acompletion.side_effect = _authentication_error("403 forbidden: moderation")
         fallback_openrouter.reset_generic_key_fallback_count()
 
         call = agentic_llm.build_default_llm_call(_config())
-        with pytest.raises(RuntimeError):
+        with pytest.raises(litellm_exc.AuthenticationError):
             await call(_messages(), None)
 
         assert fallback_openrouter.get_generic_key_fallback_count() == 0
@@ -288,10 +304,10 @@ class TestKeyRouting:
         _set_keys(monkeypatch, donated=_DONATED, personal=_PERSONAL)
         monkeypatch.setattr(agentic_llm, "should_route_via_donated_key", lambda model: True)
         monkeypatch.setattr(agentic_llm, "should_retry_with_general_key", lambda exc: False)
-        acompletion.side_effect = RuntimeError("403 forbidden: moderation")
+        acompletion.side_effect = _authentication_error("403 forbidden: moderation")
 
         call = agentic_llm.build_default_llm_call(_config())
-        with pytest.raises(RuntimeError, match="moderation"):
+        with pytest.raises(litellm_exc.AuthenticationError, match="moderation"):
             await call(_messages(), None)
 
         acompletion.assert_awaited_once()
@@ -304,13 +320,27 @@ class TestKeyRouting:
         _set_keys(monkeypatch, donated=_PERSONAL, personal=_PERSONAL)
         monkeypatch.setattr(agentic_llm, "should_route_via_donated_key", lambda model: True)
         monkeypatch.setattr(agentic_llm, "should_retry_with_general_key", lambda exc: True)
-        acompletion.side_effect = RuntimeError("401 unauthorized")
+        acompletion.side_effect = _authentication_error("401 unauthorized")
 
         call = agentic_llm.build_default_llm_call(_config())
-        with pytest.raises(RuntimeError, match="401"):
+        with pytest.raises(litellm_exc.AuthenticationError, match="401"):
             await call(_messages(), None)
 
         acompletion.assert_awaited_once()  # same key twice would be pointless; the != guard skips the retry
+
+    @pytest.mark.asyncio
+    async def test_unexpected_transport_failure_does_not_use_key_fallback(
+        self, acompletion: AsyncMock, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _set_keys(monkeypatch, donated=_DONATED, personal=_PERSONAL)
+        monkeypatch.setattr(agentic_llm, "should_route_via_donated_key", lambda model: True)
+        monkeypatch.setattr(agentic_llm, "should_retry_with_general_key", lambda exc: True)
+        acompletion.side_effect = RuntimeError("unexpected transport state")
+
+        with pytest.raises(RuntimeError, match="unexpected transport state"):
+            await agentic_llm.build_default_llm_call(_config())(_messages(), None)
+
+        acompletion.assert_awaited_once()
 
     @pytest.mark.asyncio
     async def test_donated_only_uses_donated_without_fallback(
@@ -476,7 +506,7 @@ class TestAnthropicCaching:
         call = {
             "id": "toolu_123",
             "type": "function",
-            "function": {"name": "set_research_plan", "arguments": '{"gaps": [{"id": "g1", "question": "why"}]}'},
+            "function": {"name": "private_forecast", "arguments": '{"question_type":"binary","posterior_prob":0.32}'},
         }
         acompletion.side_effect = [
             {
@@ -542,14 +572,14 @@ class TestContinuationLedger:
         assert {row.role for row in role_costs(rows, {"run": QuestionCount(1, "summary")})} == set(roles)
 
 
-_PLAN_ARGUMENTS = {"gaps": [{"id": "g1", "question": "why"}]}
+_INITIAL_FORECAST = {"question_type": "binary", "posterior_prob": 0.32}
 
 
 def _anthropic_reply(turn: int) -> dict[str, Any]:
     if turn == 0:
         content: list[dict[str, Any]] = [
             {"type": "thinking", "thinking": "plan first", "signature": "sig-1"},
-            {"type": "tool_use", "id": "toolu_1", "name": "set_research_plan", "input": _PLAN_ARGUMENTS},
+            {"type": "tool_use", "id": "toolu_1", "name": "private_forecast", "input": _INITIAL_FORECAST},
         ]
         stop_reason = "tool_use"
     else:
@@ -578,7 +608,7 @@ def _openrouter_reply(turn: int) -> dict[str, Any]:
                 {
                     "id": "call_1",
                     "type": "function",
-                    "function": {"name": "set_research_plan", "arguments": json.dumps(_PLAN_ARGUMENTS)},
+                    "function": {"name": "private_forecast", "arguments": json.dumps(_INITIAL_FORECAST)},
                 }
             ],
         }
@@ -621,7 +651,7 @@ class TestWirePayload:
             model=OPUS_FORECASTER.model, route=route, reasoning_effort="high", max_steps=3, wall_deadline_s=30
         )
         result = await run_agentic_loop("system", "brief", [], config)
-        assert result.telemetry.tool_calls == 1
+        assert result.telemetry.pre_forecast == "recorded"
         assert result.continuation_context is not None
         await ContinuationForecaster(OPUS_FORECASTER.model, result.continuation_context).invoke("question")
 
@@ -637,7 +667,7 @@ class TestWirePayload:
             assert "reasoning_effort" not in body
             assert "allowed_openai_params" not in body
             assert body["output_config"]["effort"] == "high"
-            assert {tool["name"] for tool in body["tools"]} >= {"set_research_plan"}
+            assert {tool["name"] for tool in body["tools"]} >= {"private_forecast"}
         replayed = [block for message in wire[1][1]["messages"] for block in _blocks(message)]
         assert {"type": "thinking", "thinking": "plan first", "signature": "sig-1"} in replayed
         assert any(block.get("type") == "tool_result" and block.get("tool_use_id") == "toolu_1" for block in replayed)
@@ -651,7 +681,7 @@ class TestWirePayload:
             assert url.startswith("https://openrouter.ai/")
             assert body["reasoning_effort"] == "high"
             assert body["provider"] == {"only": ["anthropic"], "allow_fallbacks": False}
-            assert {tool["function"]["name"] for tool in body["tools"]} >= {"set_research_plan"}
+            assert {tool["function"]["name"] for tool in body["tools"]} >= {"private_forecast"}
 
 
 def _blocks(message: dict[str, Any]) -> list[dict[str, Any]]:

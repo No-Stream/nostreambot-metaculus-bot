@@ -176,7 +176,12 @@ class TestTheRunner:
 
         (line,) = [r.getMessage() for r in caplog.records if r.getMessage().startswith("MEMBER_FORECAST:")]
         assert " qtype=date " in line
-        assert line.endswith(" oor_low=0.000000 oor_high=0.000000 forecast_method=single_call")
+        marker = next(spec for spec in MARKER_SPECS if spec.name == "member_forecast")
+        match = marker.regex.search(line)
+        assert match is not None
+        assert match["forecast_method"] == "single_call"
+        assert float(match["oor_low"]) == float(match["oor_high"]) == 0.0
+        assert json.loads(match["stated_tails"]) == {}
         assert f"question={q651.id_of_question} " in line
 
     def test_parse_notes_render_date_bounds_without_epoch_values(self, q651: DateQuestion, q500: DateQuestion) -> None:

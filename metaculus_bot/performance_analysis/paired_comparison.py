@@ -6,7 +6,7 @@ import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from statistics import NormalDist
-from typing import Any, Literal, cast
+from typing import Any, Literal, TypedDict, cast
 
 import numpy as np
 import pymc as pm
@@ -27,6 +27,18 @@ NOISE_SCALE_PRIOR_SD = 15.0
 # Below nu = 1, exact zero differences can collapse the Student-t scale to zero.
 STUDENT_T_NU_FLOOR = 1.0
 FIT_DISAGREEMENT_POINTS = 1.0
+
+
+class ClusterInfluence(TypedDict):
+    cluster: str
+    units: int
+    mean_without: float
+    shift: float
+
+
+class UnitInfluence(TypedDict):
+    unit_id: str
+    mean: float
 
 
 @dataclass(frozen=True)
@@ -185,9 +197,8 @@ def _offset_scales(*, include_cluster: bool, include_unit: bool) -> dict[str, An
     if not (include_cluster and include_unit):
         names = [name for name, included in (("cluster", include_cluster), ("unit", include_unit)) if included]
         return {name: pm.HalfNormal(f"tau_{name}", OFFSET_SCALE_PRIOR_SD) for name in names}
-    combined = pm.Deterministic(
-        "tau_combined", OFFSET_SCALE_PRIOR_SD * pm.ChiSquared("combined_scale_chi_squared", 2) ** 0.5
-    )
+    chi_squared = pm.math.as_tensor(pm.ChiSquared("combined_scale_chi_squared", 2))
+    combined = pm.Deterministic("tau_combined", OFFSET_SCALE_PRIOR_SD * chi_squared**0.5)
     event_share = pm.Beta("standardized_event_variance_share", 1, 1)
     return {
         "cluster": pm.Deterministic("tau_cluster", cast(Any, combined) * event_share**0.5),
@@ -360,7 +371,7 @@ def _bootstrap_member_means(
 
 def leave_one_cluster_out(
     rows: Sequence[PairedScoreRow], *, group_weights: Mapping[str, float] | None = None
-) -> list[dict[str, Any]]:
+) -> list[ClusterInfluence]:
     """Compare equal-member, type-weighted means; renormalize the mix if removing an event removes a type."""
     data = prepare_paired_data(rows)
     weights = resolve_group_weights(data, group_weights)
@@ -393,7 +404,7 @@ def leave_one_cluster_out(
         )
 
     overall = equal_member_mean(rows)
-    output = []
+    output: list[ClusterInfluence] = []
     for cluster in by_cluster:
         without = equal_member_mean([row for row in rows if row.cluster_id != cluster])
         output.append(
@@ -407,12 +418,14 @@ def leave_one_cluster_out(
     return sorted(output, key=lambda row: abs(row["shift"]), reverse=True)
 
 
-def influential_units(rows: Sequence[PairedScoreRow], *, top: int = 10) -> list[dict[str, Any]]:
+def influential_units(rows: Sequence[PairedScoreRow], *, top: int = 10) -> list[UnitInfluence]:
     prepare_paired_data(rows)
     grouped: dict[str, list[float]] = {}
     for row in rows:
         grouped.setdefault(row.unit_id, []).append(row.difference)
-    result = [{"unit_id": unit_id, "mean": float(np.mean(values))} for unit_id, values in grouped.items()]
+    result: list[UnitInfluence] = [
+        {"unit_id": unit_id, "mean": float(np.mean(values))} for unit_id, values in grouped.items()
+    ]
     return sorted(result, key=lambda row: abs(row["mean"]), reverse=True)[:top]
 
 

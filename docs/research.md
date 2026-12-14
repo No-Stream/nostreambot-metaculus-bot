@@ -1915,8 +1915,7 @@ driver's ask.
 
 **The grounding check is literal.** A returned passage is accepted only when it is a substring of
 the page text after whitespace and quote-glyph normalisation (every run of whitespace collapsed to
-one space and every straight, curly or backtick quote deleted, on both sides; the glyph rule is the
-one `agentic/provenance.py` learned when a curly quote retyped straight hid a verbatim copy). The
+one space and every straight, curly or backtick quote deleted, on both sides; this handles quotations retyped with different glyphs). The
 passage a reader sees is the exact source slice, so citations point to text that appears verbatim in
 the read. A passage that fails is dropped and counted; a repeat of an accepted passage, or one
 already inside the opening window, is dropped but still counts as grounded. `passages_returned` minus `passages_grounded` is therefore
@@ -1959,7 +1958,7 @@ the personal fallback, on a Mantic run the personal key only, by the same rule a
 `PageDigest` carries the counters and outcome/scope fields for the callers to append to their
 `RESOLUTION_SOURCE_FETCH` line as optional tail fields (docs/telemetry_markers.md
 "RESOLUTION_SOURCE_FETCH"). Its `evidence_passages` keep exact source spans, URL and retrieval method
-together for the agentic evidence adapter.
+together for local passage selection. The researcher can use any result in its report.
 
 **One known seam.** forecasting-tools trips a bare `assert isinstance(answer, str)` when a
 completion's content is `None` (the shape a reasoning model produces when it spends its whole
@@ -2017,11 +2016,12 @@ failure is `error` naming the exception class.
   current-vintage only.
 - `yahoo_history` reads one symbol's adjusted price history through `ts_fetch.fetch_series`
   (yfinance), column in Close/High/Low/Open.
-- `market_snapshot` reads a venue plus market: Kalshi by ticker through the event endpoint falling
-  to the market endpoint, Kalshi free text over a supplied catalogue with zero new requests,
-  Polymarket and Manifold search, and PredictIt from a supplied cached dump; it renders through
-  the prediction-market snapshot renderer. The gap-fill binding supplies neither optional cache,
-  so free-text Kalshi and PredictIt reads decline unless a caller provides those resources.
+- `market_snapshot` looks up Kalshi tickers through the event and market endpoints, searches
+  Polymarket and Manifold, and can read a supplied Kalshi catalogue or PredictIt dump. The
+  research loop supplies neither cache, so free-text Kalshi and PredictIt reads decline.
+  The initial briefing uses short rule excerpts. An explicit lookup includes all rules
+  retrieved from the venue. If the response exceeds the tool limit, the researcher can read
+  the complete snapshot in Python using the local file listed in the result.
 - `edgar` reads a translated EDGAR URL, and declines (returns `None`, so the ladder falls through
   to the page fetch) when `SEC_EDGAR_CONTACT_EMAIL` is unset; a company page renders its filings
   table and an Archives document its extracted text.

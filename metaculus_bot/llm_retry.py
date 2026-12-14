@@ -55,6 +55,11 @@ import openai
 
 logger: logging.Logger = logging.getLogger(__name__)
 
+
+class ContinuationStepExhaustedError(ValueError):
+    """Continuation reached its tool-step limit without a forecast."""
+
+
 # Fast versions of these are transient connection/server blips worth a cheap
 # retry. RateLimitError is deliberately excluded — it's handled upstream by
 # FallbackOpenRouterLlm's key-swap and AskNews's own backoff. asyncio.TimeoutError
@@ -73,11 +78,10 @@ TRANSIENT_RETRY_EXCEPTIONS: tuple[type[BaseException], ...] = (
 # same call cannot fix a bad key, malformed request, missing model, denied
 # permission, unprocessable payload, content-policy block, or over-long context.
 # ContentPolicyViolationError / ContextWindowExceededError subclass BadRequestError
-# but are listed explicitly for clarity. Everything else (empty-model-response,
-# generic parser hiccup, transient blips, asyncio.TimeoutError-by-type) is
-# broadly retryable — but the ``TRANSIENT_RETRY_MAX_ELAPSED_S`` gate still blocks
-# slow failures.
+# but are listed explicitly for clarity. Other failures stay broadly retryable
+# except terminal continuation step exhaustion; the elapsed gate blocks slow failures.
 PERMANENT_NO_RETRY_EXCEPTIONS: tuple[type[BaseException], ...] = (
+    ContinuationStepExhaustedError,
     litellm.exceptions.AuthenticationError,
     litellm.exceptions.BadRequestError,
     litellm.exceptions.NotFoundError,
@@ -95,9 +99,8 @@ PERMANENT_NO_RETRY_EXCEPTIONS: tuple[type[BaseException], ...] = (
 # NOTE: RuntimeError is deliberately NOT here — forecasting-tools raises
 # ``RuntimeError`` on an empty model response (general_llm.py: "LLM answer is an
 # empty string ... will probably result in a retry"), which is the single most
-# valuable in-invoke retry case. ValueError / AssertionError are left retryable too
-# (ambiguous: a parse/validation hiccup is as likely as a bug, and the empty-string
-# path's sibling asserts use AssertionError).
+# valuable in-invoke retry case. ValueError / AssertionError remain broadly retryable
+# for parse and validation hiccups; terminal continuation exhaustion has its own type.
 PYTHON_BUG_NO_RETRY_EXCEPTIONS: tuple[type[BaseException], ...] = (
     TypeError,
     AttributeError,
@@ -325,7 +328,7 @@ async def invoke_with_transient_retry[T](
         # (never swallows) — not a silent failure.
         try:
             return await asyncio.wait_for(make_awaitable(), timeout=wall_timeout)
-        except Exception as exc:  # HARNESS-SCAN-EXEMPT-broad-except
+        except Exception as exc:  # HARNESS-SCAN-EXEMPT-broad-except: retry policy classifies every provider failure
             elapsed = time.monotonic() - start
             is_last = attempt == total_attempts - 1
             retryable = should_retry(exc)

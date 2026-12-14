@@ -379,7 +379,9 @@ class TestProviderHealthRecording:
         )
 
         def _kalshi_only(prompt: str) -> str:
-            index = int(_CANDIDATE_LINE_RE.search(prompt).group(1))  # type: ignore[union-attr]
+            match = _CANDIDATE_LINE_RE.search(prompt)
+            assert match is not None
+            index = int(match.group(1))
             return json.dumps([{"i": index, "tier": "same_quantity_same_date", "why": "same event"}])
 
         snapshot = await _fetch(mock_question, handlers, ranking=_kalshi_only)

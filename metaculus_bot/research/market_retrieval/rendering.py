@@ -248,7 +248,8 @@ TITLE_MAX_CHARS = 80
 # market for the wrong reason.
 MARKET_SIGNAL_LEGEND = (
     "`metadata`: v24 24h volume, liq liquidity, tr/bt traders/bettors, "
-    "trd time since last trade (upd: last update, shown only without a trade time), 1d/1w price change in points, prev Kalshi change vs its previous "
+    "trd time since last trade (upd: last update, shown only without a trade time), "
+    "1d/1w price change in points, prev Kalshi change vs its previous "
     "price (window unspecified); k/M = thousands/millions in USD (Kalshi converted) or Manifold tokens; - = none. "
     "A stale last trade or wide bid-ask range makes a price less reliable; a large recent move often means news. "
     "`signal` uses the larger of `total_vol` and `OI` on real-money venues: "
@@ -982,7 +983,10 @@ def _withheld_prices(matches: Sequence[MarketMatch]) -> int:
 
 
 def render_snapshot_with_stats(
-    snapshot: MarketSnapshot, *, ranking_degraded: bool = False
+    snapshot: MarketSnapshot,
+    *,
+    ranking_degraded: bool = False,
+    rules_char_limit: int | None = RAW_BULLET_BODY_MAX_CHARS,
 ) -> tuple[str, ChildRenderStats]:
     """The markdown block plus what its ``↳`` rows accounted for. ``("", stats)`` when there is nothing.
 
@@ -997,6 +1001,8 @@ def render_snapshot_with_stats(
     would repeat the same text up to ten times.
 
     Compacted ladder entries stay price-only to preserve the snapshot character budget.
+
+    ``rules_char_limit`` caps each rules bullet after flattening; ``None`` keeps the complete venue text.
 
     The stats form is the primary and ``render_snapshot`` the wrapper, so the seam can log the
     ``MARKET_CHILD_RENDER`` marker without every existing call site and test having to learn about it.
@@ -1042,8 +1048,8 @@ def render_snapshot_with_stats(
     lines.append("### Resolution criteria / rules")
     for match in matches:
         body = _bullet_body(match)
-        if len(body) > RAW_BULLET_BODY_MAX_CHARS:
-            body = body[:RAW_BULLET_BODY_MAX_CHARS] + "..."
+        if rules_char_limit is not None and len(body) > rules_char_limit:
+            body = body[:rules_char_limit] + "..."
         # An empty body used to render a bare `- **manifold** <url>: ` line, which reads as
         # "this market publishes no resolution criteria" — a claim about the market rather
         # than about our retrieval. 6 of 146 archived rows (all Manifold, whose description
@@ -1069,6 +1075,11 @@ def render_snapshot_with_stats(
     return "\n".join(lines), stats
 
 
-def render_snapshot(snapshot: MarketSnapshot, *, ranking_degraded: bool = False) -> str:
+def render_snapshot(
+    snapshot: MarketSnapshot,
+    *,
+    ranking_degraded: bool = False,
+    rules_char_limit: int | None = RAW_BULLET_BODY_MAX_CHARS,
+) -> str:
     """``render_snapshot_with_stats``' text half — what every caller but the telemetry seam wants."""
-    return render_snapshot_with_stats(snapshot, ranking_degraded=ranking_degraded)[0]
+    return render_snapshot_with_stats(snapshot, ranking_degraded=ranking_degraded, rules_char_limit=rules_char_limit)[0]

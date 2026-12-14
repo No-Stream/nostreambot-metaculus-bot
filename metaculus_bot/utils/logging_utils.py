@@ -43,5 +43,10 @@ def compact_log_report_summary(
 class CompactLoggingForecastBot(ForecastBot):
     """ForecastBot subclass that uses the compact report summary."""
 
-    # Override class attribute with compact logger
-    log_report_summary = staticmethod(compact_log_report_summary)  # type: ignore[misc]
+    @classmethod
+    def log_report_summary(
+        cls,
+        forecast_reports: Sequence[ForecastReport | BaseException],
+        raise_errors: bool = True,
+    ) -> None:
+        compact_log_report_summary(forecast_reports, raise_errors)

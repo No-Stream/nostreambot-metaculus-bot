@@ -44,7 +44,7 @@ def _make_bot() -> TemplateForecaster:
         predictions_per_research_report=1,
         publish_reports_to_metaculus=False,
         aggregation_strategy=AggregationStrategy.MEAN,
-        llms=llms,  # type: ignore[arg-type]
+        llms=llms,
         is_benchmarking=True,
     )
 

@@ -9,9 +9,9 @@ from collections.abc import Callable, Collection, Mapping
 from dataclasses import asdict, dataclass
 from datetime import UTC, date, datetime
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
-from forecasting_tools import BinaryQuestion, MetaculusApi, MultipleChoiceQuestion, NumericQuestion
+from forecasting_tools import BinaryQuestion, MetaculusClient, MultipleChoiceQuestion, NumericQuestion
 from forecasting_tools.data_models.questions import DiscreteQuestion, MetaculusQuestion, QuestionState
 
 from metaculus_bot.backtest.prompting import prompt_clock
@@ -27,6 +27,8 @@ FALL_2026_EVENT_MAP: dict[int, str] = {
     46423: "alaska-2026-elections",
     46426: "alaska-2026-elections",
 }
+
+_metaculus_client = MetaculusClient()
 
 
 @dataclass(frozen=True)
@@ -203,10 +205,7 @@ def _usable_resolution(row: Mapping[str, Any]) -> bool:
 
 
 def fetch_question(post_id: int, question_id: int) -> MetaculusQuestion:
-    fetched = cast(
-        MetaculusQuestion | list[MetaculusQuestion],
-        MetaculusApi.get_question_by_post_id(post_id, group_question_mode="unpack_subquestions"),
-    )
+    fetched = _metaculus_client.get_question_by_post_id(post_id, group_question_mode="unpack_subquestions")
     questions = fetched if isinstance(fetched, list) else [fetched]
     for question in questions:
         if question.id_of_question == question_id:
@@ -264,7 +263,7 @@ def build_manifest(
     entries: list[ManifestQuestion] = []
     for row, archive in selected:
         question_id = int(row["question_id"])
-        fetched = cast(MetaculusQuestion | list[MetaculusQuestion], fetch(int(row["post_id"]), question_id))
+        fetched = fetch(int(row["post_id"]), question_id)
         fetched_questions = fetched if isinstance(fetched, list) else [fetched]
         matching_questions = [question for question in fetched_questions if question.id_of_question == question_id]
         if len(matching_questions) != 1:

@@ -7,7 +7,9 @@ import logging
 import time
 from datetime import UTC, datetime
 
+import httpx
 import pytest
+from google.genai.errors import APIError as GeminiAPIError
 
 from metaculus_bot.constants import RESOLUTION_SOURCE_WITHHELD_REPLY_LOG_CHARS
 from metaculus_bot.research.fetch_ladder import rungs
@@ -61,6 +63,28 @@ class TestUrlContextRung:
         assert calls[0]["ask"] == "How many stoppages?"
         assert calls[0]["role"] == "resolution_source"
         assert _rung_counts([result])["url_context_reads"] == 1
+
+    async def test_a_gemini_api_failure_keeps_the_direct_result(self, monkeypatch):
+        def failing_reader(_url: str, _ask: str, **_kwargs: object) -> tuple[str, int, list[str]]:
+            raise GeminiAPIError(403, {"error": {"message": "invalid API key"}})
+
+        arm_paid_rung(monkeypatch, failing_reader)
+
+        result = await _fetch_one(refused_page_with_robots(), _URL, {}, LadderContext(query="ask"))
+
+        assert result.status == "blocked"
+        assert result.http_status == 403
+
+    async def test_a_gemini_transport_failure_keeps_the_direct_result(self, monkeypatch):
+        def failing_reader(_url: str, _ask: str, **_kwargs: object) -> tuple[str, int, list[str]]:
+            raise httpx.ConnectError("connection refused")
+
+        arm_paid_rung(monkeypatch, failing_reader)
+
+        result = await _fetch_one(refused_page_with_robots(), _URL, {}, LadderContext(query="ask"))
+
+        assert result.status == "blocked"
+        assert result.http_status == 403
 
     async def test_zero_retrievals_discards_the_text(self, monkeypatch, caplog):
         """Gemini answers fluently out of parametric memory when every retrieval failed (Q38195),

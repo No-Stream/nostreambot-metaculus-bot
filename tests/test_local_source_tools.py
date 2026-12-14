@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import threading
+import zipfile
+from dataclasses import replace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -14,8 +17,11 @@ from metaculus_bot.research.agentic.dispatch import format_tool_content
 from metaculus_bot.research.agentic.fetch_outcomes import PlainFetchResult
 from metaculus_bot.research.agentic.types import ToolOutcome
 from metaculus_bot.research.document_text import DocumentDigest
+from metaculus_bot.research.fetch_ladder import guard, run_cache, rungs
 from metaculus_bot.research.fetch_ladder.context import LadderContext, LocalReadReceipt
 from metaculus_bot.research.source_documents import ParsedSource, SourceMember, SourceSection
+from metaculus_bot.research.workspace import PythonWorkspace, workspace
+from tests.resolution_source_fakes import FakeResponse, FakeSession
 
 _URL = "https://example.com/results.zip"
 
@@ -38,19 +44,18 @@ def _archive() -> ParsedSource:
     )
 
 
-def _plain(**overrides: object) -> PlainFetchResult:
-    values: dict[str, object] = {
-        "status": "ok",
-        "method": ladder_adapter.LOCAL_NAVIGATION_METHOD,
-        "text": "inventory from ladder",
-        "links": [],
-        "url": _URL,
-        "content_type": "application/zip",
-        "local_kind": "archive",
-        "navigation_only": True,
-    }
-    values.update(overrides)
-    return PlainFetchResult(**values)  # type: ignore[arg-type]
+def _plain(*, local_file: str | None = None) -> PlainFetchResult:
+    return PlainFetchResult(
+        "ok",
+        ladder_adapter.LOCAL_NAVIGATION_METHOD,
+        "inventory from ladder",
+        [],
+        _URL,
+        content_type="application/zip",
+        local_kind="archive",
+        navigation_only=True,
+        local_file=local_file,
+    )
 
 
 @pytest.mark.asyncio
@@ -109,7 +114,8 @@ async def test_read_document_queries_all_local_sections_without_paid_fallback(mo
 
 @pytest.mark.asyncio
 async def test_read_document_local_refusal_never_uses_paid_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
-    refusal = _plain(
+    refusal = replace(
+        _plain(),
         status="error",
         method="plain",
         text="Local archive read refused: expanded size limit exceeded.",
@@ -369,3 +375,290 @@ def test_formatter_caps_large_link_metadata_even_when_body_is_empty() -> None:
     )
 
     assert len(format_tool_content("fetch", outcome, 8_000)) <= 8_000
+
+
+@pytest.mark.asyncio
+async def test_saved_text_reopens_without_network_or_paid_reader(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    ws = PythonWorkspace(tmp_path)
+    url = "https://example.com/data.csv"
+    name = ws.save(url, b"item,count\napples,10\n", "text/csv")
+    token = workspace.set(ws)
+    network = AsyncMock(side_effect=AssertionError("saved bytes should be used"))
+    monkeypatch.setattr(agentic_tools, "_fetch_via_ladder", network)
+    try:
+        result = await agentic_tools.fetch(url)
+        answer = await agentic_tools.read_document(url, "apples count")
+    finally:
+        workspace.reset(token)
+    assert "apples,10" in result.content_markdown
+    assert "apples,10" in answer.content_markdown
+    assert result.local_file == name
+    assert answer.local_file == name
+    network.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_workspace_timeout_waiting_for_parse_slot_starts_no_worker(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ws = PythonWorkspace(tmp_path)
+    url = "https://example.com/data.csv"
+    ws.save(url, b"value\n10\n", "text/csv")
+    token = workspace.set(ws)
+    gate = asyncio.Semaphore(0)
+    monkeypatch.setattr(agentic_tools, "pdf_parse_semaphore", lambda: gate)
+    try:
+        result = await agentic_tools._workspace_outcome(
+            url, None, None, ask="value", deadline=agentic_tools.monotonic()
+        )
+    finally:
+        workspace.reset(token)
+    assert result is not None
+    assert result.status == "error"
+    assert gate.locked()
+
+
+@pytest.mark.asyncio
+async def test_workspace_preview_timeout_keeps_slot_until_worker_finishes(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ws = PythonWorkspace(tmp_path)
+    url = "https://example.com/data.csv"
+    ws.save(url, b"value\n10\n", "text/csv")
+    token = workspace.set(ws)
+    gate = asyncio.Semaphore(1)
+    started = threading.Event()
+    finish = threading.Event()
+    original = agentic_tools.local_source_kind
+
+    def slow_preview(path, content_type):
+        started.set()
+        finish.wait(5)
+        return original(path, content_type)
+
+    monkeypatch.setattr(agentic_tools, "pdf_parse_semaphore", lambda: gate)
+    monkeypatch.setattr(agentic_tools, "local_source_kind", slow_preview)
+    try:
+        result = await agentic_tools._workspace_outcome(
+            url, None, None, ask="value", deadline=agentic_tools.monotonic() + 0.1
+        )
+        assert started.is_set()
+        assert result is not None
+        assert result.status == "error"
+        assert gate.locked()
+        finish.set()
+        await asyncio.wait_for(gate.acquire(), timeout=2)
+        gate.release()
+        second = await agentic_tools._workspace_outcome(
+            url, None, None, ask="value", deadline=agentic_tools.monotonic() + 2
+        )
+        assert second is not None
+        assert second.status == "ok"
+    finally:
+        finish.set()
+        workspace.reset(token)
+
+
+@pytest.mark.asyncio
+async def test_saved_html_is_classified_without_request(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    ws = PythonWorkspace(tmp_path)
+    url = "https://example.com/article"
+    name = ws.save(
+        url,
+        b"<html><body><article><p>Apple production reached 123 tonnes in 2025.</p></article></body></html>",
+        "text/html",
+    )
+    token = workspace.set(ws)
+    network = AsyncMock(side_effect=AssertionError("saved HTML must not be fetched again"))
+    monkeypatch.setattr(agentic_tools, "_fetch_via_ladder", network)
+    try:
+        result = await agentic_tools.fetch(url)
+        answer = await agentic_tools.read_document(url, "apple production")
+    finally:
+        workspace.reset(token)
+    assert "123" in result.content_markdown
+    assert "123" in answer.content_markdown
+    assert result.local_file == name
+    assert answer.local_file == name
+    network.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_evicted_csv_reopens_from_workspace_through_public_handlers(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_cache.clear()
+    monkeypatch.setattr(run_cache, "_MAX_ENTRIES", 1)
+    monkeypatch.setattr(rungs, "render_page", AsyncMock(return_value=None))
+    monkeypatch.setattr(guard, "is_public_http_url", AsyncMock(return_value=True))
+    url = "https://example.com/data.csv"
+    other = "https://example.com/other.csv"
+    session = FakeSession(
+        {
+            url: FakeResponse(200, body=b"item,count\napples,10\n", content_type="text/csv"),
+            other: FakeResponse(200, body=b"item,count\npears,99\n", content_type="text/csv"),
+        }
+    )
+    ctx = agentic_tools.question_ladder_context(session=session)
+    initial_attempts = ctx.shared.url_context_attempts_left
+    paid = MagicMock(side_effect=AssertionError("downloaded data must not spend a paid read"))
+    monkeypatch.setattr(agentic_tools, "_run_document_read_sync", paid)
+    handlers = {tool.name: tool.handler for tool in agentic_tools.build_gap_fill_tools("fruit", ctx=ctx)}
+    ws = PythonWorkspace(tmp_path)
+    token = workspace.set(ws)
+    try:
+        first = await handlers["fetch"](url=url)
+        await handlers["fetch"](url=other)
+        assert run_cache.source_read_for(url) is None
+        reopened = await handlers["fetch"](url=url)
+        answer = await handlers["read_document"](url=url, ask="apples count")
+        assert "apples,10" in reopened.content_markdown
+        assert "apples,10" in answer.content_markdown
+        assert reopened.local_file == first.local_file
+        assert answer.local_file == first.local_file
+        assert session.requested == [url, other]
+        assert ctx.shared.url_context_attempts_left == initial_attempts
+        paid.assert_not_called()
+    finally:
+        workspace.reset(token)
+        run_cache.clear()
+
+
+@pytest.mark.asyncio
+async def test_fetch_uses_result_file_when_same_url_has_newer_revision(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    url = "https://example.com/data.zip"
+    ws = PythonWorkspace(tmp_path)
+
+    def archive(value: int) -> bytes:
+        output = io.BytesIO()
+        with zipfile.ZipFile(output, "w") as zipped:
+            zipped.writestr("data.csv", f"value\n{value}\n")
+        return output.getvalue()
+
+    async def acquire(*args, **kwargs):
+        first = ws.save(url, archive(10), "application/zip")
+        ws.save(url, archive(99), "application/zip")
+        return PlainFetchResult("ok", "local_navigation", "", [], url, local_kind="archive", local_file=first)
+
+    monkeypatch.setattr(agentic_tools, "_fetch_via_ladder", acquire)
+    token = workspace.set(ws)
+    try:
+        outcome = await agentic_tools.fetch(url, member="data.csv")
+    finally:
+        workspace.reset(token)
+    assert "10" in outcome.content_markdown
+    assert "99" not in outcome.content_markdown
+    assert outcome.local_file != ws.latest[url]
+
+
+@pytest.mark.asyncio
+async def test_cancelled_preview_releases_slot_only_after_worker_finishes(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ws = PythonWorkspace(tmp_path)
+    url = "https://example.com/data.csv"
+    ws.save(url, b"value\n10\n", "text/csv")
+    token = workspace.set(ws)
+    gate = asyncio.Semaphore(1)
+    started = threading.Event()
+    finish = threading.Event()
+    original = agentic_tools.local_source_kind
+
+    def slow_preview(path, content_type):
+        started.set()
+        finish.wait(5)
+        return original(path, content_type)
+
+    monkeypatch.setattr(agentic_tools, "pdf_parse_semaphore", lambda: gate)
+    monkeypatch.setattr(agentic_tools, "local_source_kind", slow_preview)
+    try:
+        task = asyncio.create_task(
+            agentic_tools._workspace_outcome(url, None, None, deadline=agentic_tools.monotonic() + 5)
+        )
+        assert await asyncio.to_thread(started.wait, 2)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert gate.locked()
+        finish.set()
+        await asyncio.wait_for(gate.acquire(), timeout=2)
+        gate.release()
+    finally:
+        finish.set()
+        workspace.reset(token)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("elapsed", [5, 10, 11])
+async def test_download_and_preview_share_digest_deadline(tmp_path, monkeypatch, elapsed):
+    ws = PythonWorkspace(tmp_path)
+    now = 0
+    output = io.BytesIO()
+    with zipfile.ZipFile(output, "w") as archive:
+        archive.writestr("data.csv", "name,count\napples,10")
+
+    def preview(path, member):
+        nonlocal now
+        now += 1
+        return _archive()
+
+    async def acquire(*args, **kwargs):
+        nonlocal now
+        now += elapsed
+        return _plain(local_file=ws.save(_URL, output.getvalue(), "application/zip"))
+
+    digest = AsyncMock(return_value=ToolOutcome(content_markdown="42"))
+    paid = AsyncMock(side_effect=AssertionError("local bytes available"))
+    monkeypatch.setattr(agentic_tools, "_READ_DOCUMENT_TOTAL_BUDGET_S", 11)
+    monkeypatch.setattr(agentic_tools, "monotonic", lambda: now)
+    monkeypatch.setattr(agentic_tools, "archive_preview", preview)
+    monkeypatch.setattr(agentic_tools, "_fetch_via_ladder", acquire)
+    monkeypatch.setattr(agentic_tools, "_local_source_digest_outcome", digest)
+    monkeypatch.setattr(agentic_tools, "_remote_document", paid)
+    token = workspace.set(ws)
+    try:
+        result = await agentic_tools.read_document(_URL, "value", member="results.xlsx", sheet="Summary")
+    finally:
+        workspace.reset(token)
+    if elapsed == 5:
+        assert result.status == "ok"
+        assert digest.await_args is not None
+        assert digest.await_args.kwargs["budget_seconds"] == 5
+    else:
+        assert result.status == "error"
+        digest.assert_not_awaited()
+        assert now == 11
+    paid.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_remote_read_cannot_claim_a_concurrent_download(tmp_path, monkeypatch):
+    ws = PythonWorkspace(tmp_path)
+    ctx = agentic_tools.question_ladder_context()
+    url = "https://example.com/report"
+    handlers = {tool.name: tool.handler for tool in agentic_tools.build_gap_fill_tools("data", ctx=ctx)}
+    monkeypatch.setenv(agentic_tools.GOOGLE_API_KEY_ENV, "offline")
+    monkeypatch.setattr(
+        agentic_tools, "_acquire_local_document", AsyncMock(return_value=agentic_tools.local_document.HeldDocument())
+    )
+    monkeypatch.setattr(agentic_tools, "_url_context_robots_skip", AsyncMock(return_value=False))
+
+    def reader(url, ask):
+        ws.save(url, b"value,10", "text/csv")
+        return "value,99", 1, []
+
+    monkeypatch.setattr(agentic_tools, "_run_document_read_sync", reader)
+    token = workspace.set(ws)
+    try:
+        remote = await handlers["read_document"](url=url, ask="value")
+        local = await handlers["fetch"](url=url)
+    finally:
+        workspace.reset(token)
+    assert remote.status == "ok"
+    assert remote.content_markdown == "value,99"
+    assert remote.local_file not in ws.sources
+    assert ws.latest[url] not in format_tool_content("read_document", remote, ws.max_result_chars)
+    assert local.local_file == ws.latest[url]
+    assert local.content_markdown.strip() == "value,10"

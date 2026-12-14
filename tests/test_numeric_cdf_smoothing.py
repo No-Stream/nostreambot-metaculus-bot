@@ -16,6 +16,7 @@ from forecasting_tools import GeneralLlm
 from forecasting_tools.data_models.numeric_report import Percentile
 from forecasting_tools.data_models.questions import NumericQuestion
 
+from main import TemplateForecaster
 from metaculus_bot.numeric.discrete_snap import OutcomeTypeResult
 from metaculus_bot.numeric.pipeline import _apply_jitter_and_clamp as apply_jitter_and_clamp
 from metaculus_bot.value_extraction import ExtractionOutcome
@@ -30,7 +31,6 @@ def _stub_resolve_time() -> datetime:
 
 
 def _make_forecaster():
-    from main import TemplateForecaster
 
     mock_llms = {
         "default": MagicMock(),

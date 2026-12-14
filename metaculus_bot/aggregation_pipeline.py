@@ -13,6 +13,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from typing import cast
 
+import openai
 from forecasting_tools import (
     BinaryQuestion,
     GeneralLlm,
@@ -34,7 +35,7 @@ from metaculus_bot.aggregation_strategies import (
     combine_numeric_predictions,
 )
 from metaculus_bot.constants import STACKER_FALLBACK_SOFT_DEADLINE, STACKER_SOFT_DEADLINE
-from metaculus_bot.exceptions import UnitMismatchError
+from metaculus_bot.exceptions import UnitMismatchError, ValueExtractionError
 from metaculus_bot.llm_configs import STACKER_FALLBACK_LLM
 from metaculus_bot.member_forecast import (
     MEMBER_FORECAST_ROLE_STACKER,
@@ -235,7 +236,7 @@ class AggregationPipeline:
             )
         )
 
-        mismatch, reason = detect_unit_mismatch(percentile_list, question)  # type: ignore[arg-type]
+        mismatch, reason = detect_unit_mismatch(percentile_list, question)
         if mismatch:
             logger.error(
                 f"Unit mismatch likely for Q {qid} | URL {page_url} | reason={reason}. Withholding prediction."
@@ -424,9 +425,8 @@ class AggregationPipeline:
             )
             self.outcomes[qid_for_outcome] = "primary"
             return self._adopt_stacked(stacked, question)
-        # Deliberate fallback ladder: ANY primary-stacker failure (timeout, API, parse)
-        # degrades to the fallback LLM rather than dropping the question.
-        except Exception as primary_exc:  # HARNESS-SCAN-EXEMPT-broad-except
+        # Provider, parsing and unit-guard failures move to the next stacker rung.
+        except (openai.APIError, RuntimeError, TimeoutError, ValueError, ValueExtractionError) as primary_exc:
             if not self.stacking_fallback_on_failure:
                 raise
 
@@ -459,7 +459,7 @@ class AggregationPipeline:
                 return self._adopt_stacked(stacked, question)
             # Boundary, last rung of the ladder: fallback-stacker failure degrades to the base
             # combine, never drops the question.
-            except Exception as fallback_exc:  # noqa: BLE001  # HARNESS-SCAN-EXEMPT-broad-except
+            except (openai.APIError, RuntimeError, TimeoutError, ValueError, ValueExtractionError) as fallback_exc:
                 self.counters.stacker_fallback_failed_count += 1
                 self.counters.stacking_fallback_count += 1
                 logger.error(
@@ -586,16 +586,16 @@ class AggregationPipeline:
         first = predictions[0]
         if isinstance(first, (int, float)):
             values = [float(p) for p in predictions if isinstance(p, (int, float))]
-            return combine_binary_predictions(values, strategy)  # type: ignore[return-value]
+            return combine_binary_predictions(values, strategy)
         if isinstance(first, NumericDistribution) and isinstance(question, (NumericQuestion, DateQuestion)):
             numeric_preds = [p for p in predictions if isinstance(p, NumericDistribution)]
             self._record_numeric_combine_method(question, strategy.value)
             # A date question's members live on the epoch-seconds axis; the combiner reads the
             # bounds and grid off the same view, so the ensemble CDF carries is_date too.
-            return combine_numeric_predictions(numeric_preds, numeric_view(question), strategy)  # type: ignore[return-value]
+            return combine_numeric_predictions(numeric_preds, numeric_view(question), strategy)
         if isinstance(first, PredictedOptionList):
             mc_preds = [p for p in predictions if isinstance(p, PredictedOptionList)]
-            return combine_multiple_choice_predictions(mc_preds, strategy)  # type: ignore[return-value]
+            return combine_multiple_choice_predictions(mc_preds, strategy)
         raise ValueError(f"Unsupported prediction type for {error_context}: {type(first)}")
 
     def _apply_platt_calibration(self, prediction: PredictionTypes, question: MetaculusQuestion) -> PredictionTypes:

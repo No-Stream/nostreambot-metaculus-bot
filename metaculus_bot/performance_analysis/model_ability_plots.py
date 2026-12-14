@@ -13,6 +13,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 from matplotlib.axes import Axes
+from matplotlib.backends.backend_agg import RendererAgg
 from matplotlib.figure import Figure
 from matplotlib.lines import Line2D
 from matplotlib.patches import FancyArrowPatch, FancyBboxPatch
@@ -195,15 +196,15 @@ def linking_graph(table: pd.DataFrame, links: pd.DataFrame, *, title: str) -> Fi
     """Models placed by when they forecast (x) and vendor (y); lines join models that shared questions."""
     vendors = [v for v in VENDOR_COLORS if v in set(table["vendor"])]
     midpoint = table["first_submitted"] + (table["last_submitted"] - table["first_submitted"]) / 2
-    xs = mdates.date2num(pd.to_datetime(midpoint).dt.to_pydatetime())
+    xs = mdates.date2num(pd.to_datetime(midpoint).to_numpy())
     ys = _lane_positions(table, vendors)
     position = {model: (x, y) for model, x, y in zip(table["model"], xs, ys, strict=True)}
     fig, ax = plt.subplots(figsize=(12, 6.5))
     direct = links[links["shared_questions"] > 0]
-    widest = float(direct["shared_questions"].max())
-    for row in direct.itertuples(index=False):
+    shared = direct["shared_questions"]
+    widths = 0.4 + 3.6 * shared / shared.max()
+    for row, width in zip(direct.itertuples(index=False), widths, strict=True):
         (xa, ya), (xb, yb) = position[str(row.model_a)], position[str(row.model_b)]
-        width = 0.4 + 3.6 * float(row.shared_questions) / widest  # pyright: ignore[reportArgumentType]
         ax.plot([xa, xb], [ya, yb], color=CONTEXT_GRAY, lw=width, alpha=0.6, zorder=1)
     label_below = (table.sort_values("first_submitted").groupby("vendor").cumcount() % 2 == 1).loc[table.index]
     for model, vendor, x, y, below in zip(table["model"], table["vendor"], xs, ys, label_below, strict=True):
@@ -675,7 +676,11 @@ def _place_point_labels(ax: Axes, xs: np.ndarray, ys: np.ndarray, labels: list[s
 
     A label moved off the default spot gets a thin leader line to its point; if every spot collides, the default wins.
     """
-    renderer = ax.figure.canvas.get_renderer()  # pyright: ignore[reportAttributeAccessIssue]
+    root_figure = ax.get_figure(root=True)
+    if root_figure is None:
+        raise ValueError("Point labels require an attached figure")
+    width, height = root_figure.canvas.get_width_height(physical=True)
+    renderer = RendererAgg(width, height, root_figure.dpi)
     label_boxes: list[Bbox] = []
     leader = {"arrowstyle": "-", "color": MUTED_INK, "lw": 0.5}
     for index in np.argsort(-np.asarray(ys)):
@@ -684,7 +689,10 @@ def _place_point_labels(ax: Axes, xs: np.ndarray, ys: np.ndarray, labels: list[s
             (
                 spot
                 for spot in LABEL_OFFSETS
-                if not any(_label_box(ax, point, labels[index], offset=spot).overlaps(box) for box in label_boxes)
+                if not any(
+                    _label_box(ax, point, labels[index], offset=spot, renderer=renderer).overlaps(box)
+                    for box in label_boxes
+                )
             ),
             LABEL_OFFSETS[0],
         )
@@ -700,11 +708,13 @@ def _place_point_labels(ax: Axes, xs: np.ndarray, ys: np.ndarray, labels: list[s
         label_boxes.append(text.get_window_extent(renderer))
 
 
-def _label_box(ax: Axes, point: tuple[float, float], label: str, *, offset: tuple[int, int]) -> Bbox:
+def _label_box(
+    ax: Axes, point: tuple[float, float], label: str, *, offset: tuple[int, int], renderer: RendererAgg
+) -> Bbox:
     """The display box a label would take at `offset` from `point`, slightly padded."""
     text = ax.annotate(
         label, point, xytext=offset, textcoords="offset points", fontsize=7.5, ha="left" if offset[0] > 0 else "right"
     )
-    box = text.get_window_extent(ax.figure.canvas.get_renderer()).expanded(1.05, 1.15)  # pyright: ignore[reportAttributeAccessIssue]
+    box = text.get_window_extent(renderer).expanded(1.05, 1.15)
     text.remove()
     return box

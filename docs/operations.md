@@ -30,8 +30,8 @@ Quick sanity checks (all free, no paid APIs):
 make test            # default suite in parallel (self-contained, needs no keys)
 make test_slow       # computationally intensive tests
 make test_all        # default and slow tests, excluding live and backtest parity
-make lint            # ruff check
-make typecheck       # basedpyright (must stay at 0 errors)
+make lint            # Ruff and broad exception checks
+make typecheck       # ty and basedpyright
 make check_credits   # print OpenRouter balances for both keys
 ```
 
@@ -40,7 +40,7 @@ make check_credits   # print OpenRouter balances for both keys
 `make precommit_install` installs both hook types (`pre-commit` alone installs only
 the first):
 
-- **at commit**: the ruff hooks (check with `--fix --unsafe-fixes`, then format), plus
+- **at commit**: the ruff hooks (check with `--fix`, then format), plus
   `no-commit-to-main`, which refuses a commit whose HEAD is `main`. `main` is
   ruleset-protected on GitHub (PR required, `lint` + `test` required), so a direct push is
   rejected, but only at push time, once the commits already sit on local `main` and have
@@ -49,7 +49,7 @@ the first):
   --no-verify` bypass; `scripts/hooks/no_commit_to_main.sh` is a `language: script` hook,
   so it must stay executable in the index (mode `100755`, which `tests/test_no_commit_to_main_hook.py`
   asserts, along with the behavior on a feature branch and on a detached HEAD).
-- **at push**: the default pytest suite, `uv run --frozen pytest -n auto --cov=metaculus_bot`,
+- **at push**: both type checkers and the default pytest suite, `uv run --frozen pytest -n auto --cov=metaculus_bot`,
   which is the command `.github/workflows/ci.yaml` runs. Slow tests run separately on a weekly
   schedule, on demand, and when sampler modules or their tests change.
 
@@ -2194,6 +2194,26 @@ curl -s -H "Authorization: Bearer $OAI_ANTH_OPENROUTER_KEY" \
 ```
 
 Never paste a full key into chat and never commit one; `.env` is gitignored.
+
+## Inspect research before running peer forecasts
+
+Each stage spends credits and requires separate approval. Neither stage publishes. For one approved question,
+run `make probe_agent_forecaster ARGS="--post-id <post-id> --loop-only --i-accept-spend"`. This includes
+the researcher's own final forecast. The probe checks `--max-usd` between questions only.
+
+Inspect the new directory under `scratch_agent_probe/`. Keep its contents local. The research archive includes
+the original transcript and its image files. The `.private.json` file contains the research transcript,
+continuation, and any member requests and responses. Check the public comment, the peer transcript and the
+`.peers.json` file separately. The latter captures the question, prompt date, combined briefing and shared
+transcript, chart and peer images before forecasting. A failed forecast saves available diagnostics and spend
+in the same directory and stops the run.
+
+After inspecting the inputs and getting separate approval, run
+`make probe_agent_forecaster ARGS="--replay-peers <path-to-file.peers.json> --i-accept-spend"`.
+This invokes the two independent peers using the saved inputs and the current forecast code and roster.
+It does not fetch a question, repeat research or resume the researcher's Python process. The new directory
+contains parsed peer predictions in `probe.json` and raw member exchanges in `.private.json`.
+Earlier probes without a `.peers.json` file lack the complete inputs required for this replay.
 
 ## Backtesting
 

@@ -60,7 +60,6 @@ import pytest
 import requests
 from forecasting_tools import (
     BinaryQuestion,
-    MetaculusApi,
     MetaculusClient,
     MultipleChoiceQuestion,
     NumericDistribution,
@@ -628,10 +627,3 @@ class TestApiPreflightBaseUrlSeam:
         # case — nothing loads that file at import time) still move the vetted host.
         monkeypatch.setenv("METACULUS_API_BASE_URL", "https://staging.example.invalid/api")
         assert api_preflight.preflight_url().startswith("https://staging.example.invalid/api")
-
-    def test_deprecated_shim_attribute_is_really_gone(self) -> None:
-        # Documents WHY the module was repointed, so nobody "restores" the old read.
-        assert not hasattr(MetaculusApi, "API_BASE_URL"), (
-            "MetaculusApi.API_BASE_URL is back; api_preflight deliberately reads "
-            "MetaculusClient().base_url instead — see its _api_base_url docstring"
-        )

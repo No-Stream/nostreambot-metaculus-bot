@@ -10,6 +10,7 @@ import json
 import subprocess
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import TypedDict
 from unittest import mock
 
 import pytest
@@ -19,6 +20,16 @@ from scripts.backfill_research_from_logs import existing_records, parse_research
 from scripts.download_research import build_archive, deduplicate_records, download_research_artifacts
 from scripts.download_research import main as download_research_main
 from scripts.gha_artifacts import list_research_artifacts
+
+
+class ResearchQuestionFixture(TypedDict):
+    qid: int
+    page_url: str
+    question_text: str
+    research_text: str
+    providers_used: list[str]
+    gap_fill_used: bool
+
 
 # --- Realistic test data ---
 
@@ -745,7 +756,7 @@ class TestFullRoundTrip:
             run_mode="tournament", platform="metaculus", tournament_id="3672", run_id="gh-action-100"
         )
 
-        questions_data = [
+        questions_data: list[ResearchQuestionFixture] = [
             {
                 "qid": 43613,
                 "page_url": "https://www.metaculus.com/questions/43613/will-climate-target-be-met/",

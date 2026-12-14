@@ -705,12 +705,11 @@ def parse_structured_payload(
     if payload is None:
         return None
 
-    model_cls = _QUESTION_TYPE_TO_MODEL[question_type]
     context: Mapping[str, object] = {"log_failures": log_failures}
     try:
-        return model_cls.model_validate(payload, context=context)  # type: ignore[return-value]
+        return _validate_structured_block(payload, question_type, context=context)
     except ValidationError as exc:
-        retry = _retry_without_binary_telemetry(model_cls, payload, question_type, exc, context=context)
+        retry = _retry_without_binary_telemetry(payload, question_type, exc, context=context)
         if retry is not None:
             return retry
         if log_failures:
@@ -720,6 +719,25 @@ def parse_structured_payload(
                 exc,
             )
         return None
+
+
+def _validate_structured_block(
+    payload: dict,
+    question_type: BlockType,
+    *,
+    context: Mapping[str, object],
+) -> StructuredBlock:
+    match question_type:
+        case "binary":
+            return BinaryStructured.model_validate(payload, context=context)
+        case "numeric":
+            return NumericStructured.model_validate(payload, context=context)
+        case "multiple_choice":
+            return MultipleChoiceStructured.model_validate(payload, context=context)
+        case "date":
+            return DateStructured.model_validate(payload, context=context)
+        case "pmf":
+            return PmfStructured.model_validate(payload, context=context)
 
 
 def _object_without_duplicate_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
@@ -791,9 +809,8 @@ def _decode_structured_payload(
 
 
 def _retry_without_binary_telemetry(
-    model_cls: type[BaseModel],
     payload: dict,
-    question_type: str,
+    question_type: BlockType,
     exc: ValidationError,
     *,
     context: Mapping[str, object] | None = None,
@@ -813,7 +830,7 @@ def _retry_without_binary_telemetry(
     stripped_keys = sorted(telemetry_fields & payload.keys())
     stripped_payload = {k: v for k, v in payload.items() if k not in telemetry_fields}
     try:
-        retry = model_cls.model_validate(stripped_payload, context=context)
+        retry = BinaryStructured.model_validate(stripped_payload, context=context)
     except ValidationError:
         return None
     logger.warning(
@@ -821,7 +838,7 @@ def _retry_without_binary_telemetry(
         stripped_keys,
         exc,
     )
-    return retry  # type: ignore[return-value]
+    return retry
 
 
 def parse_structured_block(

@@ -17,8 +17,10 @@ from __future__ import annotations
 from datetime import date
 from typing import Any
 
+from metaculus_bot.research.agentic.dispatch import tool_content_body_budget
 from metaculus_bot.research.agentic.types import ToolOutcome, ToolSpec
 from metaculus_bot.research.known_api import adapters, backends
+from metaculus_bot.research.workspace import workspace
 
 # Above each backend's 15 s FRED/Yahoo response bound and the market snapshot's per-venue timeouts.
 _FRED_YAHOO_TOOL_TIMEOUT_S = 20.0
@@ -48,6 +50,7 @@ MARKET_SNAPSHOT_DESCRIPTION = (
     "Read a prediction-market snapshot for one venue. Pass `venue` (kalshi, polymarket,\n"
     "manifold, predictit) and `market` as either a venue id/ticker (e.g. Kalshi\n"
     "KXU3-26AUG) or free-text to search. Returns up to five ranked rows with prices.\n"
+    "If the result is marked truncated, use run_python to read its saved local file in chunks.\n"
     "Deterministic, no cost. A `kalshi.com/markets/...` URL is translated automatically, so you\n"
     "can also just fetch(url).\n"
     'Example: market_snapshot(venue="kalshi", market="unemployment rate August")'
@@ -140,7 +143,18 @@ def build_known_api_tools(
             predictit_markets=predictit_markets,
             kalshi_detail_budget=budget,
         )
-        return adapters.to_tool_outcome(result)
+        outcome = adapters.to_tool_outcome(result)
+        ws = workspace.get(None)
+        if ws is not None and len(outcome.content_markdown) > tool_content_body_budget(
+            "market_snapshot", outcome, ws.max_result_chars
+        ):
+            # A multi-market snapshot must never replace a venue page in the workspace cache.
+            outcome.local_file = ws.save(
+                f"market-snapshot://{venue}/snapshot",
+                outcome.content_markdown.encode(),
+                filename=f"market_snapshot_{venue}.md",
+            )
+        return outcome
 
     return [
         ToolSpec(

@@ -47,6 +47,8 @@ dependencies = [
     "matplotlib>=3.11.2",
     "tabulate>=0.10.0",
     "duckdb>=2.0.1",
+    "landlock>=1.0.0.dev5 ; sys_platform == 'linux'",
+    "pyseccomp>=0.1.2 ; sys_platform == 'linux'",
 ]
 # Package freshness is enforced by tool.uv.exclude-newer below.
 
@@ -74,6 +76,8 @@ dev = [
     "pytest-timeout>=2.4.0",
     "pymc>=6.3.2",
     "pytest-xdist>=3.8.0",
+    "types-lxml>=2026.2.16",
+    "marimo>=0.26.1",
 ]
 
 [tool.uv]
@@ -216,7 +220,6 @@ max-nested-blocks = 4
     "DTZ",      # fixture datetimes follow whatever prod semantics require
     "ASYNC230", # blocking IO inside async tests is harmless
     "ASYNC240",
-    "PLC0415",  # function-scoped imports scope monkeypatches
     "S603",     # subprocess in tests runs the repo's own scripts/git with fixed args
     "S607",
 ]
@@ -267,8 +270,12 @@ venvPath = "."
 venv = ".venv"
 pythonVersion = "3.12"
 typeCheckingMode = "standard"
+enableTypeIgnoreComments = false
+reportUnnecessaryTypeIgnoreComment = "error"
+reportIgnoreCommentWithoutRule = "error"
 include = [
     "metaculus_bot",
+    "notebooks",
     "tests",
     "scripts",
     "main.py",
@@ -310,7 +317,7 @@ extend_exclude = [
     "backtests",
     "report",
     "\\.claude",
-    "notebooks",  # marimo results notebooks, run with `uv run --with marimo`
+    "notebooks",  # marimo results notebooks use development dependencies
 ]
 
 [tool.deptry.per_rule_ignores]

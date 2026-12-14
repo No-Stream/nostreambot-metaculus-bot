@@ -80,6 +80,8 @@ class TestMasks:
         submitted = bundle_forecasts["submitted_at"]
         extent = (submitted.min().date(), submitted.max().date())
         assert dates_mask(submitted, extent, extent).all()
+        assert dates_mask(submitted, (extent[0],), extent).all()
+        assert dates_mask(submitted, (None, None), extent).all()
         assert not dates_mask(submitted, (date(2030, 1, 1), date(2030, 2, 1)), extent).any()
         assert text_mask(bundle_forecasts["title"], "FIXTURE question 41577").sum() == 1
         counts, denominators = bundle_forecasts["n_market_price_cited"], bundle_forecasts["n_rationales"]
@@ -92,6 +94,16 @@ class TestMasks:
 
 
 class TestOrderAndPresets:
+    @pytest.mark.parametrize("selection", [(date(2025, 1, 1),), (None, None)])
+    def test_partial_or_cleared_date_filter_keeps_all_rows(self, bundle_forecasts, selection):
+        submitted = bundle_forecasts["submitted_at"]
+        extent = (submitted.min().date(), submitted.max().date())
+        state = FilterState(values={"submitted": selection}, extents={"submitted": extent})
+
+        rows = apply_filters(bundle_forecasts, state, _no_texts).rows
+
+        assert len(rows) == len(bundle_forecasts)
+
     def test_worst_misses_is_every_forecast_ascending_by_headline(self, bundle_forecasts):
         params = PRESETS["Worst misses"]
         state = FilterState(sort=SORT_COLUMN_BY_LABEL[params["sort"]], descending=params["desc"] == "true")

@@ -23,7 +23,6 @@ from metaculus_bot.constants import (
     GAP_FILL_V2_DEFAULT_CONFIG,
     GAP_FILL_V2_ENABLED_ENV,
     GAP_FILL_V2_FALLBACK_CONFIG,
-    GAP_FILL_V2_MAX_GAPS,
     GAP_FILL_V2_RESEARCH_MARGIN_S,
     GAP_FILL_V2_REVERT_TO_TERRA_ENV,
     PERSONAL_ANTHROPIC_KEY_ENV,
@@ -95,26 +94,14 @@ def selected_loop_config() -> GapFillDriverConfig:
 
 
 def _question_ref(question: MetaculusQuestion) -> str:
-    return question.page_url or str(question.id_of_question)
-
-
-def _exit_cause(telemetry: LoopTelemetry, config: LoopConfig) -> str:
-    if telemetry.error:
-        return "error"
-    if telemetry.refusal:
-        return "refusal"
-    if telemetry.deadline_hit:
-        return "deadline"
-    if telemetry.concluded_early:
-        return "concluded"
-    if telemetry.tool_calls >= config.max_tool_calls:
-        return "tool_call_limit"
-    if telemetry.steps >= config.max_steps:
-        return "step_limit"
-    return "no_action"
+    return question.page_url or str(question.id_of_post or question.id_of_question)
 
 
 def _fallback_reason(telemetry: LoopTelemetry) -> str | None:
+    if telemetry.concluded_early or telemetry.tool_calls or telemetry.deadline_hit:
+        return None
+    if telemetry.stop_reason in ("empty", "length"):
+        return telemetry.stop_reason
     if telemetry.error:
         return "error"
     if telemetry.refusal:
@@ -151,8 +138,8 @@ async def _run_with_fallback(
             max_tool_calls=driver.max_tool_calls,
             wall_deadline_s=deadline,
             conclude_threshold_s=GAP_FILL_V2_CONCLUDE_THRESHOLD,
-            max_gaps=GAP_FILL_V2_MAX_GAPS,
             question_ref=question_ref,
+            remaining_research_s=remaining_research_s,
             bin_labels=bin_labels,
         )
         result = await run_agentic_loop(
@@ -180,7 +167,7 @@ async def _run_with_fallback(
             "ran" if can_run else "skipped_budget",
         )
         if result.continuation_context is not None:
-            result.continuation_context.cleanup()
+            await result.continuation_context.cleanup()
         if on_error is not None:
             on_error(RuntimeError(f"research loop fallback: {reason}"))
         if can_run:
@@ -261,9 +248,6 @@ async def run_gap_fill_v2(
             )
         archive_payload: dict[str, Any] = {
             "transcript": result.transcript,
-            "delivered_evidence": [
-                item.model_dump(exclude={"source_start_char", "source_end_char"}) for item in result.delivered_evidence
-            ],
             "telemetry": dataclasses.asdict(result.telemetry),
         }
         if result.image_views:
@@ -275,11 +259,14 @@ async def run_gap_fill_v2(
             )
         research_result = ResearchLoopResult(
             driver_model=driver.model,
-            exit_cause=_exit_cause(result.telemetry, config),
+            exit_cause=result.telemetry.stop_reason,
+            phase_interrupted=result.telemetry.phase_interrupted
+            or (result.telemetry.deadline_hit and config.wall_deadline_s < driver.wall_deadline_s),
             findings=result.findings_markdown,
-            peer_transcript=render_peer_transcript(result.transcript),
+            peer_transcript=render_peer_transcript(result.transcript, result.initial_files),
             continuation_context=result.continuation_context,
             peer_images=result.peer_images,
+            briefing=bundle_markdown,
         )
         output = GapFillResult(result.findings_markdown, archive_payload, research_result)
         transferred = True
@@ -291,4 +278,4 @@ async def run_gap_fill_v2(
         return GapFillResult()
     finally:
         if not transferred and result is not None and result.continuation_context is not None:
-            result.continuation_context.cleanup()
+            await result.continuation_context.cleanup()

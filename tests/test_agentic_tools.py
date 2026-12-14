@@ -7,7 +7,6 @@ import json
 import logging
 import re
 import socket
-import sys
 from collections.abc import Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -18,7 +17,10 @@ from unittest.mock import AsyncMock, MagicMock
 from urllib.parse import urlsplit
 
 import aiohttp
+import jsonschema
 import pytest
+from asknews_sdk.errors import ConcurrencyLimitExceededError, ForbiddenError, RateLimitExceededError
+from google.genai import errors as genai_errors
 from google.genai import types as genai_types
 from PIL import Image
 from pypdf import PdfWriter
@@ -44,9 +46,9 @@ from metaculus_bot.research import (
     robots_policy,
 )
 from metaculus_bot.research import providers as research_providers
-from metaculus_bot.research.agentic import fetch_outcomes, local_document, provenance, tool_backends
+from metaculus_bot.research.agentic import fetch_outcomes, local_document, tool_backends
 from metaculus_bot.research.agentic import tools as agentic_tools
-from metaculus_bot.research.agentic.loop import _harvest_verification_tiers, _method_to_tier, _tool_schemas
+from metaculus_bot.research.agentic.tool_schemas import _tool_schemas
 from metaculus_bot.research.agentic.types import ToolOutcome
 from metaculus_bot.research.document_text import extract_pdf_text
 from metaculus_bot.research.fetch_ladder import classify, context, direct_fetch, run_cache, rungs, throttle, verdict
@@ -79,9 +81,9 @@ from metaculus_bot.research.resolution_fetch_result import (
     FetchStatusReason,
 )
 from metaculus_bot.research.robots_policy import robots_txt_url
-from metaculus_bot.research.source_evidence import SourceExcerpt
 from metaculus_bot.research.wayback import wayback_snapshot_url
 from scripts.telemetry.markers import MARKER_SPECS, qid_from_ref
+from tests.asknews_fakes import asknews_error
 from tests.playwright_fakes import FakeChromium, FakePage, FakePlaywrightManager, install_fake_playwright
 from tests.resolution_source_fakes import _escape_config, _fake_render, _impersonated, fake_impersonated_fetch
 from tests.test_document_text import build_text_pdf
@@ -276,18 +278,29 @@ def _reset_tool_state() -> None:
     document_cache.clear_document_cache()
     http_fetch.reset_pdf_parse_semaphore()
     agentic_tools._FETCH_HOST_SEMAPHORES.clear()
-    # Shared with the Tier-1 reader and the Tier-1 rungs, so both reset through their own modules.
+    # Shared with the document reader and known API rungs, so both reset through their own modules.
     robots_policy.reset_robots_cache()
     derived_api.reset_derived_endpoints()
     # A FRESH launch semaphore too, so no test's event-loop binding leaks into the next.
     rendered_fetch.reset_render_state()
 
 
-def test_tool_schemas_round_trip_for_public_tools() -> None:
+def test_tool_schemas_include_private_forecast_and_research_tools() -> None:
     tools = agentic_tools.build_gap_fill_tools("topic")
     schemas = _tool_schemas(tools)
 
     by_name = {entry["function"]["name"]: entry["function"] for entry in schemas}
+    schema = by_name["private_forecast"]["parameters"]
+    for payload in (
+        {"question_type": "binary", "posterior_prob": 0.51, "explanation": "Initial survey"},
+        {"explanation": "The later survey changed my assessment."},
+        {"declared_percentiles": {"0.5": 13.8}},
+        {"option_probs": {"Option A": 0.42}},
+    ):
+        jsonschema.validate(payload, schema)
+    with pytest.raises(jsonschema.ValidationError):
+        jsonschema.validate({"explanation": 5}, schema)
+    assert {"search_news", "search_web", "fetch", "read_document", "view_image", "run_python"} <= set(by_name)
     assert by_name["search_news"]["parameters"]["required"] == ["query"]
     assert by_name["search_web"]["parameters"]["properties"]["end_published_date"]["type"] == ["string", "null"]
     assert by_name["fetch"]["parameters"]["properties"]["start_char"]["minimum"] == 0
@@ -317,10 +330,8 @@ async def test_search_web_happy_path(monkeypatch: pytest.MonkeyPatch) -> None:
     assert outcome.status == "ok"
     assert outcome.method == "search"
     assert "Result title" in outcome.content_markdown
-    assert [(passage.source_url, passage.text) for passage in outcome.evidence_passages] == [
-        ("https://example.com/a", "First highlight"),
-        ("https://example.com/a", "Second highlight"),
-    ]
+    assert "First highlight" in outcome.content_markdown
+    assert "Second highlight" in outcome.content_markdown
 
 
 class _FakeHttpxAsyncClient:
@@ -354,10 +365,8 @@ def _patch_async_exa(monkeypatch: pytest.MonkeyPatch, searcher: MagicMock) -> li
         async def search(self, **kwargs: Any) -> Any:
             return searcher(**kwargs)
 
-    monkeypatch.setitem(sys.modules, "exa_py", SimpleNamespace(AsyncExa=FakeAsyncExa))
-    monkeypatch.setitem(
-        sys.modules, "httpx", SimpleNamespace(AsyncClient=lambda **kwargs: _FakeHttpxAsyncClient(captured, **kwargs))
-    )
+    monkeypatch.setattr(tool_backends.exa_py, "AsyncExa", FakeAsyncExa)
+    monkeypatch.setattr(tool_backends.httpx, "AsyncClient", lambda **kwargs: _FakeHttpxAsyncClient(captured, **kwargs))
     return captured
 
 
@@ -366,8 +375,8 @@ async def test_search_web_retries_then_success(monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setenv("EXA_API_KEY", "key")
     searcher = MagicMock(
         side_effect=[
-            RuntimeError("429 too many requests"),
-            RuntimeError("rate limit"),
+            ValueError("Request failed with status code 429: too many requests"),
+            ValueError("Request failed with status code 429: rate limit"),
             SimpleNamespace(results=[SimpleNamespace(title="Recovered", url="https://example.com", highlights=[])]),
         ]
     )
@@ -387,7 +396,7 @@ async def test_search_web_retries_then_success(monkeypatch: pytest.MonkeyPatch) 
 @pytest.mark.asyncio
 async def test_search_web_retries_exhausted(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("EXA_API_KEY", "key")
-    searcher = MagicMock(side_effect=RuntimeError("429 too many requests"))
+    searcher = MagicMock(side_effect=ValueError("Request failed with status code 429: too many requests"))
 
     monkeypatch.setattr("asyncio.sleep", AsyncMock())
     _patch_async_exa(monkeypatch, searcher)
@@ -396,6 +405,15 @@ async def test_search_web_retries_exhausted(monkeypatch: pytest.MonkeyPatch) -> 
 
     assert outcome.status == "error"
     assert searcher.call_count == 3
+
+
+@pytest.mark.asyncio
+async def test_search_web_propagates_unexpected_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("EXA_API_KEY", "key")
+    monkeypatch.setattr(agentic_tools, "_call_exa_search", AsyncMock(side_effect=AssertionError("invalid state")))
+
+    with pytest.raises(AssertionError, match="invalid state"):
+        await agentic_tools.search_web("query")
 
 
 @pytest.mark.asyncio
@@ -480,7 +498,7 @@ async def test_search_news_happy_path_uses_gate_and_semaphore(monkeypatch: pytes
 
     monkeypatch.setattr("metaculus_bot.research.providers._ASKNEWS_GLOBAL_SEMAPHORE", RecordingSemaphore())
     monkeypatch.setattr("metaculus_bot.research.providers._asknews_rate_gate", gate)
-    monkeypatch.setitem(sys.modules, "asknews_sdk", SimpleNamespace(AsyncAskNewsSDK=lambda **_: FakeSdk()))
+    monkeypatch.setattr(tool_backends.asknews_sdk, "AsyncAskNewsSDK", lambda **_: FakeSdk())
 
     outcome = await agentic_tools.search_news("query")
 
@@ -509,8 +527,10 @@ def _patch_asknews_env(monkeypatch: pytest.MonkeyPatch, search_news_mock: AsyncM
     monkeypatch.setenv("ASKNEWS_CLIENT_ID", "id")
     monkeypatch.setenv("ASKNEWS_SECRET", "secret")
     monkeypatch.setattr("metaculus_bot.research.providers._asknews_rate_gate", AsyncMock())
-    monkeypatch.setitem(
-        sys.modules, "asknews_sdk", SimpleNamespace(AsyncAskNewsSDK=lambda **_: _FakeAskNewsSdk(search_news_mock))
+    monkeypatch.setattr(
+        tool_backends.asknews_sdk,
+        "AsyncAskNewsSDK",
+        lambda **_: _FakeAskNewsSdk(search_news_mock),
     )
     sleep_mock = AsyncMock()
     monkeypatch.setattr("asyncio.sleep", sleep_mock)
@@ -521,7 +541,7 @@ def _patch_asknews_env(monkeypatch: pytest.MonkeyPatch, search_news_mock: AsyncM
 async def test_asknews_search_retries_rate_limit_then_succeeds(monkeypatch: pytest.MonkeyPatch) -> None:
     search_news = AsyncMock(
         side_effect=[
-            RuntimeError("429 too many requests"),
+            asknews_error(RateLimitExceededError, "429 too many requests"),
             SimpleNamespace(as_dicts=[{"eng_title": "Recovered article"}]),
         ]
     )
@@ -540,7 +560,7 @@ async def test_asknews_search_retries_rate_limit_then_succeeds(monkeypatch: pyte
 async def test_asknews_search_retries_concurrency_limit_then_succeeds(monkeypatch: pytest.MonkeyPatch) -> None:
     search_news = AsyncMock(
         side_effect=[
-            RuntimeError("concurrency limit exceeded for plan"),
+            asknews_error(ConcurrencyLimitExceededError, "concurrency limit exceeded for plan"),
             SimpleNamespace(as_dicts=[{"eng_title": "Recovered article"}]),
         ]
     )
@@ -565,15 +585,6 @@ async def test_asknews_search_non_retryable_error_raises_immediately(monkeypatch
     assert sleep_mock.await_count == 0
 
 
-class _FakeAskNewsForbiddenError(Exception):
-    """Stand-in for ``asknews_sdk.errors.ForbiddenError`` — matched by class name."""
-
-
-# ``is_asknews_subscription_error`` keys on the class-name substring, so rename the
-# attribute to the SDK's real class name (same trick as tests/test_research_providers.py).
-_FakeAskNewsForbiddenError.__name__ = "ForbiddenError"
-
-
 @pytest.mark.asyncio
 async def test_asknews_search_subscription_inactive_raises_on_first_attempt(
     monkeypatch: pytest.MonkeyPatch,
@@ -585,12 +596,12 @@ async def test_asknews_search_subscription_inactive_raises_on_first_attempt(
     out of GAP_FILL_V2_WALL_DEADLINE. The primary provider's ``_is_retryable`` never
     retried it; this asserts the agentic path matches that policy.
     """
-    subscription_exc = _FakeAskNewsForbiddenError("403011 - subscription is not currently active")
+    subscription_exc = asknews_error(ForbiddenError, "subscription is not currently active", code=403011)
     assert research_providers.is_asknews_subscription_error(subscription_exc) is True
     search_news = AsyncMock(side_effect=subscription_exc)
     sleep_mock = _patch_asknews_env(monkeypatch, search_news)
 
-    with pytest.raises(_FakeAskNewsForbiddenError, match="403011"):
+    with pytest.raises(ForbiddenError, match="403011"):
         await agentic_tools._call_asknews_search("query")
 
     assert search_news.await_count == 1
@@ -600,10 +611,10 @@ async def test_asknews_search_subscription_inactive_raises_on_first_attempt(
 @pytest.mark.asyncio
 async def test_asknews_search_rate_limit_exhausts_retries_and_raises(monkeypatch: pytest.MonkeyPatch) -> None:
     tries = max(1, int(agentic_tools.ASKNEWS_MAX_TRIES))
-    search_news = AsyncMock(side_effect=RuntimeError("429 too many requests"))
+    search_news = AsyncMock(side_effect=asknews_error(RateLimitExceededError, "429 too many requests"))
     sleep_mock = _patch_asknews_env(monkeypatch, search_news)
 
-    with pytest.raises(RuntimeError, match="429"):
+    with pytest.raises(RateLimitExceededError, match="429"):
         await agentic_tools._call_asknews_search("query")
 
     assert search_news.await_count == tries
@@ -851,9 +862,7 @@ async def test_fetch_direct_redirect_without_location_is_malformed(monkeypatch: 
 )
 @pytest.mark.asyncio
 async def test_fetch_direct_blocks_metaculus_without_network(url: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    # is_public_http_url is stubbed True so the platform URL clears the SSRF gate
-    # (as it would in prod — both sites are public); the real is_metaculus_self_ref
-    # then blocks it. _get_session raises if reached, proving no HTTP is attempted.
+    # Let the platform URL pass the public-host check so only the self-reference rule can stop it.
     monkeypatch.setattr("metaculus_bot.research.fetch_ladder.guard.is_public_http_url", AsyncMock(return_value=True))
     get_session = MagicMock(side_effect=AssertionError("must not open a session for a question-platform URL"))
     monkeypatch.setattr("metaculus_bot.research.fetch_ladder.guard._get_session", get_session)
@@ -967,12 +976,7 @@ async def test_fetch_playwright_missing_degrades_to_plain(monkeypatch: pytest.Mo
     assert outcome.content_markdown == "plain body"
 
 
-# ---------------------------------------------------------------------------
-# No-content fetch outcome (empty-page laundering fix). A 200 OK whose page
-# yields ZERO extractable text is NOT a successful fetch: it must carry a
-# distinct non-"ok" status so the loop's tier stamping can never mark an unread
-# page "fetched" (the companiesmarketcap.com js-wall failure, 2026-07-25).
-# ---------------------------------------------------------------------------
+# An HTTP 200 with no extractable content must remain distinguishable from a successful read.
 
 
 @pytest.mark.parametrize("extracted", [None, "", "   \n  \t "])
@@ -1001,7 +1005,7 @@ async def test_fetch_direct_empty_extraction_returns_empty_status(
 @pytest.mark.asyncio
 async def test_fetch_direct_thin_extraction_is_ok_not_empty(monkeypatch: pytest.MonkeyPatch) -> None:
     """A short-but-real extraction is genuinely read content: status stays "ok"
-    (fetched-tierable) even though it's below the escalation floor. Thin != empty
+    even though it's below the escalation floor. Thin != empty
     — demoting real short sources would harm legitimate official statements."""
     session = _FakeSession(_FakeResponse(status=200, headers={"Content-Type": "text/html"}))
     monkeypatch.setattr("metaculus_bot.research.fetch_ladder.guard.is_public_http_url", AsyncMock(return_value=True))
@@ -1105,8 +1109,7 @@ class TestFetchDirectTerminalStatuses:
         assert result.status == "ok"
         assert result.method == "pdf_local"
         assert result.text == extract_pdf_text(pdf, max_pages=1, max_seconds=5.0).pages[0]
-        # Never escalated to the rendered rung: a browser has nothing to add to a decoded PDF,
-        # and a short-but-real document is a complete read.
+        # A decoded short PDF needs no browser escalation.
         assert result.escalate_rendered is False
 
     @pytest.mark.asyncio
@@ -1164,7 +1167,7 @@ class TestFetchDirectTerminalStatuses:
     @pytest.mark.asyncio
     async def test_transport_error_is_reported_not_raised(self, monkeypatch: pytest.MonkeyPatch) -> None:
         class _RaisingSession(_FakeSession):
-            def get(self, url: str, *, allow_redirects: bool = False, **kwargs: Any):  # type: ignore[override]
+            def get(self, url: str, *, allow_redirects: bool = False, **kwargs: Any):
                 del kwargs
                 self.calls.append((url, allow_redirects))
                 raise aiohttp.ClientConnectorError(MagicMock(), OSError("refused"))
@@ -1205,7 +1208,7 @@ async def test_fetch_direct_redirect_to_empty_page_returns_empty(monkeypatch: py
 async def test_fetch_empty_plain_failed_render_returns_empty_not_ok(monkeypatch: pytest.MonkeyPatch) -> None:
     """The core fix: an empty plain fetch whose rendered rung is unavailable must
     NOT be laundered back into a plain/ok success. It returns a distinct "empty"
-    outcome, legible to the driver, that no tier map can promote to "fetched"."""
+    outcome, legible to the driver."""
     url = "https://companiesmarketcap.com/berkshire-hathaway/marketcap/"
     _serve_direct(monkeypatch, {url: _direct("js_wall", url=url, escalate_rendered=True)})
     rendered_on = _serve_rendered(monkeypatch, None)
@@ -1215,7 +1218,6 @@ async def test_fetch_empty_plain_failed_render_returns_empty_not_ok(monkeypatch:
     assert rendered_on == [url], "the browser rung was reached and declined"
     assert outcome.status == "empty"
     assert outcome.method == "empty"
-    assert _method_to_tier(outcome.method) is None
 
 
 @pytest.mark.asyncio
@@ -1233,7 +1235,6 @@ async def test_fetch_empty_plain_and_empty_render_returns_empty(monkeypatch: pyt
 
     assert [call["url"] for call in renders] == [_URL], "the browser really ran on this page"
     assert outcome.status == "empty"
-    assert _method_to_tier(outcome.method) is None
 
 
 @pytest.mark.asyncio
@@ -1287,37 +1288,7 @@ async def test_fetch_still_escalates_to_read_document_after_the_rungs_ran(monkey
     read_document.assert_awaited_once()
 
 
-@pytest.mark.asyncio
-async def test_empty_fetch_cannot_earn_fetched_tier_but_real_fetch_can(monkeypatch: pytest.MonkeyPatch) -> None:
-    """End-to-end tier check through the loop's real stamping helper: a finding
-    whose source URL only ever produced an empty fetch earns NO tier (so a
-    discrepancy on it can't supersede the briefing), while a genuinely read page
-    earns "fetched". This is the load-bearing invariant."""
-    url = "https://companiesmarketcap.com/berkshire-hathaway/marketcap/"
-    _serve_direct(monkeypatch, {url: _direct("js_wall", url=url, escalate_rendered=True)})
-    _serve_rendered(monkeypatch, None)
-
-    empty_outcome = await agentic_tools.fetch(url)
-    empty_tiers = _harvest_verification_tiers("fetch", {"url": url}, empty_outcome)
-    assert empty_tiers == {}
-
-    real_outcome = agentic_tools.ToolOutcome(content_markdown="Berkshire market cap is ...", method="plain")
-    real_tiers = _harvest_verification_tiers("fetch", {"url": url}, real_outcome)
-    assert real_tiers == {"https://companiesmarketcap.com/berkshire-hathaway/marketcap": "fetched"}
-
-
-def test_empty_method_maps_to_no_tier() -> None:
-    """Belt-and-suspenders: even if a future edit passed status=="ok" through, the
-    "empty" method itself maps to no tier — the guard is doubly deterministic."""
-    assert _method_to_tier("empty") is None
-    assert _method_to_tier("plain") == "fetched"
-
-
-# Verbatim, from the q45191 run's archived transcript
-# (backtests/research_archive/latest/45191.json -> gap_fill_v2.transcript, the tool result
-# the driver read at step 11 and again from cache at step 23). 304 chars, HTTP 200,
-# status="ok", method="rendered": ogimet.com's throttle interstitial standing in for the
-# 2022-08-31 daily summary the loop asked for.
+# Ogimet returned this throttle page with HTTP 200 in the archived q45191 transcript at steps 11 and 23.
 _OGIMET_THROTTLE_BODY = (
     "| Professional information about meteorological conditions in the world |  |  | \n"
     "| WEATHER MODEL FORECAST METEOGRAMS INDEXES UNDECODED REPORTS TEXT INFORMATION BUFR "
@@ -1396,7 +1367,7 @@ class TestThrottleInterstitialIsNotASuccess:
         assert served == [_OGIMET_URL], "the retry issued its own request rather than replaying the refusal"
         assert second.status == "ok"
         assert second.method == "plain"
-        assert any(passage.text == page for passage in second.evidence_passages)
+        assert page in second.content_markdown
 
     @pytest.mark.asyncio
     async def test_a_short_legitimate_page_is_still_a_success(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1434,19 +1405,6 @@ class TestThrottleInterstitialIsNotASuccess:
         assert outcome.method == "plain"
 
     @pytest.mark.asyncio
-    async def test_a_throttled_fetch_earns_no_verification_tier(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """End-to-end through the loop's real stamping helper: an interstitial can never be
-        stamped ``fetched``, so a "correction" resting on it cannot supersede the briefing."""
-        _serve_direct(monkeypatch, _ogimet_page(_OGIMET_THROTTLE_BODY))
-
-        outcome = await agentic_tools.fetch(_OGIMET_URL)
-
-        assert _harvest_verification_tiers("fetch", {"url": _OGIMET_URL}, outcome) == {}
-
-    def test_throttled_method_maps_to_no_tier(self) -> None:
-        """Belt-and-suspenders, as for "empty": even a leaked ``ok`` status grants nothing."""
-        assert _method_to_tier("throttled") is None
-
     @pytest.mark.asyncio
     async def test_the_marker_names_the_rule_that_fired(
         self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
@@ -1498,8 +1456,7 @@ class TestMatchedThrottlePhrase:
         assert throttle.matched_throttle_phrase(body) is None
 
     def test_a_body_over_the_cap_is_a_page_whatever_it_says(self) -> None:
-        # An interstitial is a sentence. A long body carrying the same words is a page about
-        # throttling, and demoting it would discard content we really did read.
+        # A long article about throttling is usable evidence.
         body = "Rate limit exceeded. " * 200
         assert len(body) > throttle.FETCH_THROTTLE_PAGE_MAX_CHARS
         assert throttle.matched_throttle_phrase(body) is None
@@ -1555,8 +1512,7 @@ async def test_resolve_pinned_host_link_local_fails_closed(monkeypatch: pytest.M
 
 @pytest.mark.asyncio
 async def test_resolve_pinned_host_rejects_when_any_address_disallowed(monkeypatch: pytest.MonkeyPatch) -> None:
-    # A rebinding host that resolves to BOTH a public and a private IP must be
-    # rejected wholesale (same stance as the aiohttp preflight/FilteringResolver).
+    # One private address disqualifies the whole host.
     mixed = _addrinfo("93.184.216.34") + _addrinfo("127.0.0.1")
     monkeypatch.setattr(socket, "getaddrinfo", MagicMock(return_value=mixed))
     monkeypatch.setattr("asyncio.to_thread", AsyncMock(side_effect=lambda fn, *args, **kwargs: fn(*args, **kwargs)))
@@ -1662,10 +1618,7 @@ async def test_read_document_genai_client_uses_bounded_timeout(monkeypatch: pyte
 
     def fake_client(**kwargs: Any) -> Any:
         captured.update(kwargs)
-        # Carries a SUCCESSFUL url_context retrieval: read_document now withholds the
-        # 'fetched' tier when nothing was actually retrieved, so a metadata-less response
-        # would (correctly) come back as an error and this timeout assertion would be
-        # asserting on the wrong outcome.
+        # A successful retrieval exercises the normal response path under the timeout.
         models = SimpleNamespace(generate_content=lambda **_: _document_response("Quoted answer."))
         return SimpleNamespace(models=models)
 
@@ -1696,6 +1649,22 @@ async def test_read_document_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
         agentic_tools,
         "_run_document_read_sync",
         MagicMock(return_value=("late result", 1, ["URL_RETRIEVAL_STATUS_SUCCESS"])),
+    )
+
+    outcome = await agentic_tools.read_document("https://example.com/file.pdf", "What does it say?")
+
+    assert outcome.status == "error"
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("_no_local_document")
+async def test_read_document_converts_genai_api_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GOOGLE_API_KEY", "key")
+    monkeypatch.setattr("asyncio.to_thread", AsyncMock(side_effect=lambda fn, *args, **kwargs: fn(*args, **kwargs)))
+    monkeypatch.setattr(
+        agentic_tools,
+        "_run_document_read_sync",
+        MagicMock(side_effect=genai_errors.APIError(503, {"message": "service unavailable"})),
     )
 
     outcome = await agentic_tools.read_document("https://example.com/file.pdf", "What does it say?")
@@ -1839,25 +1808,16 @@ def _document_response(text: str, *statuses: str) -> Any:
     return SimpleNamespace(text=text, candidates=[candidate])
 
 
-class TestReadDocumentRequiresRealRetrieval:
-    """A ``document`` outcome earns the ``fetched`` tier, so it must be a real read.
-
-    ``method="document"`` maps to ``fetched`` (``loop._METHOD_TO_TIER``), and only a
-    ``fetched`` discrepancy enters the SUPERSEDE block that instructs every forecaster to
-    override the briefing (``artifact.render_findings``). Gemini answers fluently from
-    parametric memory when every url_context retrieval failed — the Q38195 failure mode —
-    and the quote check cannot catch it here (WARN-only for this tool by design). So the
-    retrieval count is the guard.
-    """
+class TestDocumentRetrievalStatus:
+    """A paid read that retrieved nothing returns an error, never Gemini's recall."""
 
     @pytest.mark.asyncio
     @pytest.mark.usefixtures("_no_local_document")
-    async def test_all_retrievals_failed_withholds_the_fetched_tier(
+    async def test_all_retrievals_failed_withholds_the_answer(
         self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
     ) -> None:
         monkeypatch.setenv("GOOGLE_API_KEY", "key")
-        # Non-empty, confident-looking text plus a FAILED retrieval: exactly the shape
-        # that used to be stamped `fetched` and could supersede the briefing.
+        # Confident generated prose alone cannot establish a successful retrieval.
         monkeypatch.setattr(
             "google.genai.Client",
             lambda **_: SimpleNamespace(
@@ -1873,17 +1833,13 @@ class TestReadDocumentRequiresRealRetrieval:
         with caplog.at_level(logging.WARNING, logger=agentic_tools.__name__):
             outcome = await agentic_tools.read_document("https://example.com/file.pdf", "What is revenue?")
 
-        assert outcome.status != "ok", "an unretrieved document must not come back as a successful read"
-        assert "The filing states revenue of $4.2B." not in outcome.content_markdown
-        assert "AGENTIC_DOCUMENT_UNGROUNDED_SUPPRESSED" in caplog.text, (
-            "the suppression must be greppable in the archived run logs, mirroring GEMINI_UNGROUNDED_SUPPRESSED"
-        )
+        assert outcome.status == "error"
+        assert "$4.2B" not in outcome.content_markdown
 
     @pytest.mark.asyncio
     @pytest.mark.usefixtures("_no_local_document")
-    async def test_no_url_context_metadata_at_all_withholds_the_tier(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        # url_context never reported back (tool didn't run / SDK attached nothing). Zero
-        # successful retrievals either way, so the tier is withheld the same.
+    async def test_no_url_context_metadata_withholds_the_answer(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # url_context never reported back (tool didn't run / SDK attached nothing).
         monkeypatch.setenv("GOOGLE_API_KEY", "key")
         monkeypatch.setattr(
             "google.genai.Client",
@@ -1896,13 +1852,13 @@ class TestReadDocumentRequiresRealRetrieval:
         monkeypatch.setattr("asyncio.to_thread", AsyncMock(side_effect=lambda fn, *args, **kwargs: fn(*args, **kwargs)))
 
         outcome = await agentic_tools.read_document("https://example.com/file.pdf", "What is revenue?")
-        assert outcome.status != "ok"
+        assert outcome.status == "error"
+        assert "Confident recall." not in outcome.content_markdown
 
     @pytest.mark.asyncio
     @pytest.mark.usefixtures("_no_local_document")
     async def test_one_success_among_failures_still_counts_as_read(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        # The guard is "did ANY retrieval land", matching gemini_search's cited-link
-        # floor. A partially-failed multi-URL read still rests on real retrieved content.
+        # A single retrieved URL supplies evidence even when other URLs fail.
         monkeypatch.setenv("GOOGLE_API_KEY", "key")
         monkeypatch.setattr(
             "google.genai.Client",
@@ -1923,14 +1879,9 @@ class TestReadDocumentRequiresRealRetrieval:
         assert outcome.method == "document"
         assert outcome.content_markdown == "Quoted from the filing."
 
-    def test_document_method_still_maps_to_the_fetched_tier(self) -> None:
-        # If this ever stopped being true the guard above would be defending nothing;
-        # pin the coupling that makes it load-bearing.
-        assert _method_to_tier("document") == "fetched"
-
     @pytest.mark.asyncio
     @pytest.mark.usefixtures("_no_local_document")
-    async def test_the_suppression_warn_names_the_retrieval_statuses(
+    async def test_the_retrieval_warning_names_the_retrieval_statuses(
         self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
     ) -> None:
         """Zero successes is the same number for several different problems.
@@ -1965,7 +1916,7 @@ class TestReadDocumentRequiresRealRetrieval:
 
     @pytest.mark.asyncio
     @pytest.mark.usefixtures("_no_local_document")
-    async def test_the_suppression_warn_reads_none_when_nothing_was_reported(
+    async def test_the_retrieval_warning_reads_none_when_nothing_was_reported(
         self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
     ) -> None:
         """No url_metadata entry at all: the tool never reported back, which is its own case."""
@@ -2124,13 +2075,7 @@ class TestReadDocumentClientConfig:
         assert "question=" not in caplog.text, "the document reader holds no question id to carry"
 
 
-# ---------------------------------------------------------------------------
-# The local-document rung (2026-09-03). A PDF is decoded and passage-selected from bytes we
-# already hold, and the paid Gemini url_context reader is spent only on a document we cannot
-# read at all: measured over the 2026 summer season, that was 191 reader calls, nine documents
-# over 100k tokens carried 67% of the retrieved tokens, and on the one file where both routes
-# were tried local pypdf pulled 833,450 chars in 5.3 s while the paid read returned nothing.
-# ---------------------------------------------------------------------------
+# Use the paid document reader only when the locally held bytes cannot answer the request.
 
 
 def _long_pdf() -> bytes:
@@ -2160,9 +2105,7 @@ class TestLocalPdfRung:
             first = await agentic_tools.fetch("https://example.gov/report.pdf")
 
         assert first.method == "pdf_local"
-        assert _method_to_tier(first.method) == "fetched", "we decoded the bytes the host served"
-        pdf_text = extract_pdf_text(pdf, max_pages=2, max_seconds=5.0)
-        assert any(passage.text in pdf_text.pages[0] for passage in first.evidence_passages)
+        assert "The reported unemployment rate for May 2026 was 4.1 percent" in first.content_markdown
         assert first.truncated is True, "a document past one window paginates like a long page"
         read_document.assert_not_awaited()
         assert "AGENTIC_FETCH_LOCAL_DOC: url=https://example.gov/report.pdf method=pdf_local" in caplog.text
@@ -2208,7 +2151,6 @@ class TestLocalPdfRung:
 
         assert outcome.status == "error"
         assert outcome.method == "oversize_document"
-        assert _method_to_tier(outcome.method) is None, "nothing was read, so no tier"
         reader.assert_not_called()
 
     @pytest.mark.asyncio
@@ -2276,8 +2218,7 @@ class TestLocalPdfRung:
         assert result.method == "pdf_local"
 
     def test_the_held_parse_cache_is_run_scoped_state_the_suite_resets(self) -> None:
-        # The autouse fixture calls exactly this, which is what keeps one test's held document
-        # out of the next one's ladder.
+        # Reset held documents between tests.
         pdf = extract_pdf_text(_scanned_pdf(), max_pages=5, max_seconds=5.0)
         document_cache.cache_document("https://example.gov/a.pdf", pdf)
         assert document_cache.cached_document("https://example.gov/a.pdf") is not None
@@ -2313,14 +2254,7 @@ class TestReadDocumentAcquiresBeforePaying:
             outcome = await agentic_tools.read_document(url, "unemployment rate May 2026")
 
         assert outcome.method == "digest_local"
-        assert _method_to_tier(outcome.method) == "fetched"
-        assert any(
-            passage.text in page_text
-            and passage.source_url == url
-            and {word.lower().strip(".,") for word in ["unemployment", "rate", "May", "2026"]}
-            <= {word.lower().strip(".,") for word in passage.text.split()}
-            for passage in outcome.evidence_passages
-        )
+        assert "The unemployment rate stood at 4.1 percent in May 2026." in outcome.content_markdown
         assert not re.search(r"\[[^\d\]]*\d+\]", outcome.content_markdown)
         reader.assert_not_called()
         assert "method=digest_local" in caplog.text
@@ -2340,7 +2274,7 @@ class TestReadDocumentAcquiresBeforePaying:
         page_numbers = {int(page) for page in re.findall(r"\[[^\d\]]*(\d+)\]", outcome.content_markdown)}
         assert page_numbers
         assert all(1 <= page <= len(pages) for page in page_numbers)
-        assert any(passage.text in pages[page - 1] for passage in outcome.evidence_passages for page in page_numbers)
+        assert "The reported unemployment rate for May 2026 was 4.1 percent" in outcome.content_markdown
 
     @pytest.mark.asyncio
     async def test_text_a_fetch_already_read_is_digested_without_refetching(
@@ -2470,14 +2404,7 @@ class TestReadDocumentAcquiresBeforePaying:
         outcome = await agentic_tools.read_document(url, "unemployment rate May 2026")
 
         assert outcome.method == "digest_local"
-        assert _method_to_tier(outcome.method) == "fetched", "the browser read the host's own bytes"
-        assert any(
-            passage.text in rendered_text
-            and passage.source_url == url
-            and {word.lower().strip(".,") for word in ["unemployment", "rate", "May", "2026"]}
-            <= {word.lower().strip(".,") for word in passage.text.split()}
-            for passage in outcome.evidence_passages
-        )
+        assert "The unemployment rate stood at 4.1 percent in May 2026." in outcome.content_markdown
         reader.assert_not_called()
 
     @pytest.mark.asyncio
@@ -2547,7 +2474,6 @@ class TestReadDocumentAcquiresBeforePaying:
                 passages_grounded=1,
                 fallback_used=False,
                 method="llm_extractive",
-                evidence_passages=(SourceExcerpt("", statement, "llm_extractive"),),
             )
 
         monkeypatch.setattr(
@@ -2562,6 +2488,7 @@ class TestReadDocumentAcquiresBeforePaying:
 
         assert first == second
         assert digest_calls == [statement]
+        assert statement in first.content_markdown
         reader.assert_not_called()
 
     @pytest.mark.asyncio
@@ -2581,7 +2508,7 @@ class TestReadDocumentAcquiresBeforePaying:
         outcome = await agentic_tools.read_document(url, "unemployment rate May 2026")
 
         assert outcome.method == "digest_local"
-        assert any(passage.text == statement and passage.source_url == url for passage in outcome.evidence_passages)
+        assert statement in outcome.content_markdown
         reader.assert_not_called()
 
 
@@ -2802,13 +2729,7 @@ class TestGapFillV2RendersThePlainRungsFinalUrl:
         assert [call["url"] for call in renders] == [self._FINAL]
 
 
-# ---------------------------------------------------------------------------
-# The Google-Extended robots pre-check on the paid reader (2026-09-03). Proven live: the
-# verification probe's url_context call returned URL_RETRIEVAL_STATUS_ERROR on
-# internationalaisafetyreport.org, whose (Cloudflare-managed) robots.txt carries the two
-# directives below, while the identical call on a robots-allowed host retrieved. A retry cannot
-# change a host-policy refusal, so that read is spend with a known-zero return.
-# ---------------------------------------------------------------------------
+# The Google-Extended block on internationalaisafetyreport.org made paid retrieval futile.
 
 _GOOGLE_EXTENDED_BLOCKED_ROBOTS = "User-agent: Google-Extended\nDisallow: /\n"
 _GENERIC_CRAWLER_BLOCKED_ROBOTS = "User-agent: *\nDisallow: /\nCrawl-delay: 10\n"
@@ -2897,9 +2818,6 @@ class TestUrlContextRobotsPreCheck:
         assert session.calls == [(url, False), ("https://internationalaisafetyreport.org/robots.txt", False)]
         assert outcome.status == "robots_disallowed"
         assert outcome.method == "document"
-        assert _harvest_verification_tiers("read_document", {"url": url}, outcome) == {}, (
-            "nothing was read, so nothing may claim the fetched tier"
-        )
         assert (
             "AGENTIC_URLCONTEXT_ROBOTS_SKIP: url=https://internationalaisafetyreport.org/chapters/2/ "
             "host=internationalaisafetyreport.org"
@@ -2954,7 +2872,7 @@ class TestUrlContextRobotsPreCheck:
         outcome = await agentic_tools.read_document(url, "training compute growth")
 
         assert outcome.method == "digest_local"
-        assert any(passage.text in page and passage.source_url == url for passage in outcome.evidence_passages)
+        assert "training compute grew fourfold in 2026" in outcome.content_markdown
         reader.assert_not_called()
 
 
@@ -2962,10 +2880,7 @@ class TestGoogleExtendedRobotsRules:
     """Reading one group out of a robots.txt, biased hard toward paying rather than skipping."""
 
     def test_a_generic_crawler_block_is_not_a_google_extended_block(self) -> None:
-        # The reason this is not ``urllib.robotparser``: its ``can_fetch("Google-Extended", ...)``
-        # falls back to the ``User-agent: *`` group (verified on 3.12.12), which would skip the
-        # paid read on every host that merely disallows crawlers — a far broader policy than the
-        # one that was approved.
+        # urllib.robotparser falls back to the wildcard group, which would block too many reads.
         assert robots_policy.google_extended_disallows(_GENERIC_CRAWLER_BLOCKED_ROBOTS, "/data") is False
 
     def test_the_receipt_host_shape_disallows_every_path(self) -> None:
@@ -2998,8 +2913,7 @@ class TestGoogleExtendedRobotsRules:
 
     @pytest.mark.parametrize("rule", ["/*/private", "/*.pdf$", "*"])
     def test_a_rule_needing_glob_matching_is_left_alone(self, rule: str) -> None:
-        # Not modelled, so it cannot disallow: the read proceeds and is paid for, which is the
-        # only direction an unmatched rule is allowed to fail in.
+        # An unsupported pattern cannot justify refusing a read.
         robots = f"User-agent: Google-Extended\nDisallow: {rule}\n"
         assert robots_policy.google_extended_disallows(robots, "/reports/private/a.pdf") is False
 
@@ -3012,8 +2926,7 @@ class TestGoogleExtendedRobotsRules:
         assert robots_policy.google_extended_disallows("", "/x") is False
 
 
-# An article-shaped page well over GAP_FILL_V2_MIN_CONTENT_CHARS once extracted, so a rescue
-# through it is a complete read rather than one the ladder escalates to the browser.
+# The extracted body is long enough to complete the read without a browser.
 _IMPERSONATED_PAGE = (
     "<!doctype html><html><head><title>Work Stoppages</title></head><body><nav>Home | Data</nav><article>"
     "<h1>Major Work Stoppages in 2026</h1>"
@@ -3120,10 +3033,7 @@ class TestGapFillV2ImpersonatedRetry:
 
         assert outcome.status == "ok"
         assert outcome.method == "impersonate"
-        source = classify._extract_page_text(_IMPERSONATED_PAGE.decode(), _IMPERSONATED_PAGE, self._URL, 0.0).text
-        assert source is not None
-        assert any(passage.text in source for passage in outcome.evidence_passages)
-        assert _method_to_tier(outcome.method) == "fetched", "the retry read the host's own bytes"
+        assert "The Bureau of Labor Statistics counted 12 major work stoppages" in outcome.content_markdown
         (call,) = calls
         assert call["url"] == self._URL
         # Both body caps, so a declared PDF between them is read as the direct route reads one.
@@ -3186,9 +3096,6 @@ class TestGapFillV2ImpersonatedRetry:
         outcome = await agentic_tools.fetch(self._URL)
 
         assert outcome == ToolOutcome(content_markdown="Fetch blocked with HTTP 403.", method="plain", status="blocked")
-        assert _method_to_tier(outcome.method) == "fetched", (
-            "unchanged: `plain` was always tiered, `blocked` never grants it"
-        )
         assert impersonation_refused(self._URL) is False
 
     @pytest.mark.asyncio
@@ -3275,10 +3182,7 @@ class TestGapFillV2ImpersonatedRetry:
         outcome = await agentic_tools.read_document(self._URL, "how many major work stoppages began in 2026")
 
         assert outcome.method == "digest_local"
-        assert _method_to_tier(outcome.method) == "fetched", "the retry read the host's own bytes"
-        source = classify._extract_page_text(_IMPERSONATED_PAGE.decode(), _IMPERSONATED_PAGE, self._URL, 0.0).text
-        assert source is not None
-        assert any(passage.text in source for passage in outcome.evidence_passages)
+        assert "The Bureau of Labor Statistics counted 12 major work stoppages" in outcome.content_markdown
         assert [call["url"] for call in calls] == [self._URL]
         reader.assert_not_called()
         assert rendered_on == []
@@ -3406,29 +3310,7 @@ class TestGapFillV2ImpersonatedRetry:
         outcome = await agentic_tools.fetch(self._URL)
 
         assert outcome.method == local_document.PDF_LOCAL_METHOD
-        pdf_text = extract_pdf_text(pdf, max_pages=1, max_seconds=5.0)
-        assert any(passage.text in pdf_text.pages[0] for passage in outcome.evidence_passages)
-
-    def test_every_retrieval_method_is_tiered(self) -> None:
-        """A method absent from `_METHOD_TO_TIER` grants NO verification tier, so a page the rung
-        really did retrieve would stay untiered and its discrepancy silently demoted below the
-        briefing (the 131.3 failure mode). Every method a real retrieval can carry is pinned here so
-        the next one cannot land untiered."""
-        retrieval_methods = {
-            "plain",
-            "rendered",
-            "impersonate",
-            "cache",
-            "document",
-            local_document.PDF_LOCAL_METHOD,
-            local_document.DIGEST_LOCAL_METHOD,
-        }
-
-        assert retrieval_methods <= set(provenance._METHOD_TO_TIER)
-        assert all(_method_to_tier(method) == "fetched" for method in retrieval_methods)
-        # The placeholders that mean nothing was read stay untiered.
-        assert _method_to_tier(fetch_outcomes.DOCUMENT_NEEDED_METHOD) is None
-        assert _method_to_tier(local_document.OVERSIZE_DOCUMENT_METHOD) is None
+        assert "The unemployment rate was 4.1 percent in May 2026" in outcome.content_markdown
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -3438,8 +3320,7 @@ class TestGapFillV2ImpersonatedRetry:
             ("application/pdf", build_text_pdf([["A PDF the local rung reads whichever transport fetched it."]])),
             ("text/csv", b"date,count\n2026-08-01,11\n2026-08-02,12\n"),
             ("image/png", b"\x89PNG\r\n\x1a\nbinary"),
-            # A declared image whose bytes the magic sniff does not know: the header clause is what
-            # keeps the two paths agreeing, since the aiohttp path decides on the header alone.
+            # The content-type header identifies this image even when its signature is unknown.
             ("image/webp", b"RIFF\x24\x00\x00\x00WEBPVP8 binary"),
             ("image/svg+xml", b'<svg xmlns="http://www.w3.org/2000/svg"><rect/></svg>'),
             ("application/octet-stream", b"\x89PNG\r\n\x1a\nbinary"),
@@ -3734,9 +3615,6 @@ class TestGapFillV2WaybackRung:
     ) -> None:
         assert rungs._wayback_rung_applies(direct, GAP_FILL_FETCH_POLICY) is applies
 
-    def test_wayback_method_maps_to_the_fetched_tier(self) -> None:
-        assert _method_to_tier("wayback") == "fetched"
-
     @pytest.mark.asyncio
     async def test_the_capture_date_is_surfaced_and_no_age_bound_is_applied(
         self, monkeypatch: pytest.MonkeyPatch
@@ -3754,7 +3632,7 @@ class TestGapFillV2WaybackRung:
         captured = datetime.strptime(cap.split("/")[4][:8], "%Y%m%d").replace(tzinfo=UTC)
         assert captured.date().isoformat() in outcome.content_markdown
         assert str((self._NOW - captured).days) in outcome.content_markdown
-        assert any(passage.text == snapshot.text for passage in outcome.evidence_passages)
+        assert snapshot.text in outcome.content_markdown
 
     @pytest.mark.asyncio
     async def test_a_host_refused_page_is_served_from_the_archive(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -3768,7 +3646,7 @@ class TestGapFillV2WaybackRung:
         assert outcome.method == "wayback"
         captured = datetime.strptime(cap.split("/")[4][:8], "%Y%m%d")
         assert captured.date().isoformat() in outcome.content_markdown
-        assert any(passage.text == snapshot.text for passage in outcome.evidence_passages)
+        assert snapshot.text in outcome.content_markdown
 
     @pytest.mark.asyncio
     async def test_the_archive_is_not_tried_for_a_url_we_refused(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -3868,9 +3746,6 @@ class TestGapFillV2DerivedApiOnEmptyRender:
 
     def _rung_ctx(self) -> context.LadderContext:
         return context.LadderContext(policy=GAP_FILL_FETCH_POLICY, host_sems=agentic_tools._FETCH_HOST_SEMAPHORES)
-
-    def test_the_derived_api_serve_earns_the_fetched_tier(self) -> None:
-        assert _method_to_tier("derived_api") == "fetched"
 
     @pytest.mark.asyncio
     async def test_an_empty_render_serves_the_largest_harvested_json(self, monkeypatch: pytest.MonkeyPatch) -> None:

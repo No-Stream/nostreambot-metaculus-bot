@@ -31,6 +31,7 @@ from forecasting_tools.data_models.questions import MetaculusQuestion
 from metaculus_bot.constants import (
     DEFAULT_MAX_CONCURRENT_RESEARCH,
     FINANCIAL_DATA_ENABLED_ENV,
+    GAP_FILL_V2_ENABLED_ENV,
     GEMINI_SEARCH_ENABLED_ENV,
     GEMINI_SEARCH_MODEL_ENV,
     NATIVE_SEARCH_ENABLED_ENV,
@@ -42,7 +43,14 @@ from metaculus_bot.constants import (
 )
 from metaculus_bot.fallback_openrouter import _record_deprecation_if_matched
 from metaculus_bot.llm_retry import llm_error_fields
-from metaculus_bot.research import degradation_views
+from metaculus_bot.research import (
+    degradation_views,
+    financial_data,
+    gemini_search,
+    prediction_market,
+    resolution_source,
+    timeseries_anchor,
+)
 from metaculus_bot.research.agentic.types import ResearchLoopResult
 from metaculus_bot.research.asknews_summarization import summarize_asknews
 from metaculus_bot.research.gap_fill_stages import run_gap_fill_passes
@@ -60,6 +68,8 @@ from metaculus_bot.research.providers import (
     native_search_provider,
 )
 from metaculus_bot.research.section_format import _demote_inner_headings, assemble_provider_sections
+from metaculus_bot.research.workspace import new_workspace
+from metaculus_bot.research.workspace import workspace as workspace_context
 from metaculus_bot.run_status import RUN_STATUS
 from metaculus_bot.time_budget import QuestionTimeBudget
 
@@ -120,7 +130,7 @@ class ResearchOrchestrator:
     ) -> str:
         research, result = await self.run_research_with_loop(question, time_budget)
         if result is not None and result.continuation_context is not None:
-            result.continuation_context.cleanup()
+            await result.continuation_context.cleanup()
         return research
 
     async def run_research_with_loop(
@@ -149,72 +159,100 @@ class ResearchOrchestrator:
                 return cached, None
 
             fast_path = time_budget is not None and time_budget.fast_path
-            providers = self._select_research_providers(fast_path=fast_path)
-            provider_names = [name for _, name in providers]
-            logger.info(f"Using research providers: {provider_names}")
+            if fast_path or self._is_benchmarking or not env_flag_enabled(GAP_FILL_V2_ENABLED_ENV):
+                return await self._gather_research(question, time_budget, cache_key, fast_path=fast_path)
+            directory, workspace = new_workspace()
+            token = workspace_context.set(workspace)
+            transferred = False
+            try:
+                research, v2_result = await self._gather_research(question, time_budget, cache_key, fast_path=fast_path)
+                if v2_result is not None and v2_result.continuation_context is not None:
+                    v2_result.continuation_context.take_workspace(workspace, directory)
+                    transferred = True
+                return research, v2_result
+            finally:
+                workspace_context.reset(token)
+                if not transferred:
+                    try:
+                        await workspace.aclose()
+                    finally:
+                        directory.cleanup()
 
-            research, provider_results, asknews_raw = await self._run_providers_parallel(
-                question, providers, time_budget=time_budget
+    async def _gather_research(
+        self,
+        question: MetaculusQuestion,
+        time_budget: QuestionTimeBudget | None,
+        cache_key: int | None,
+        *,
+        fast_path: bool,
+    ) -> tuple[str, ResearchLoopResult | None]:
+        providers = self._select_research_providers(fast_path=fast_path)
+        provider_names = [name for _, name in providers]
+        logger.info(f"Using research providers: {provider_names}")
+
+        research, provider_results, asknews_raw = await self._run_providers_parallel(
+            question, providers, time_budget=time_budget
+        )
+        for provider_result in provider_results:
+            RUN_STATUS.record_provider_result(
+                name=provider_result.name,
+                status=provider_result.status,
+                error_type=provider_result.error_type,
+                details=provider_result.details,
             )
-            for provider_result in provider_results:
-                RUN_STATUS.record_provider_result(
-                    name=provider_result.name,
-                    status=provider_result.status,
-                    error_type=provider_result.error_type,
-                    details=provider_result.details,
+        if any(pr.status == "deadline" for pr in provider_results):
+            # Off the fast path nothing else counts this. See docs/research.md "Orchestrator implementation notes".
+            self._record_research_budget_cut(question, fast_path=fast_path)
+
+        research, gap_fill_v2_payload, v2_result = await self._run_gap_fill_passes(
+            question,
+            research,
+            fast_path=fast_path,
+            time_budget=time_budget,
+            resolution_source_urls=next(
+                (r.details.get("fetched_urls", []) for r in provider_results if r.name == "resolution_source"),
+                [],
+            ),
+            resolution_image_urls=next(
+                (r.details.get("image_urls", []) for r in provider_results if r.name == "resolution_source"), []
+            ),
+        )
+
+        # Deliberately kept out of the returned research. See docs/research.md "Orchestrator implementation notes".
+        diagnostics_block = format_provider_diagnostics_block(provider_results)
+        qid = getattr(question, "id_of_question", None)
+        if diagnostics_block:
+            logger.info(f"Provider diagnostics for URL {question.page_url}:\n{diagnostics_block}")
+            if qid is not None:
+                self._comment_diagnostics[qid] = diagnostics_block
+
+        self._store_research_cache(cache_key, research)
+        logger.info(f"Found Research for URL {question.page_url}:\n{research}")
+
+        if self._research_sink is not None and qid is not None:
+            try:
+                # providers_used is legacy. See docs/research.md "Orchestrator implementation notes".
+                self._research_sink(
+                    qid=qid,
+                    post_id=getattr(question, "id_of_post", None),
+                    page_url=question.page_url,
+                    question_text=question.question_text,
+                    research_text=research,
+                    providers_used=provider_names,
+                    gap_fill_used=False,
+                    provider_results=[asdict(r) for r in provider_results],
+                    providers_attempted=provider_names,
+                    providers_succeeded=[r.name for r in provider_results if r.status in SUCCEEDED_STATUSES],
+                    gap_fill_v2=gap_fill_v2_payload,
+                    provider_diagnostics_block=diagnostics_block,
+                    asknews_raw=asknews_raw,
                 )
-            if any(pr.status == "deadline" for pr in provider_results):
-                # Off the fast path nothing else counts this. See docs/research.md "Orchestrator implementation notes".
-                self._record_research_budget_cut(question, fast_path=fast_path)
+            except (
+                Exception
+            ):  # HARNESS-SCAN-EXEMPT-broad-except — archive write is best-effort; never blocks the forecast
+                logger.exception("Research sink failed for qid=%d; continuing", qid)
 
-            research, gap_fill_v2_payload, v2_result = await self._run_gap_fill_passes(
-                question,
-                research,
-                fast_path=fast_path,
-                time_budget=time_budget,
-                resolution_source_urls=next(
-                    (r.details.get("fetched_urls", []) for r in provider_results if r.name == "resolution_source"), []
-                ),
-                resolution_image_urls=next(
-                    (r.details.get("image_urls", []) for r in provider_results if r.name == "resolution_source"), []
-                ),
-            )
-
-            # Deliberately kept out of the returned research. See docs/research.md "Orchestrator implementation notes".
-            diagnostics_block = format_provider_diagnostics_block(provider_results)
-            qid = getattr(question, "id_of_question", None)
-            if diagnostics_block:
-                logger.info(f"Provider diagnostics for URL {question.page_url}:\n{diagnostics_block}")
-                if qid is not None:
-                    self._comment_diagnostics[qid] = diagnostics_block
-
-            self._store_research_cache(cache_key, research)
-            logger.info(f"Found Research for URL {question.page_url}:\n{research}")
-
-            if self._research_sink is not None and qid is not None:
-                try:
-                    # providers_used is legacy. See docs/research.md "Orchestrator implementation notes".
-                    self._research_sink(
-                        qid=qid,
-                        post_id=getattr(question, "id_of_post", None),
-                        page_url=question.page_url,
-                        question_text=question.question_text,
-                        research_text=research,
-                        providers_used=provider_names,
-                        gap_fill_used=False,
-                        provider_results=[asdict(r) for r in provider_results],
-                        providers_attempted=provider_names,
-                        providers_succeeded=[r.name for r in provider_results if r.status in SUCCEEDED_STATUSES],
-                        gap_fill_v2=gap_fill_v2_payload,
-                        provider_diagnostics_block=diagnostics_block,
-                        asknews_raw=asknews_raw,
-                    )
-                except (
-                    Exception
-                ):  # HARNESS-SCAN-EXEMPT-broad-except — archive write is best-effort; never blocks the forecast
-                    logger.exception("Research sink failed for qid=%d; continuing", qid)
-
-            return research, v2_result
+        return research, v2_result
 
     def pop_provider_diagnostics(self, qid: int | None) -> str:
         """Return-and-clear the comment-bound provider-diagnostics block for a question.
@@ -276,48 +314,42 @@ class ResearchOrchestrator:
             )
 
         if not fast_path and env_flag_enabled(GEMINI_SEARCH_ENABLED_ENV):
-            from metaculus_bot.research.gemini_search import (  # noqa: PLC0415 reason: late binding for a patch surface
-                gemini_search_provider,
-            )
-
             gemini_model = os.getenv(GEMINI_SEARCH_MODEL_ENV)
             providers.append(
                 (
-                    gemini_search_provider(gemini_model, is_benchmarking=self._is_benchmarking),
+                    gemini_search.gemini_search_provider(gemini_model, is_benchmarking=self._is_benchmarking),
                     "gemini_search",
                 )
             )
 
         if env_flag_enabled(FINANCIAL_DATA_ENABLED_ENV):
-            from metaculus_bot.research.financial_data import (  # noqa: PLC0415 reason: late binding for a patch surface
-                financial_data_provider,
+            providers.append(
+                (financial_data.financial_data_provider(is_benchmarking=self._is_benchmarking), "financial_data")
             )
-
-            providers.append((financial_data_provider(is_benchmarking=self._is_benchmarking), "financial_data"))
 
         if env_flag_enabled(TS_ANCHOR_ENABLED_ENV):
-            from metaculus_bot.research.timeseries_anchor import (  # noqa: PLC0415 reason: late binding for a patch surface
-                timeseries_anchor_provider,
+            providers.append(
+                (
+                    timeseries_anchor.timeseries_anchor_provider(is_benchmarking=self._is_benchmarking),
+                    "timeseries_anchor",
+                )
             )
-
-            providers.append((timeseries_anchor_provider(is_benchmarking=self._is_benchmarking), "timeseries_anchor"))
 
         if env_flag_enabled(PREDICTION_MARKETS_ENABLED_ENV):
-            from metaculus_bot.research.prediction_market import (  # noqa: PLC0415 reason: late binding for a patch surface
-                prediction_market_provider,
+            providers.append(
+                (
+                    prediction_market.prediction_market_provider(is_benchmarking=self._is_benchmarking),
+                    "prediction_market",
+                )
             )
-
-            providers.append((prediction_market_provider(is_benchmarking=self._is_benchmarking), "prediction_market"))
 
         if env_flag_enabled(RESOLUTION_SOURCE_ENABLED_ENV):
-            from metaculus_bot.research.resolution_source import (  # noqa: PLC0415 reason: late binding for a patch surface
-                resolution_source_provider,
-            )
-
             # Stays on the fast path; the flag makes only its two expensive rungs decline.
             providers.append(
                 (
-                    resolution_source_provider(is_benchmarking=self._is_benchmarking, fast_path=fast_path),
+                    resolution_source.resolution_source_provider(
+                        is_benchmarking=self._is_benchmarking, fast_path=fast_path
+                    ),
                     "resolution_source",
                 )
             )
@@ -399,7 +431,7 @@ class ResearchOrchestrator:
                 # BaseException skips the drain below. See docs/research.md "Orchestrator implementation notes".
                 pop_provider_detail(qid, name)
                 raise
-            except Exception as e:  # noqa: BLE001  # HARNESS-SCAN-EXEMPT-broad-except — converted to a ProviderResult(status=errored/inactive); one provider failing never kills the research phase
+            except Exception as e:  # noqa: BLE001  # HARNESS-SCAN-EXEMPT-broad-except — isolate provider failures so sibling research and forecasting continue
                 # No stale entry may leak into a later call. See docs/research.md "Orchestrator implementation notes".
                 pop_provider_detail(qid, name)
                 latency_ms = int((time.monotonic() - started) * 1000)

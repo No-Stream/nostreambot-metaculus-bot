@@ -98,10 +98,10 @@ def _canned_response(text: str = "MODEL ANSWER") -> ModelResponse:
     choices and a ``Usage`` object, and raises on an empty-string answer, so all
     three fields must be populated with a non-empty message.
     """
-    response = ModelResponse()
-    response.choices = [Choices(message=Message(role="assistant", content=text), finish_reason="stop", index=0)]
-    response.usage = Usage(prompt_tokens=1, completion_tokens=1, total_tokens=2)  # type: ignore[attr-defined]
-    return response
+    return ModelResponse(
+        choices=[Choices(message=Message(role="assistant", content=text), finish_reason="stop", index=0)],
+        usage=Usage(prompt_tokens=1, completion_tokens=1, total_tokens=2),
+    )
 
 
 def _install_acompletion(

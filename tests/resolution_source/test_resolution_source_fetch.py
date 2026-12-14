@@ -1126,7 +1126,7 @@ class TestFetchResolutionSources:
             host_probe = "same-host"  # marker for diagnostic only
             slow_hosts_seen[host_probe] = slow_hosts_seen.get(host_probe, 0) + 1
             await asyncio.sleep(0.01)
-            return await original_read(self)  # type: ignore[misc]
+            return await original_read(self)
 
         monkeypatch.setattr(FakeResponse, "read", slow_read)
 

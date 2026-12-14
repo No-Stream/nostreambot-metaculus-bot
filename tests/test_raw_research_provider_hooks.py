@@ -77,7 +77,7 @@ async def test_asknews_emits_raw_records_for_both_phases(monkeypatch: pytest.Mon
 @pytest.mark.asyncio
 async def test_native_search_emits_raw_completion() -> None:
     class MockLlm:
-        def __init__(self, **kwargs):  # type: ignore[no-untyped-def]
+        def __init__(self, **kwargs):
             self.model = "mock"
 
         async def invoke(self, _prompt: str) -> str:

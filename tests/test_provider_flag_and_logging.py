@@ -9,7 +9,9 @@ import pytest
 from forecasting_tools import MetaculusQuestion
 
 from main import TemplateForecaster
+from metaculus_bot.research import prediction_market as pmp
 from metaculus_bot.research.orchestrator import ResearchOrchestrator
+from metaculus_bot.research.prediction_market import _reset_session_caches
 
 # Imported names referenced inside test bodies below; bind to module scope
 # so the auto-formatter doesn't strip them as "unused".
@@ -449,7 +451,6 @@ class _FakeSession:
 
 @pytest.fixture(autouse=False)
 def _reset_pm_caches():
-    from metaculus_bot.research.prediction_market import _reset_session_caches
 
     _reset_session_caches()
     yield
@@ -490,7 +491,7 @@ async def test_prediction_market_provider_integrates_with_run_providers_parallel
         page_url="http://example.com/q/1",
         open_time=datetime(2026, 1, 1, tzinfo=UTC),
     )
-    q.id_of_question = 99999  # type: ignore[attr-defined]
+    q.id_of_question = 99999
     q.scheduled_resolution_time = datetime(2027, 1, 1, tzinfo=UTC)
     q.resolution_criteria = "Resolves Yes if a SpaceX Starship reaches orbital velocity."
 
@@ -512,7 +513,6 @@ async def test_prediction_market_provider_integrates_with_run_providers_parallel
     }
 
     captured_questions: list = []
-    from metaculus_bot.research import prediction_market as pmp
 
     original_fetch = pmp.fetch_market_snapshot
 
@@ -592,7 +592,6 @@ async def test_prediction_market_provider_disabled_flag_excludes_from_parallel(m
     # Sentinel: if the provider runs, it would try to instantiate a session
     # via _get_session. Patch it to a sentinel that raises AssertionError if
     # called — proving no HTTP work happens.
-    from metaculus_bot.research import prediction_market as pmp
 
     def _should_not_be_called():
         raise AssertionError("PM provider's _get_session must not be called when flag is off")
@@ -640,7 +639,7 @@ async def test_prediction_market_provider_passes_no_as_of_through_the_orchestrat
         }
     )
     q = MetaculusQuestion(question_text="Will event X happen?", page_url="http://example.com/q/2")
-    q.id_of_question = 7777  # type: ignore[attr-defined]
+    q.id_of_question = 7777
     q.scheduled_resolution_time = datetime(2027, 8, 1, tzinfo=UTC)
     q.resolution_criteria = "Resolves yes if X happens by deadline."
 
@@ -651,8 +650,6 @@ async def test_prediction_market_provider_passes_no_as_of_through_the_orchestrat
         "https://api.elections.kalshi.com/trade-api/v2/events": _FakeResponse(200, _make_kalshi_events_payload()),
         "https://www.predictit.org/api/marketdata/all/": _FakeResponse(200, {"markets": []}),
     }
-
-    from metaculus_bot.research import prediction_market as pmp
 
     captured_as_ofs: list = []
     original_fetch = pmp.fetch_market_snapshot

@@ -87,8 +87,8 @@ These commands are free. The test suite blocks all network access, so it needs n
 
 ```bash
 make test        # full pytest suite
-make lint        # ruff check
-make typecheck   # basedpyright
+make lint        # Ruff and broad exception checks
+make typecheck   # ty and basedpyright
 make format      # ruff format + autofix
 ```
 

@@ -11,18 +11,13 @@ from forecasting_tools.data_models.numeric_report import Percentile
 from forecasting_tools.data_models.questions import NumericQuestion
 
 from metaculus_bot.constants import NUM_MAX_STEP, NUM_MIN_PROB_STEP, NUM_RAMP_K_FACTOR
+from metaculus_bot.numeric import pchip_cdf as pchip_cdf_module
 from metaculus_bot.numeric.config import (
     OPEN_TAIL_MIN_MASS,
     PCHIP_CDF_POINTS,
     grid_step_constraints,
 )
 from metaculus_bot.numeric.date_axis import EpochDateQuestion
-from metaculus_bot.numeric.pchip_cdf import (
-    StatedTailDiagnostics,
-    build_cdf_value_grid,
-    enforce_min_steps,
-    safe_cdf_bounds,
-)
 
 logger = logging.getLogger(__name__)
 
@@ -86,23 +81,18 @@ def generate_pchip_cdf_with_smoothing(
     model_name: str = "",
     p_below_lower_bound: float | None = None,
     p_above_upper_bound: float | None = None,
-    tail_diagnostics: StatedTailDiagnostics | None = None,
+    tail_diagnostics: pchip_cdf_module.StatedTailDiagnostics | None = None,
 ) -> tuple[list[float], bool, bool]:
     """Generate PCHIP CDF with optional ramp smoothing.
 
     ``model_name`` only labels the ``CDF_MAXSTEP_CLIP`` marker (see ``safe_cdf_bounds``).
     """
-    from metaculus_bot.numeric.pchip_cdf import (  # noqa: PLC0415  # function-scoped: call-time lookup keeps tests patching metaculus_bot.numeric.pchip_cdf.* effective
-        generate_pchip_cdf,
-        percentiles_to_pchip_format,
-    )
-
     _pchip_stats["total_attempts"] += 1
 
-    pchip_percentiles = percentiles_to_pchip_format(percentile_list)
+    pchip_percentiles = pchip_cdf_module.percentiles_to_pchip_format(percentile_list)
 
     try:
-        pchip_cdf, aggressive_enforcement_used = generate_pchip_cdf(
+        cdf_values, aggressive_enforcement_used = pchip_cdf_module.generate_pchip_cdf(
             percentile_values=pchip_percentiles,
             open_upper_bound=question.open_upper_bound,
             open_lower_bound=question.open_lower_bound,
@@ -129,16 +119,16 @@ def generate_pchip_cdf_with_smoothing(
         raise
 
     fixed_endpoints = (
-        (pchip_cdf[0], pchip_cdf[-1]) if p_below_lower_bound is not None or p_above_upper_bound is not None else None
+        (cdf_values[0], cdf_values[-1]) if p_below_lower_bound is not None or p_above_upper_bound is not None else None
     )
     smoothing_applied = _apply_ramp_smoothing(
-        pchip_cdf, question, model_name=model_name, fixed_endpoints=fixed_endpoints
+        cdf_values, question, model_name=model_name, fixed_endpoints=fixed_endpoints
     )
 
-    _validate_pchip_cdf(pchip_cdf, question)
-    _log_pchip_success(pchip_cdf, question, smoothing_applied)
+    _validate_pchip_cdf(cdf_values, question)
+    _log_pchip_success(cdf_values, question, smoothing_applied)
 
-    return pchip_cdf, smoothing_applied, aggressive_enforcement_used
+    return cdf_values, smoothing_applied, aggressive_enforcement_used
 
 
 def _apply_ramp_smoothing(
@@ -169,7 +159,7 @@ def _apply_ramp_smoothing(
         if fixed_endpoints is not None:
             lower_probability, upper_probability = fixed_endpoints
             smoothed[0], smoothed[-1] = fixed_endpoints
-            smoothed = enforce_min_steps(
+            smoothed = pchip_cdf_module.enforce_min_steps(
                 smoothed,
                 NUM_MIN_PROB_STEP,
                 lower_cap=lower_probability,
@@ -177,7 +167,7 @@ def _apply_ramp_smoothing(
             )
 
         # Enforce max-step constraint post-smoothing
-        smoothed = safe_cdf_bounds(
+        smoothed = pchip_cdf_module.safe_cdf_bounds(
             smoothed,
             open_lower=question.open_lower_bound,
             open_upper=question.open_upper_bound,
@@ -278,7 +268,7 @@ def create_pchip_numeric_distribution(
             PCHIP output is what gets submitted, never the base-class builder's.
             """
             # Probability heights were evaluated on this canonical question grid.
-            question_values = build_cdf_value_grid(
+            question_values = pchip_cdf_module.build_cdf_value_grid(
                 self.lower_bound,
                 self.upper_bound,
                 self.zero_point,
@@ -368,7 +358,7 @@ def create_fallback_numeric_distribution(
             # wrongly clip each bin to 20%; grid_step_constraints mirrors the server's
             # per-bin rules so the fallback matches the pipeline's discrete-build path.
             min_step, max_step = grid_step_constraints(len(base))
-            safe = safe_cdf_bounds(
+            safe = pchip_cdf_module.safe_cdf_bounds(
                 probs,
                 self.open_lower_bound,
                 self.open_upper_bound,

@@ -74,19 +74,22 @@ def run_analysis(
     seed: int,
     allow_diagnostics_warnings: bool,
 ) -> dict[str, Any]:
-    fit_options = {
-        "draws": draws,
-        "tune": tune,
-        "chains": chains,
-        "seed": seed,
-        "allow_diagnostics_warnings": allow_diagnostics_warnings,
-    }
+    def compare(rows: list[PairedScoreRow]) -> dict[str, Any]:
+        return compare_paired(
+            rows,
+            draws=draws,
+            tune=tune,
+            chains=chains,
+            seed=seed,
+            allow_diagnostics_warnings=allow_diagnostics_warnings,
+        )
+
     contrast_results: dict[str, Any] = {}
     for contrast in CONTRAST_NAMES:
         contrast_rows = paired_by_contrast.get(contrast, [])
         if not contrast_rows:
             raise ValueError(f"paired rows are missing contrast {contrast}")
-        contrast_results[contrast] = compare_paired(_model_rows(contrast_rows), **fit_options)
+        contrast_results[contrast] = compare(_model_rows(contrast_rows))
     primary_rows = paired_by_contrast[PRIMARY_CONTRAST]
     complete = [row for row in primary_rows if row["complete_panel"]]
     after_release = [row for row in primary_rows if row["after_release"]]
@@ -95,9 +98,9 @@ def run_analysis(
         raise ValueError(f"paired rows are missing contrast {MEMBER_CONTRAST}")
     return {
         "contrasts": contrast_results,
-        "primary_complete_panels": compare_paired(_model_rows(complete), **fit_options),
-        "primary_after_release": compare_paired(_model_rows(after_release), **fit_options),
-        "members": compare_paired(_model_rows(member_rows), **fit_options),
+        "primary_complete_panels": compare(_model_rows(complete)),
+        "primary_after_release": compare(_model_rows(after_release)),
+        "members": compare(_model_rows(member_rows)),
         "paired_rows_sha256": _paired_rows_digest(paired_by_contrast),
     }
 

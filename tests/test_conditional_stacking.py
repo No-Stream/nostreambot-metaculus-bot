@@ -115,12 +115,10 @@ def mock_stacking_pipeline(
         stacking_cm = None
         mock_run_stacking = None
         if run_stacking_return is not None or run_stacking_side_effect is not None:
-            stacking_kw = {}
             if run_stacking_side_effect is not None:
-                stacking_kw["side_effect"] = run_stacking_side_effect
+                stacking_cm = patch.object(bot._pipeline, "run_stacking", side_effect=run_stacking_side_effect)
             else:
-                stacking_kw["return_value"] = run_stacking_return
-            stacking_cm = patch.object(bot._pipeline, "run_stacking", **stacking_kw)
+                stacking_cm = patch.object(bot._pipeline, "run_stacking", return_value=run_stacking_return)
             mock_run_stacking = stacking_cm.__enter__()
 
         # Extra patches

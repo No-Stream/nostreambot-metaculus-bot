@@ -86,7 +86,7 @@ async def test_cap_applied_after_skip(monkeypatch):
     bot = _bot(max_questions_per_run=10)
     bot.skip_previously_forecasted_questions = True
 
-    results = await bot.forecast_questions(cast(list[MetaculusQuestion], questions))
+    results = await bot.forecast_questions(questions)
 
     assert [len(batch) for batch in forwarded] == [10]
     assert len(results) == 10
@@ -102,7 +102,7 @@ async def test_cap_limits_to_10(monkeypatch, caplog):
     bot.skip_previously_forecasted_questions = False
 
     with caplog.at_level(logging.WARNING, logger="metaculus_bot.forecaster"):
-        results = await bot.forecast_questions(cast(list[MetaculusQuestion], questions))
+        results = await bot.forecast_questions(questions)
 
     assert [len(batch) for batch in forwarded] == [10]
     assert len(results) == 10
@@ -126,7 +126,7 @@ async def test_no_cap_when_below_limit(monkeypatch):
 
     bot = _bot()  # default cap = 10
 
-    results = await bot.forecast_questions(cast(list[MetaculusQuestion], questions))
+    results = await bot.forecast_questions(questions)
 
     assert [len(batch) for batch in forwarded] == [7]
     assert len(results) == 7

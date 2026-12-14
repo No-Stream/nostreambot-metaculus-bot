@@ -6,7 +6,7 @@ possible to tweak/benchmark models without touching application code.
 
 import logging
 import os
-from typing import Any
+from typing import Any, Literal, TypedDict
 
 from forecasting_tools import GeneralLlm
 
@@ -105,7 +105,21 @@ MANTIC_FALLBACK_FORECASTER = SOL_FORECASTER
 
 
 # OpenRouter model catalog and endpoint listings read keylessly on 2026-12-03; prices are USD per million tokens.
-FORECASTER_BACKTEST_ROUTES = {
+class ForecasterBacktestRoute(TypedDict):
+    provider_only: str
+    upstream_provider: str
+    key_route: Literal["shared", "personal"]
+    input_usd_per_m: float
+    output_usd_per_m: float
+    cache_read_usd_per_m: float
+    cache_write_usd_per_m: float
+    batch_input_usd_per_m: float
+    batch_output_usd_per_m: float
+    batch_cache_read_usd_per_m: float
+    batch_cache_write_usd_per_m: float
+
+
+FORECASTER_BACKTEST_ROUTES: dict[str, ForecasterBacktestRoute] = {
     "openai/gpt-6.1-sol": {
         "provider_only": "openai",
         "upstream_provider": "OpenAI",

@@ -215,7 +215,7 @@ def _install_llm_router(monkeypatch: pytest.MonkeyPatch) -> None:
     import/transform/tools-gated code executes while the network is short-circuited.
 
     The agentic driver needs a tool-call-shaped response. The scripted turns
-    plan, fetch a stubbed source page, cite delivered evidence, and conclude,
+    record a private estimate, fetch a stubbed page and report,
     while still driving the real ``tools=`` path on every step. ``drop_params`` must be True for
     the agentic wrapper's OpenRouter reasoning_effort handling: in prod a GeneralLlm invoke sets it
     globally, so setting it here keeps the agentic path deterministic even if it runs first.
@@ -225,7 +225,6 @@ def _install_llm_router(monkeypatch: pytest.MonkeyPatch) -> None:
     async def general_llm_router(**kwargs: Any) -> Any:
         return await real_acompletion(**kwargs, mock_response=_route_general_llm(kwargs))
 
-    # The scripted driver cites a numbered passage from the stubbed fetched page.
     agentic_state = {"step": 0}
 
     async def agentic_router(**kwargs: Any) -> Any:
@@ -242,10 +241,8 @@ def _install_llm_router(monkeypatch: pytest.MonkeyPatch) -> None:
                         "id": "plan0",
                         "type": "function",
                         "function": {
-                            "name": "set_research_plan",
-                            "arguments": json.dumps(
-                                {"gaps": [{"id": "g1", "question": "Latest authoritative measurement?"}]}
-                            ),
+                            "name": "private_forecast",
+                            "arguments": json.dumps({"question_type": "binary", "posterior_prob": 0.3712}),
                         },
                     }
                 ]
@@ -257,49 +254,10 @@ def _install_llm_router(monkeypatch: pytest.MonkeyPatch) -> None:
                         "function": {"name": "fetch", "arguments": json.dumps({"url": _RESOLUTION_URL})},
                     }
                 ]
-            elif step == 2:
-                mock_tool_calls = [
-                    {
-                        "id": "finding0",
-                        "type": "function",
-                        "function": {
-                            "name": "record_findings",
-                            "arguments": json.dumps(
-                                {
-                                    "findings": [
-                                        {
-                                            "claim": "The source reported the April unemployment rate at 4.1 percent.",
-                                            "evidence_refs": ["ev_1"],
-                                            "date": "2026-04-14",
-                                            "topic": "labor",
-                                        }
-                                    ]
-                                }
-                            ),
-                        },
-                    }
-                ]
             else:
-                mock_tool_calls = [
-                    {
-                        "id": "done0",
-                        "type": "function",
-                        "function": {
-                            "name": "conclude",
-                            "arguments": json.dumps(
-                                {
-                                    "gap_accounting": [
-                                        {
-                                            "gap_id": "g1",
-                                            "actions_taken": "briefing already covers it",
-                                            "status": "resolved",
-                                        }
-                                    ]
-                                }
-                            ),
-                        },
-                    }
-                ]
+                return await real_acompletion(
+                    **kwargs, mock_response="The source reported the April unemployment rate at 4.1 percent."
+                )
             return await real_acompletion(
                 **kwargs,
                 mock_response="driving the agentic loop",
@@ -774,18 +732,18 @@ class TestOfflineE2EForecast:
         saved = writer.flush(output_dir=str(tmp_path))
         assert saved is not None
         archived = json.loads(saved.read_text().splitlines()[0])
-        assert archived["gap_fill_v2"]["telemetry"]["findings_count"] == 1
-        delivered = archived["gap_fill_v2"]["delivered_evidence"][0]
-        assert "4.1 percent for April 2026" in delivered["text"]
-        assert delivered["source_url"] == _RESOLUTION_URL
-        assert delivered["content_origin"] == "source_text"
-        assert delivered["tool_call_id"] == "fetch0"
+        session = archived["gap_fill_v2"]
+        assert session["telemetry"]["pre_forecast"] == "recorded"
+        assert session["telemetry"]["stop_reason"] == "report"
+        delivered = next(m for m in session["transcript"] if m.get("tool_call_id") == "fetch0")
+        assert "4.1 percent for April 2026" in delivered["content"]
+        assert _RESOLUTION_URL in str(session["transcript"])
         assert any(
             "Will the US unemployment rate exceed 5%" in str(message.get("content"))
             for message in archived["gap_fill_v2"]["transcript"]
             if message.get("role") == "user"
         )
-        assert "Evidence (source text;" in archived["research_text"]
+        assert "0.3712" not in report.explanation
         assert "The source reported the April unemployment rate" in report.explanation
 
         _assert_pipeline_ran(caplog, bot, expect_qtype="binary")
@@ -854,15 +812,15 @@ def _assert_pipeline_ran(caplog: pytest.LogCaptureFixture, bot: TemplateForecast
     )
 
     # Gap-fill v2 executed and did not crash (the fastapi tripwire).
-    v2_lines = [m for m in messages if "GAP_FILL_V2:" in m]
-    assert v2_lines, "no GAP_FILL_V2 marker — the agentic v2 loop never ran"
+    v2_lines = [m for m in messages if "RESEARCH_SESSION:" in m]
+    assert v2_lines, "no RESEARCH_SESSION marker — the agentic v2 loop never ran"
     clean_v2_lines = [m for m in v2_lines if "error=None" in m]
     assert clean_v2_lines, f"gap-fill v2 crashed (fastapi-class bug?): {v2_lines}"
     # tool_calls=0 with error=None reads like a healthy run, so require >=1; (?<!dup_) dodges dup_.
     tool_call_counts = [
         int(match.group(1)) for m in clean_v2_lines if (match := re.search(r"(?<!dup_)tool_calls=(\d+)", m))
     ]
-    assert tool_call_counts, f"GAP_FILL_V2 marker has no tool_calls= field: {clean_v2_lines}"
+    assert tool_call_counts, f"RESEARCH_SESSION marker has no tool_calls= field: {clean_v2_lines}"
     assert any(n > 0 for n in tool_call_counts), (
         f"gap-fill v2 ran but issued no tool calls (tool_calls=0) — driver stopped sending tools: {clean_v2_lines}"
     )

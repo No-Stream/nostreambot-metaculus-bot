@@ -29,6 +29,7 @@ import logging
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -68,6 +69,17 @@ _HARVEST_META = {
     "run_date": "2026-08-03T12:00:00Z",
     "log_file": "run.log",
 }
+
+
+def _binary_report() -> BinaryReport:
+    question = BinaryQuestion(
+        question_text="Will publishing work?",
+        id_of_question=45085,
+        id_of_post=45058,
+        close_time=datetime.now(UTC) + timedelta(days=1),
+        open_time=datetime.now(UTC) - timedelta(days=1),
+    )
+    return BinaryReport(question=question, prediction=0.5, explanation="# pin")
 
 
 @pytest.fixture
@@ -116,7 +128,7 @@ class TestPublishDoesNotBlockTheEventLoop:
         beat = asyncio.create_task(heartbeat())
         await asyncio.sleep(heartbeat_period * 2)
         started = time.monotonic()
-        result = await BinaryReport.publish_report_to_metaculus(object())  # type: ignore[arg-type]
+        result = await BinaryReport.publish_report_to_metaculus(_binary_report())
         elapsed = time.monotonic() - started
         beat.cancel()
 
@@ -144,7 +156,7 @@ class TestPublishDoesNotBlockTheEventLoop:
         publish_hardening.apply_report_publish_offload()
 
         with pytest.raises(RuntimeError, match="metaculus rejected the forecast"):
-            await BinaryReport.publish_report_to_metaculus(object())  # type: ignore[arg-type]
+            await BinaryReport.publish_report_to_metaculus(_binary_report())
 
     @pytest.mark.asyncio
     async def test_offload_forwards_the_client_argument(
@@ -161,9 +173,9 @@ class TestPublishDoesNotBlockTheEventLoop:
         monkeypatch.setattr(BinaryReport, publish_hardening._PUBLISH_METHOD, recording_publish)
         publish_hardening.apply_report_publish_offload()
 
-        sentinel = object()
-        await BinaryReport.publish_report_to_metaculus(object(), metaculus_client=sentinel)  # type: ignore[arg-type]
-        assert seen == [sentinel]
+        client = MetaculusClient(token="test-token")
+        await BinaryReport.publish_report_to_metaculus(_binary_report(), metaculus_client=client)
+        assert seen == [client]
 
     def test_offload_is_idempotent(self, monkeypatch: pytest.MonkeyPatch, pristine_report_publish: None) -> None:
         publish_hardening.apply_report_publish_offload()
@@ -221,7 +233,7 @@ class TestSocketTimeoutPatchDoesNotLeak:
         )
         assert hasattr(publish_hardening, "_install_post_timeout_override")
 
-    def test_overlapping_wrapped_publishes_leave_requests_post_intact(self) -> None:
+    def test_overlapping_wrapped_publishes_leave_requests_post_intact(self, monkeypatch: pytest.MonkeyPatch) -> None:
         # The reachable interleaving under the OLD design: worker B enters while A is
         # inside, A exits first and restores what IT saw (the real post), so B's wrapper
         # stays installed forever after B exits. Reproduced at HEAD before the fix
@@ -245,7 +257,7 @@ class TestSocketTimeoutPatchDoesNotLeak:
             calls.append(kwargs.get("timeout"))
 
         try:
-            _ft_metaculus_client.requests.post = fake_post  # type: ignore[assignment]
+            monkeypatch.setattr(_ft_metaculus_client.requests, "post", fake_post)
             publish_hardening._install_post_timeout_override(20.0)
             wrapped_a = publish_hardening._wrap_with_timeout_retry("a", slow_post_via_module)
             wrapped_b = publish_hardening._wrap_with_timeout_retry("b", slow_post_via_module)
@@ -257,7 +269,7 @@ class TestSocketTimeoutPatchDoesNotLeak:
 
             assert calls == [20.0, 20.0], f"both overlapping publishes should carry the forced timeout; got {calls}"
         finally:
-            _ft_metaculus_client.requests.post = real_post  # type: ignore[assignment]
+            monkeypatch.setattr(_ft_metaculus_client.requests, "post", real_post)
 
         assert _ft_metaculus_client.requests.post is real_post
 
@@ -326,7 +338,7 @@ class TestHardeningStillCoversThePostSeam:
                 False,
             ), "layer 3 must be installed"
         finally:
-            _ft_metaculus_client.requests.post = real_post  # type: ignore[assignment]
+            _ft_metaculus_client.requests.post = real_post
             for report_type in publish_hardening._PATCHED_REPORT_TYPES:
                 raw = report_type.__dict__[publish_hardening._PUBLISH_METHOD]
                 original = getattr(raw, "__wrapped__", None)

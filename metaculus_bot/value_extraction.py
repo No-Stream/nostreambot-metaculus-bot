@@ -32,6 +32,7 @@ from dataclasses import dataclass, field
 from itertools import pairwise
 from typing import Literal
 
+import openai
 from forecasting_tools import BinaryPrediction, GeneralLlm, PredictedOptionList
 from forecasting_tools.data_models.multiple_choice_report import PredictedOption
 from forecasting_tools.data_models.numeric_report import Percentile
@@ -159,8 +160,27 @@ def _tail_probabilities_from_block(
 ) -> TailProbabilities:
     if not isinstance(block, (NumericStructured, DateStructured)):
         raise TypeError(f"expected a percentile block, got {type(block).__name__}")
-    below = _tail_probability(block.prob_below_lower_bound, declared="prob_below_lower_bound" in block.model_fields_set)
-    above = _tail_probability(block.prob_above_upper_bound, declared="prob_above_upper_bound" in block.model_fields_set)
+    return _validate_tail_probabilities(
+        block.prob_below_lower_bound,
+        block.prob_above_upper_bound,
+        below_declared="prob_below_lower_bound" in block.model_fields_set,
+        above_declared="prob_above_upper_bound" in block.model_fields_set,
+        open_lower_bound=open_lower_bound,
+        open_upper_bound=open_upper_bound,
+    )
+
+
+def _validate_tail_probabilities(
+    below_value: float | None,
+    above_value: float | None,
+    *,
+    below_declared: bool,
+    above_declared: bool,
+    open_lower_bound: bool,
+    open_upper_bound: bool,
+) -> TailProbabilities:
+    below = _tail_probability(below_value, declared=below_declared)
+    above = _tail_probability(above_value, declared=above_declared)
     if open_lower_bound and open_upper_bound and below.status == "valid" and above.status == "valid":
         assert below.value is not None
         assert above.value is not None
@@ -347,7 +367,7 @@ async def _run_ladder[T](
     # --- Rung 3: LLM parser salvage ---------------------------------------
     try:
         value = validate(await llm_extract())
-    except Exception as exc:  # noqa: BLE001  # HARNESS-SCAN-EXEMPT-broad-except  # terminal rung: fold ANY parser failure into the typed ladder error so callers see one exception type
+    except (ValueError, TypeError, RuntimeError, TimeoutError, openai.APIError) as exc:
         failures.append(f"llm: {type(exc).__name__}: {exc}")
     else:
         logger.warning(

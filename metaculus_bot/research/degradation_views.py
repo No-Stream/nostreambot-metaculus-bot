@@ -11,15 +11,11 @@ and their long "why is this alertable" rationales out of the live orchestration 
 consumer (``forecaster.py``, ``cli.py``, ``degradation_counters.py``) keeps reaching
 them as attributes of the orchestrator.
 
-``provider_health`` is imported at module scope and read through the module at call
-time, which both keeps the cheap import off the function bodies and preserves the
-patch surface tests use (``monkeypatch.setattr(provider_health, ...)``).
-``prediction_market`` stays behind function-level imports: it pulls the optional
-market stack (rapidfuzz, aiohttp), which has no business loading for a run that never
-enables the provider.
+``provider_health`` and ``prediction_market`` are read through their modules at call
+time, preserving the patch surfaces used by tests.
 """
 
-from metaculus_bot.research import provider_health
+from metaculus_bot.research import prediction_market, provider_health
 
 
 def prediction_market_degraded_count() -> int:
@@ -34,11 +30,7 @@ def prediction_market_degraded_count() -> int:
     names predate the ranked pipeline, where the counter moved from the retired /series
     index to the events catalogue — a strictly more load-bearing thing, since the
     catalogue feeds both the settlement-source join and the fuzzy channel."""
-    from metaculus_bot.research.prediction_market import (  # noqa: PLC0415  # HARNESS-SCAN-EXEMPT-function-level-import  # optional market deps stay off cold path
-        kalshi_catalogue_fetch_failures,
-    )
-
-    return kalshi_catalogue_fetch_failures()
+    return prediction_market.kalshi_catalogue_fetch_failures()
 
 
 def prediction_market_source_loss_count() -> int:
@@ -58,11 +50,7 @@ def prediction_market_source_loss_count() -> int:
     Operator decision 2026-07-25: alert on ANY source loss, not only a total
     blackout. The provider soft-fails every venue internally, so without this the
     forecasters silently run on zero market data while CI stays green."""
-    from metaculus_bot.research.prediction_market import (  # noqa: PLC0415  # HARNESS-SCAN-EXEMPT-function-level-import  # optional market deps stay off cold path
-        prediction_market_source_losses,
-    )
-
-    return prediction_market_source_losses()
+    return prediction_market.prediction_market_source_losses()
 
 
 def provider_degradation_count() -> int:
@@ -111,11 +99,6 @@ def reset_run_degradation_counters() -> None:
     instead of leaking across runs/tests that share a process. The
     orchestrator's own instance counters are fresh per bot, so they need no
     reset here."""
-    from metaculus_bot.research.prediction_market import (  # noqa: PLC0415  # HARNESS-SCAN-EXEMPT-function-level-import
-        reset_series_degradation_counter,
-        reset_source_loss_counter,
-    )
-
-    reset_series_degradation_counter()
-    reset_source_loss_counter()
+    prediction_market.reset_series_degradation_counter()
+    prediction_market.reset_source_loss_counter()
     provider_health.reset_provider_health()

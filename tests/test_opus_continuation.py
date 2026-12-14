@@ -11,8 +11,8 @@ import metaculus_bot.forecaster as forecaster_module
 from metaculus_bot.aggregation_strategies import AggregationStrategy
 from metaculus_bot.forecaster import ContinuationForecaster, _can_continue
 from metaculus_bot.llm_configs import OPUS_FORECASTER
-from metaculus_bot.research.agentic.types import ContinuationContext, LoopTelemetry
-from metaculus_bot.research.agentic_gap_fill import _exit_cause
+from metaculus_bot.research.agentic.loop import run_agentic_loop
+from metaculus_bot.research.agentic.types import ContinuationContext
 from metaculus_bot.research.gap_fill_stages import run_gap_fill_passes
 from metaculus_bot.time_budget import QuestionTimeBudget
 from tests.agentic_fakes import FakeLlm, loop_config, response, tool_call
@@ -146,16 +146,18 @@ class TestContinuationFallback:
 
 
 class TestLoopExitCause:
+    @pytest.mark.asyncio
     @pytest.mark.parametrize(
-        ("telemetry", "expected"),
+        ("reply", "expected"),
         [
-            (LoopTelemetry(error="failed"), "error"),
-            (LoopTelemetry(deadline_hit=True), "deadline"),
-            (LoopTelemetry(concluded_early=True), "concluded"),
-            (LoopTelemetry(tool_calls=2), "tool_call_limit"),
-            (LoopTelemetry(steps=3), "step_limit"),
-            (LoopTelemetry(steps=1), "no_action"),
+            (RuntimeError("failed"), "error"),
+            (response("complete"), "briefing_only"),
+            (response(tool_calls=[tool_call("last", "fetch")]), "step_limit"),
+            (response(), "empty"),
         ],
     )
-    def test_distinguishes_loop_exits(self, telemetry: LoopTelemetry, expected: str) -> None:
-        assert _exit_cause(telemetry, loop_config(max_tool_calls=2, max_steps=3)) == expected
+    async def test_distinguishes_loop_exits(self, reply, expected):
+        result = await run_agentic_loop("system", "brief", [], loop_config(max_steps=1), llm_call=FakeLlm([reply]))
+        assert result.telemetry.stop_reason == expected
+        if result.continuation_context is not None:
+            await result.continuation_context.cleanup()

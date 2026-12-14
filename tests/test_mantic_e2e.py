@@ -56,6 +56,7 @@ from metaculus_bot.constants import (
 )
 from metaculus_bot.mantic import ManticClient
 from metaculus_bot.numeric.config import grid_step_constraints
+from scripts.telemetry.markers import MARKER_SPECS
 from tests.mantic_e2e_harness import (
     ALL_POST_IDS,
     BINARY_MEAN,
@@ -471,7 +472,12 @@ class TestTheOutOfRangeTailFloor:
         ]
         assert len(lines) == FORECASTS_PER_QUESTION
         for line in lines:
-            assert line.endswith(" oor_low=0.010000 oor_high=0.010000 forecast_method=single_call")
+            marker = next(spec for spec in MARKER_SPECS if spec.name == "member_forecast")
+            match = marker.regex.search(line)
+            assert match is not None
+            assert match["forecast_method"] == "single_call"
+            assert float(match["oor_low"]) == float(match["oor_high"]) == 0.01
+            assert json.loads(match["stated_tails"]) == {}
 
 
 class TestTheTailFloorWhenOneTailIsFat:

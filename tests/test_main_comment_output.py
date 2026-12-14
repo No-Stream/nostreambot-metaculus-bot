@@ -28,6 +28,7 @@ check that the two sides actually work in concert.
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -65,6 +66,7 @@ from metaculus_bot.comment.markers import (
     STACKER_OUTCOME_SKIPPED,
     STACKER_OUTCOME_SKIPPED_CONFIG_OFF,
 )
+from metaculus_bot.comment.trimming import PENDING_LEADS_END_MARKER, PENDING_LEADS_START_MARKER
 from metaculus_bot.constants import COMMENT_CHAR_LIMIT
 from metaculus_bot.performance_analysis.collector import _process_post, _process_single_question
 from metaculus_bot.performance_analysis.parsing import (
@@ -77,8 +79,6 @@ from metaculus_bot.performance_analysis.parsing import (
     parse_stacker_skip_reason_marker,
 )
 from metaculus_bot.prompts import SUMMARIZER_SOFT_FAIL_BANNER
-from metaculus_bot.research.agentic.artifact import render_findings
-from metaculus_bot.research.agentic.types import Finding
 from metaculus_bot.research.provider_diagnostics import ProviderResult, format_provider_diagnostics_block
 from metaculus_bot.stacking import combine_stacker_and_base_reasoning
 from tests.conftest import gather_predictions_stub
@@ -111,7 +111,7 @@ def _make_bot(strategy: AggregationStrategy, n_forecasters: int = 2, research_re
         predictions_per_research_report=1,
         publish_reports_to_metaculus=False,
         aggregation_strategy=strategy,
-        llms=llms,  # type: ignore[arg-type]
+        llms=llms,
         is_benchmarking=True,
     )
 
@@ -133,6 +133,19 @@ _BASE_EXPLANATION = "# SUMMARY\n\nBase explanation body."
 # ---------------------------------------------------------------------------
 # _create_unified_explanation marker injection
 # ---------------------------------------------------------------------------
+
+
+def _historical_report(lead: str, claim: str = "") -> str:
+    correction = (
+        (
+            "### ⚠ Driver-reported corrections (limited evidence)\n"
+            "These claims rely partly on snippets or generated answers; recheck the underlying sources.\n"
+            f"- {claim}\n\n"
+        )
+        if claim
+        else ""
+    )
+    return f"## Agentic Research Findings\n\n{correction}{PENDING_LEADS_START_MARKER}\nPending leads:\n- {lead}\n{PENDING_LEADS_END_MARKER}"
 
 
 class TestStackedMarkerInjection:
@@ -676,7 +689,14 @@ class TestForecastersUsedDisclosure:
         bot._pipeline.outcomes[12345] = "skipped"
         return bot
 
-    async def _run_fanout(self, bot, question, prediction_values: list[float]) -> ResearchWithPredictions:
+    async def _run_fanout(
+        self,
+        bot,
+        question,
+        prediction_values: list[float],
+        *,
+        stack_predictions_mock: AsyncMock | None = None,
+    ) -> ResearchWithPredictions:
         """Run the real _research_and_make_predictions once and return its collection.
 
         Everything outside ensemble-size bookkeeping is stubbed: research, the
@@ -688,6 +708,8 @@ class TestForecastersUsedDisclosure:
             ReasonedPrediction(prediction_value=value, reasoning=f"Model: openrouter/provider/m{i}\nbody")
             for i, value in enumerate(prediction_values)
         ]
+        if stack_predictions_mock is None:
+            stack_predictions_mock = AsyncMock(return_value=0.6)
         with (
             patch.object(
                 bot, "_get_notepad", new=AsyncMock(return_value=MagicMock(total_research_reports_attempted=0))
@@ -703,7 +725,7 @@ class TestForecastersUsedDisclosure:
             ),
             patch("metaculus_bot.stacking_route.extract_disagreement_crux", new=AsyncMock(return_value="the crux")),
             patch("metaculus_bot.stacking_route.run_targeted_search", new=AsyncMock(return_value="targeted research")),
-            patch.object(bot, "_aggregate_predictions", new=AsyncMock(return_value=0.6)),
+            patch.object(bot._pipeline, "stack_predictions", new=stack_predictions_mock),
         ):
             return await bot._research_and_make_predictions(question)
 
@@ -715,11 +737,20 @@ class TestForecastersUsedDisclosure:
         with patch.object(ForecastBot, "_create_unified_explanation", return_value=_BASE_EXPLANATION):
             return bot._create_unified_explanation(question, collections, 0.6, 0.01, 1.0)
 
-    async def _publish_via_pipeline(self, bot, question, prediction_values: list[float]):
+    async def _publish_via_pipeline(
+        self,
+        bot,
+        question,
+        prediction_values: list[float],
+        *,
+        stack_predictions_mock: AsyncMock | None = None,
+    ):
         """The producer path end to end: fan out, then build the comment from what the
         fan-out returned. Returns (collection, comment_text).
         """
-        collection = await self._run_fanout(bot, question, prediction_values)
+        collection = await self._run_fanout(
+            bot, question, prediction_values, stack_predictions_mock=stack_predictions_mock
+        )
         return collection, self._build_comment(bot, question, [collection])
 
     @pytest.mark.asyncio
@@ -731,12 +762,18 @@ class TestForecastersUsedDisclosure:
         """
         bot = _make_bot(AggregationStrategy.CONDITIONAL_STACKING, n_forecasters=3)
         q = _make_binary_question()
+        q.open_time = datetime(2025, 1, 1, tzinfo=UTC)
+        q.scheduled_resolution_time = datetime(2028, 1, 1, tzinfo=UTC)
+        stack_predictions = AsyncMock(return_value=0.6)
         # Binary range 0.75 >> the 0.15 threshold, so stacking fires.
-        collection, comment = await self._publish_via_pipeline(bot, q, [0.10, 0.50, 0.85])
+        collection, comment = await self._publish_via_pipeline(
+            bot, q, [0.10, 0.50, 0.85], stack_predictions_mock=stack_predictions
+        )
 
         assert bot._pipeline.counters.conditional_stacking_triggered_count == 1, (
             "precondition: stacking must have fired"
         )
+        stack_predictions.assert_awaited_once()
         assert len(collection.predictions) == 1, "precondition: stacking collapses the ensemble to one aggregate"
         match = FORECASTERS_USED_MARKER_RE.search(comment)
         assert match is not None
@@ -844,7 +881,7 @@ class TestForecastersUsedDisclosure:
             predictions_per_research_report=3,
             publish_reports_to_metaculus=False,
             aggregation_strategy=AggregationStrategy.MEAN,
-            llms={"default": test_llm, "parser": test_llm, "researcher": test_llm, "summarizer": test_llm},  # type: ignore[arg-type]
+            llms={"default": test_llm, "parser": test_llm, "researcher": test_llm, "summarizer": test_llm},
             is_benchmarking=True,
         )
         assert not bot._forecaster_llms, "precondition: this is the delegated path"
@@ -1872,7 +1909,7 @@ class TestOfflineAssemblySmoke:
                         + f"\n\n    Indented source note from collection {index}."
                         + f"\n\n```text\n    Code block line from collection {index}.\n```"
                         + "\n\n"
-                        + render_findings([], [pending_lead])
+                        + _historical_report(pending_lead)
                         + "\n\n"
                         + diagnostics
                     ),
@@ -2120,21 +2157,7 @@ class TestOfflineAssemblySmoke:
         )
         correction_claim = "The briefing was materially wrong: " + ("x" * COMMENT_CHAR_LIMIT)
         unresolved_source_check = "Confirm the current source still reports the same value."
-        correction = render_findings(
-            [
-                Finding(
-                    claim=correction_claim,
-                    source_url="https://example.invalid/report",
-                    quote="The primary source reports a different value.",
-                    date="2026-10-01",
-                    retrieved_how="read_document",
-                    topic="labor",
-                    discrepancy=True,
-                    verification_tier="snippet",
-                )
-            ],
-            [unresolved_source_check],
-        )
+        correction = _historical_report(unresolved_source_check, correction_claim)
         diagnostics = format_provider_diagnostics_block(
             [
                 ProviderResult(
@@ -2193,7 +2216,7 @@ class TestOfflineAssemblySmoke:
         unresolved_source_check = "Confirm the current source still reports the same value: " + (
             "x" * COMMENT_CHAR_LIMIT
         )
-        research = render_findings([], [unresolved_source_check])
+        research = _historical_report(unresolved_source_check)
         collection = ResearchWithPredictions(
             research_report=research,
             summary_report="Current research summary.",
@@ -2226,21 +2249,7 @@ class TestOfflineAssemblySmoke:
         )
         correction_claim = "The briefing says 7%; the cited source reports 5.2%."
         unresolved_source_check = "Confirm the current source still reports the same value."
-        corrections = render_findings(
-            [
-                Finding(
-                    claim=correction_claim,
-                    source_url="https://example.invalid/report",
-                    quote="The unemployment rate was 5.2%.",
-                    date="2026-10-01",
-                    retrieved_how="read_document",
-                    topic="labor",
-                    discrepancy=True,
-                    verification_tier="snippet",
-                )
-            ],
-            [unresolved_source_check],
-        )
+        corrections = _historical_report(unresolved_source_check, correction_claim)
         diagnostics = format_provider_diagnostics_block(
             [
                 ProviderResult(

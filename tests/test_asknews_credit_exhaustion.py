@@ -7,7 +7,21 @@ from asknews_sdk.errors import APIError
 from metaculus_bot.constants import ASKNEWS_OUT_OF_CREDITS_CODE
 from metaculus_bot.research import providers
 from metaculus_bot.research.agentic import tools
+from metaculus_bot.research.agentic.tool_schemas import _tool_schemas
 from metaculus_bot.research.provider_diagnostics import pop_provider_detail
+
+
+def test_rendered_search_tools_follow_asknews_credit_state(monkeypatch):
+    monkeypatch.setattr(providers, "_ASKNEWS_OUT_OF_CREDITS", False)
+    enabled = {entry["function"]["name"] for entry in _tool_schemas(tools.build_gap_fill_tools("question"))}
+
+    assert {"search_news", "search_web"} <= enabled
+
+    monkeypatch.setattr(providers, "_ASKNEWS_OUT_OF_CREDITS", True)
+    disabled = {entry["function"]["name"] for entry in _tool_schemas(tools.build_gap_fill_tools("question"))}
+
+    assert "search_news" not in disabled
+    assert "search_web" in disabled
 
 
 @pytest.mark.asyncio

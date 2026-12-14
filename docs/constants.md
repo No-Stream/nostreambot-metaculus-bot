@@ -1207,6 +1207,16 @@ The download still uses the shared 5 MiB response cap. An explicit crop can redu
 limits, provided its full source fits the download and decode limits. The normalizer never crops automatically
 or enlarges a small image.
 
+### PYTHON_TIMEOUT_S, PYTHON_DISPATCH_GRACE_S
+
+The child gets its execution time after acquiring the workspace lock. The parent allows
+additional time for process setup and cleanup within the enclosing phase deadline.
+
+### GAP_FILL_IMAGE_TIMEOUT_S, GAP_FILL_IMAGE_RESULT_RESERVE_S
+
+The batch stops waiting for images shortly before the dispatch deadline so it can cancel
+unfinished requests and return completed views in request order.
+
 ### GAP_FILL_IMAGE_MAX_PER_CALL, GAP_FILL_INITIAL_RESOLUTION_IMAGE_MAX
 
 Each image-reading tool call accepts at most four images. The initial resolution-source pass can attach up to
@@ -1219,14 +1229,16 @@ views. Repeated URLs
 or crops that normalize to an already delivered image reuse the existing image ID and do not consume another
 slot.
 
-### GAP_FILL_IMAGE_MAX_LEADS, GAP_FILL_IMAGE_LEADS_MAX_CHARS, GAP_FILL_IMAGE_METADATA_MAX_CHARS
+### GAP_FILL_IMAGE_MAX_LEADS, GAP_FILL_IMAGE_LEADS_MAX_CHARS, GAP_FILL_IMAGE_LEADS_MIN_PAGE_SHARE, GAP_FILL_IMAGE_METADATA_MAX_CHARS
 
-The HTML image-lead scanner keeps at most eight candidate URLs per page, each on a line capped at 1,000
-characters; the aggregate cap is 8,007 characters for eight lines and their separators. Each untrusted alt text
-or figure caption is capped at 160 characters. Unlabelled images need at least 640 declared or responsive pixels
-of width, at least 320 pixels of height when height is declared, and an informative filename; decorative names are
-excluded. The leads are navigation metadata only;
-they do not say the pixels were fetched or inspected.
+The scanner keeps up to eight image URLs per page. Each line can use up to 1,000 characters and the full list
+can use up to 8,007 characters including separators. The scanner limits untrusted alt text and captions to
+160 characters each. Unlabelled images need an informative filename, a declared or responsive width of at
+least 640 pixels and, when specified, a height of at least 320 pixels. The scanner excludes decorative filenames.
+
+Fetch reserves 75% of the available body budget for page text and its continuation marker before adding
+complete image links. Shorter pages leave more space for links. Each link describes an image the researcher
+can inspect separately.
 
 ### GAP_FILL_V2_TOOL_BUDGET_LINE_RESERVE_CHARS
 
@@ -1262,13 +1274,8 @@ can be the host's policy rather than a bad id.
 
 ### GAP_FILL_V2_MAX_TOOL_CALLS
 
-The default cap is 50 calls; the loop permits 55 steps.
-
-Parallel tool calls each count against the cap. Steps are where latency lives, so batching is encouraged rather
-than rationed. Raised with the W2 ambition floor on 2026-07-21: v2 runs 41 to 60 s of the
-`GAP_FILL_V2_WALL_DEADLINE` budget, so the headroom is free. The satisficing problem was ambition rather than
-budget, and with the conclude-gate floor in place the extra slots let the driver dig deeper on the few
-decision-relevant gaps instead of stopping early.
+The research tool budget excludes the private initial forecast. Calls in a batch consume
+individual slots. The researcher receives a remaining-budget update after each batch.
 
 ### GAP_FILL_V2_WALL_DEADLINE
 
@@ -1276,17 +1283,17 @@ The loop wall is bounded further by the remaining per-question research budget.
 
 ### GAP_FILL_V2_CONCLUDE_THRESHOLD
 
-The remaining-time threshold forces conclusion; the tool list stays stable for caching.
+Below this threshold the researcher is asked to finish and further research calls are declined. The tool list stays stable for caching.
 
 ### GAP_FILL_V2_MIN_CONTENT_CHARS
 
 Below this many extracted chars, the fetch ladder escalates plain HTTP to headless-Chromium rendering. It is the
 JS-wall heuristic, consumed by `tools.py`.
 
-### GAP_FILL_V2_MAX_GAPS
+### RESEARCH_FILE_BYTES, RESEARCH_INPUT_BYTES, RESEARCH_WORK_BYTES, PYTHON_MEMORY_BYTES
 
-The maximum ranked gaps registered by `set_research_plan`. The cap drops the least
-forecast-relevant gaps.
+These bound one download, all retained inputs, scratch files and output, and the address
+space of one Python process. See [agentic research](agentic_gap_fill.md) for measurements.
 
 ## Financial Data Provider
 
@@ -1764,5 +1771,4 @@ Sol at twice Terra; `docs/roster_history.md`).
 `CONTINUATION_MAX_STEPS` (6) caps the continuation's model turns: five Python turns plus the answer. Exhausting the
 steps falls back to the single-call forecast inside the unchanged continuation wall (`docs/agentic_gap_fill.md`).
 
-`PEER_FORWARD_IMAGE_MAX` (3) caps the research images forwarded as pixels to the non-continuation forecasters,
-whether Opus picks them in `conclude` or they default to the images cited in image findings.
+All delivered research images go to peers in order, subject to the original image tool limits.
