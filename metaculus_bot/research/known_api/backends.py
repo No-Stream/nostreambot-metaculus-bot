@@ -531,7 +531,7 @@ def _render_matches(matches: list[MarketMatch], venue: str) -> KnownApiResult:
     links = [row.market_url for row in rows if row.market_url]
     return KnownApiResult(
         status="ok",
-        content_markdown=rendering.render_snapshot(snapshot),
+        content_markdown=rendering.render_snapshot(snapshot, rules_char_limit=None),
         source_url=links[0] if links else "",
         links=links,
     )

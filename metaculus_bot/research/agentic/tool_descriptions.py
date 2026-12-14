@@ -28,7 +28,7 @@ SEARCH_WEB_DESCRIPTION = (
     "organizational pages, technical/niche facts, finding a primary source you\n"
     "believe exists. Returns results with URLs and relevant excerpts. Follow up\n"
     "promising results with fetch(url) — excerpts are often not enough to verify\n"
-    "a claim. Use search_news instead for event/news coverage.\n"
+    "a claim.\n"
     'Example: search_web(query="IAEA safeguards report Iran enrichment June 2026 pdf")'
 )
 

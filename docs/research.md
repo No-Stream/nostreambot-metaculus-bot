@@ -2016,11 +2016,12 @@ failure is `error` naming the exception class.
   current-vintage only.
 - `yahoo_history` reads one symbol's adjusted price history through `ts_fetch.fetch_series`
   (yfinance), column in Close/High/Low/Open.
-- `market_snapshot` reads a venue plus market: Kalshi by ticker through the event endpoint falling
-  to the market endpoint, Kalshi free text over a supplied catalogue with zero new requests,
-  Polymarket and Manifold search, and PredictIt from a supplied cached dump; it renders through
-  the prediction-market snapshot renderer. The gap-fill binding supplies neither optional cache,
-  so free-text Kalshi and PredictIt reads decline unless a caller provides those resources.
+- `market_snapshot` looks up Kalshi tickers through the event and market endpoints, searches
+  Polymarket and Manifold, and can read a supplied Kalshi catalogue or PredictIt dump. The
+  research loop supplies neither cache, so free-text Kalshi and PredictIt reads decline.
+  The initial briefing uses short rule excerpts. An explicit lookup includes all rules
+  retrieved from the venue. If the response exceeds the tool limit, the researcher can read
+  the complete snapshot in Python using the local file listed in the result.
 - `edgar` reads a translated EDGAR URL, and declines (returns `None`, so the ladder falls through
   to the page fetch) when `SEC_EDGAR_CONTACT_EMAIL` is unset; a company page renders its filings
   table and an Archives document its extracted text.
