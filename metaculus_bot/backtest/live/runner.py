@@ -97,6 +97,14 @@ class _Run:
             async with self.funds:
                 await self.funds.wait_for(lambda: not self.budget.pending_usd or self.budget.can_afford(estimate))
                 if self.stopped or not self.budget.can_afford(estimate):
+                    if not self.stopped:
+                        logger.warning(
+                            "Budget stop before question %s: its upper-bound estimate $%.2f exceeds what remains of "
+                            "the budget after $%.2f spent",
+                            entry.question_id,
+                            estimate,
+                            self.budget.spent_usd,
+                        )
                     self.stopped = True
                     return
                 qid = entry.question_id
