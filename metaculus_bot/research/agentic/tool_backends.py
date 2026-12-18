@@ -34,8 +34,10 @@ from metaculus_bot.constants import (
     GAP_FILL_V2_READER_MODEL,
     GAP_FILL_V2_READER_THINKING_LEVEL,
     GOOGLE_API_KEY_ENV,
+    RESEARCH_PROTOCOL_BENCH_EVIDENCE_PASSAGE_MAX_CHARS,
 )
 from metaculus_bot.research import providers as research_providers
+from metaculus_bot.research.agentic.types import SourcedText
 from metaculus_bot.research.gemini_client_config import gemini_retry_sleep_allowance_s
 from metaculus_bot.research.url_context_reader import run_url_context_read
 
@@ -123,6 +125,52 @@ def _format_asknews_results(articles: list[Any]) -> str:
     return "\n".join(lines)
 
 
+def _asknews_sourced_texts(articles: list[Any]) -> list[SourcedText]:
+    sourced_texts: list[SourcedText] = []
+    for article in articles:
+        source_url = _stringify(_mapping_or_attrs_get(article, "article_url"))
+        summary = _stringify(_mapping_or_attrs_get(article, "summary"))
+        if source_url and summary:
+            sourced_texts.extend(
+                SourcedText(source_url=source_url, text=paragraph) for paragraph in _bounded_passages(summary)
+            )
+    return sourced_texts
+
+
+def _bounded_passages(text: str) -> list[str]:
+    passages: list[str] = []
+    for paragraph in text.split("\n\n"):
+        if not paragraph.strip():
+            continue
+        if len(paragraph) <= RESEARCH_PROTOCOL_BENCH_EVIDENCE_PASSAGE_MAX_CHARS:
+            passages.append(paragraph)
+            continue
+        for line in paragraph.splitlines():
+            if line.strip() and len(line) <= RESEARCH_PROTOCOL_BENCH_EVIDENCE_PASSAGE_MAX_CHARS:
+                passages.append(line)
+            elif line.strip():
+                passages.extend(_sentence_passages(line))
+    return passages
+
+
+def _sentence_passages(line: str) -> list[str]:
+    boundaries = [match.end() for match in re.finditer(r"(?<=[.!?])\s+", line)] + [len(line)]
+    passages: list[str] = []
+    chunk_start = 0
+    sentence_start = 0
+    for end in boundaries:
+        if end - chunk_start > RESEARCH_PROTOCOL_BENCH_EVIDENCE_PASSAGE_MAX_CHARS:
+            if sentence_start > chunk_start:
+                passages.append(line[chunk_start:sentence_start])
+            chunk_start = sentence_start
+        if end - sentence_start > RESEARCH_PROTOCOL_BENCH_EVIDENCE_PASSAGE_MAX_CHARS:
+            chunk_start = end
+        sentence_start = end
+    if chunk_start < len(line):
+        passages.append(line[chunk_start:])
+    return passages
+
+
 def _format_exa_results(results: list[Any]) -> str:
     if not results:
         return "No Exa results found."
@@ -149,6 +197,26 @@ def _format_exa_results(results: list[Any]) -> str:
         lines.append("")
     lines.pop()
     return "\n".join(lines)
+
+
+def _exa_sourced_texts(results: list[Any]) -> list[SourcedText]:
+    sourced_texts: list[SourcedText] = []
+    for result in results:
+        source_url = _stringify(_mapping_or_attrs_get(result, "url"))
+        highlights_raw = _mapping_or_attrs_get(result, "highlights")
+        if isinstance(highlights_raw, str):
+            highlights = [highlights_raw]
+        elif isinstance(highlights_raw, list):
+            highlights = [_stringify(item) for item in highlights_raw if _stringify(item)]
+        else:
+            highlights = []
+        if source_url:
+            sourced_texts.extend(
+                SourcedText(source_url=source_url, text=highlight)
+                for highlight in highlights
+                if len(highlight) <= RESEARCH_PROTOCOL_BENCH_EVIDENCE_PASSAGE_MAX_CHARS
+            )
+    return sourced_texts
 
 
 def _is_rate_limited_error(exc: BaseException) -> bool:

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import cast
 
-from metaculus_bot.research.agentic.types import ToolOutcome
+from metaculus_bot.research.agentic.types import SourcedText, ToolOutcome
 from metaculus_bot.research.known_api.result import KnownApiResult
 from metaculus_bot.research.resolution_fetch_result import FetchResult, FetchRoute, FetchStatus
 from metaculus_bot.research.workspace import workspace as current_workspace
@@ -31,6 +31,9 @@ def to_tool_outcome(result: KnownApiResult) -> ToolOutcome:
     outcome = ToolOutcome(
         content_markdown=result.content_markdown,
         links=list(result.links),
+        sourced_texts=(
+            [SourcedText(source_url=result.source_url, text=result.content_markdown)] if result.status == "ok" else []
+        ),
         method=KNOWN_API_METHOD,
         status=result.status,
     )

@@ -48,6 +48,7 @@ from metaculus_bot.research import (
 from metaculus_bot.research import providers as research_providers
 from metaculus_bot.research.agentic import fetch_outcomes, local_document, tool_backends
 from metaculus_bot.research.agentic import tools as agentic_tools
+from metaculus_bot.research.agentic.dispatch import format_tool_content
 from metaculus_bot.research.agentic.tool_schemas import _tool_schemas
 from metaculus_bot.research.agentic.types import ToolOutcome
 from metaculus_bot.research.document_text import extract_pdf_text
@@ -74,6 +75,8 @@ from metaculus_bot.research.impersonated_fetch import (
     impersonation_refused,
     reset_impersonation_memo,
 )
+from metaculus_bot.research.known_api.adapters import to_tool_outcome
+from metaculus_bot.research.known_api.result import KnownApiResult
 from metaculus_bot.research.resolution_fetch_result import (
     _NON_OK_FETCH_STATUS,
     FetchResult,
@@ -87,6 +90,11 @@ from tests.asknews_fakes import asknews_error
 from tests.playwright_fakes import FakeChromium, FakePage, FakePlaywrightManager, install_fake_playwright
 from tests.resolution_source_fakes import _escape_config, _fake_render, _impersonated, fake_impersonated_fetch
 from tests.test_document_text import build_text_pdf
+
+
+def _assert_source_metadata_does_not_change_tool_content(tool_name: str, outcome: ToolOutcome) -> None:
+    without_sources = outcome.model_copy(update={"sourced_texts": []})
+    assert format_tool_content(tool_name, outcome, 10_000) == format_tool_content(tool_name, without_sources, 10_000)
 
 
 class _FakeResponse:
@@ -320,7 +328,12 @@ async def test_search_web_happy_path(monkeypatch: pytest.MonkeyPatch) -> None:
                     url="https://example.com/a",
                     published_date="2026-07-15",
                     highlights=["First highlight", "Second highlight"],
-                )
+                ),
+                SimpleNamespace(
+                    title="Second result",
+                    url="https://example.com/b",
+                    highlights=["Third highlight"],
+                ),
             ]
         ),
     )
@@ -332,6 +345,14 @@ async def test_search_web_happy_path(monkeypatch: pytest.MonkeyPatch) -> None:
     assert "Result title" in outcome.content_markdown
     assert "First highlight" in outcome.content_markdown
     assert "Second highlight" in outcome.content_markdown
+    assert "Third highlight" in outcome.content_markdown
+    assert [(source.source_url, source.text) for source in outcome.sourced_texts] == [
+        ("https://example.com/a", "First highlight"),
+        ("https://example.com/a", "Second highlight"),
+        ("https://example.com/b", "Third highlight"),
+    ]
+    assert all(source.text in outcome.content_markdown for source in outcome.sourced_texts)
+    _assert_source_metadata_does_not_change_tool_content("search_web", outcome)
 
 
 class _FakeHttpxAsyncClient:
@@ -490,7 +511,12 @@ async def test_search_news_happy_path_uses_gate_and_semaphore(monkeypatch: pytes
                             "source_id": "reuters",
                             "article_url": "https://example.com/story",
                             "summary": "Short summary.",
-                        }
+                        },
+                        {
+                            "eng_title": "Second article",
+                            "article_url": "https://example.com/second-story",
+                            "summary": "Another summary.",
+                        },
                     ]
                 )
             )
@@ -507,6 +533,24 @@ async def test_search_news_happy_path_uses_gate_and_semaphore(monkeypatch: pytes
     assert semaphore_entered is True
     gate.assert_awaited_once()
     assert "Article title" in outcome.content_markdown
+    assert "Second article" in outcome.content_markdown
+    assert [(source.source_url, source.text) for source in outcome.sourced_texts] == [
+        ("https://example.com/story", "Short summary."),
+        ("https://example.com/second-story", "Another summary."),
+    ]
+    assert all(source.text in outcome.content_markdown for source in outcome.sourced_texts)
+    _assert_source_metadata_does_not_change_tool_content("search_news", outcome)
+
+
+def test_known_api_sources_are_present_only_for_successful_outcomes() -> None:
+    source_url = "https://fred.stlouisfed.org/series/DGS30"
+    content = "Latest observation: 4.85"
+
+    successful = to_tool_outcome(KnownApiResult(status="ok", content_markdown=content, source_url=source_url))
+    failed = to_tool_outcome(KnownApiResult(status="error", content_markdown="request failed", source_url=source_url))
+
+    assert [(source.source_url, source.text) for source in successful.sourced_texts] == [(source_url, content)]
+    assert failed.sourced_texts == []
 
 
 class _FakeAskNewsSdk:
