@@ -40,11 +40,14 @@ from metaculus_bot.credit_telemetry import (
     llm_call_metadata,
     log_role_spend,
     log_run_summary,
+    owner_call_counts,
+    owner_spend_usd,
     plain_llm_key_alias,
     record_llm_call_spend,
     reset_role_spend,
     role_spend_rows,
     run_spend_summary,
+    spend_owner,
 )
 from metaculus_bot.fallback_openrouter import FallbackOpenRouterLlm, build_llm_with_openrouter_fallback
 from metaculus_bot.llm_configs import (
@@ -257,8 +260,8 @@ class TestRoleSpendLedger:
             log_role_spend()
 
         (line,) = _role_lines(caplog)
-        assert "role=" not in line
-        assert "no successful LLM completions" in line
+        spec = next(s for s in MARKER_SPECS if s.name == "credit_role_spend")
+        assert spec.regex.search(line) is None
 
     def test_every_row_parses_under_the_registry_regex(self, caplog) -> None:
         """Seam pin: the emitted line is a data contract with scripts/telemetry/markers.py."""
@@ -530,9 +533,14 @@ class TestRoleSpendTracker:
         llm = build_llm_with_openrouter_fallback("openrouter/openai/gpt-5.6-luna", role="parser", allowed_tries=1)
         assert isinstance(llm, FallbackOpenRouterLlm)
 
-        assert await llm.invoke("hi") == "ok"
+        token = spend_owner.set("42:briefing")
+        try:
+            assert await llm.invoke("hi") == "ok"
+        finally:
+            spend_owner.reset(token)
         await drain_litellm_callbacks()
 
+        assert owner_call_counts("42:briefing") == {"parser": 1}
         (row,) = role_spend_rows()
         # The mock body carries token counts but no OpenRouter usage.cost: counted, dollars unknown, never a zero.
         assert (row.role, row.key_alias, row.calls, row.costed_calls, row.usd) == (
@@ -543,6 +551,52 @@ class TestRoleSpendTracker:
             None,
         )
         assert row.tokens.prompt > 0
+
+    async def test_concurrent_owners_share_role_totals(self) -> None:
+        install_role_spend_tracker()
+        metadata = llm_call_metadata("digest", PERSONAL_KEY_ALIAS)
+
+        async def complete(owner: str, cost: float) -> None:
+            token = spend_owner.set(owner)
+            try:
+                await litellm.acompletion(
+                    model=PARSER_LLM.model,
+                    messages=[{"role": "user", "content": "hi"}],
+                    metadata=metadata.copy(),
+                    mock_response=_response_with_usage(cost=cost),
+                )
+            finally:
+                spend_owner.reset(token)
+
+        await asyncio.gather(complete("42:simple", 0.25), complete("42:rigor", 0.5))
+        await drain_litellm_callbacks()
+        assert owner_spend_usd("42:simple") == 0.25
+        assert owner_spend_usd("42:rigor") == 0.5
+        for arm in ("simple", "rigor"):
+            assert owner_call_counts(f"42:{arm}") == {"digest": 1}
+        (row,) = role_spend_rows()
+        assert (row.calls, row.charged_usd) == (2, 0.75)
+
+    async def test_threaded_callback_charges_owner_for_upstream_only_on_byok(self) -> None:
+        install_role_spend_tracker()
+
+        async def complete() -> None:
+            response = _response_with_usage(cost=0.25, is_byok=True, cost_details={"upstream_inference_cost": 0.5})
+            await litellm.acompletion(
+                model=PARSER_LLM.model,
+                messages=[{"role": "user", "content": "hi"}],
+                metadata=llm_call_metadata("digest", PERSONAL_KEY_ALIAS),
+                mock_response=response,
+            )
+            await drain_litellm_callbacks()
+
+        token = spend_owner.set("42:rigor")
+        try:
+            await asyncio.to_thread(asyncio.run, complete())
+        finally:
+            spend_owner.reset(token)
+        assert owner_spend_usd("42:rigor") == 0.75
+        assert owner_call_counts("42:rigor") == {"digest": 1}
 
     async def test_drain_is_bounded_and_a_no_op_with_no_pending_callbacks(self) -> None:
         """cli.main's finally must never stall on telemetry; with nothing queued this returns

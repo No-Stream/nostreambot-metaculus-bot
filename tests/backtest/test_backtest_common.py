@@ -10,7 +10,7 @@ from forecasting_tools import BinaryQuestion, MultipleChoiceQuestion, NumericQue
 
 from metaculus_bot import prompts
 from metaculus_bot.backtest.prompting import prompt_clock
-from metaculus_bot.backtest.reply_scoring import score_reply
+from metaculus_bot.backtest.reply_scoring import extract_reply, score_extracted, score_reply
 from metaculus_bot.numeric.config import STANDARD_PERCENTILES
 
 
@@ -57,6 +57,8 @@ def test_numeric_score_carries_the_cdf_and_the_stated_percentiles() -> None:
     )
 
     scored = asyncio.run(score_reply(question, 100.0, reply, _parser(), model_name="test/model"))
+    extracted = asyncio.run(extract_reply(question, reply, _parser(), model_name="test/model"))
+    assert score_extracted(extracted, question, 100.0) == scored
 
     assert scored.cdf is not None
     assert scored.stated_percentiles is not None
@@ -74,7 +76,11 @@ def test_binary_and_mc_scores_leave_the_new_fields_empty() -> None:
     mc_reply = '```json\n{"question_type":"multiple_choice","option_probs":{"A":0.7,"B":0.3}}\n```'
 
     binary_score = asyncio.run(score_reply(binary, True, binary_reply, _parser(), model_name="test/model"))
+    extracted = asyncio.run(extract_reply(binary, binary_reply, _parser(), model_name="test/model"))
+    assert score_extracted(extracted, binary, True) == binary_score
     mc_score = asyncio.run(score_reply(mc, "A", mc_reply, _parser(), model_name="test/model"))
+    extracted = asyncio.run(extract_reply(mc, mc_reply, _parser(), model_name="test/model"))
+    assert score_extracted(extracted, mc, "A") == mc_score
 
     assert binary_score.cdf is None
     assert binary_score.stated_percentiles is None

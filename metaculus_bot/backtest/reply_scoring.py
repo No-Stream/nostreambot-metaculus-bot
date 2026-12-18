@@ -32,6 +32,9 @@ from metaculus_bot.scoring_common import binary_log_score, mc_log_score, numeric
 
 Resolution = bool | float | OutOfBoundsResolution | str
 
+STATUS_FORECAST_EXTRACTED = "forecast_extracted"
+STATUS_SESSION_FAILED = "session_failed"
+STATUS_BRIEFING_DONE = "briefing_done"
 STATUS_SCORED = "scored"
 STATUS_EXTRACTION_FAILED = "extraction_failed"
 STATUS_BUILD_FAILED = "build_failed"
@@ -151,32 +154,32 @@ class Scored:
     discrete_vote: bool | None = None
 
 
-async def _score_binary_reply(
-    question: BinaryQuestion, outcome: bool, text: str, parser_llm: GeneralLlm, *, model_name: str
-) -> Scored:
-    result = await binary_prediction_from_reply(question, text, parser_llm, model_name=model_name)
-    return Scored(binary_log_score(result.prediction, outcome), result.prediction, result.rung, result.block_present)
+@dataclass(frozen=True)
+class Extracted:
+    forecast: Any
+    rung: str
+    block_present: bool
+    cdf: list[float] | None = None
+    stated_percentiles: list[list[float]] | None = None
+    discrete_vote: bool | None = None
 
 
-async def _score_mc_reply(
-    question: MultipleChoiceQuestion, correct: str, text: str, parser_llm: GeneralLlm, *, model_name: str
-) -> Scored:
-    result = await mc_prediction_from_reply(question, text, parser_llm, model_name=model_name)
-    vector = option_vector(result.prediction)
-    return Scored(score_mc(vector, question.options, correct), vector, result.rung, result.block_present)
-
-
-async def _score_numeric_reply(
-    question: NumericQuestion,
-    resolution: float | OutOfBoundsResolution,
+async def extract_reply(
+    question: MetaculusQuestion,
     text: str,
     parser_llm: GeneralLlm,
     *,
     model_name: str,
-    resolve_discrete_vote: bool,
-) -> Scored:
-    """The ``forecast`` recorded is the distribution's own declaration: the sanitized percentiles on the
-    201-point grid, the value-axis CDF on a coarser one (``numeric.pipeline._build_discrete_distribution``)."""
+    resolve_discrete_vote: bool = False,
+) -> Extracted:
+    """Run the production ladder and guarded distribution build before the outcome is known."""
+    if isinstance(question, BinaryQuestion):
+        binary = await binary_prediction_from_reply(question, text, parser_llm, model_name=model_name)
+        return Extracted(binary.prediction, binary.rung, binary.block_present)
+    if isinstance(question, MultipleChoiceQuestion):
+        ballot = await mc_prediction_from_reply(question, text, parser_llm, model_name=model_name)
+        return Extracted(option_vector(ballot.prediction), ballot.rung, ballot.block_present)
+    assert isinstance(question, NumericQuestion)
     vote = (
         await extract_discrete_vote(text, parser_llm, model_name=model_name, qid=question.id_of_question)
         if resolve_discrete_vote
@@ -186,15 +189,23 @@ async def _score_numeric_reply(
     cdf = [float(point.percentile) for point in result.prediction.get_cdf()]
     declared = [[float(p.percentile), float(p.value)] for p in result.prediction.declared_percentiles]
     stated_percentiles = [[float(point.percentile), float(point.value)] for point in result.stated_percentiles]
-    return Scored(
-        score_numeric(cdf, question, resolution),
-        declared,
-        result.rung,
-        result.block_present,
-        cdf,
-        stated_percentiles,
-        vote,
-    )
+    return Extracted(declared, result.rung, result.block_present, cdf, stated_percentiles, vote)
+
+
+def score_extracted(extracted: Extracted, question: MetaculusQuestion, resolution: Resolution) -> Scored:
+    """Score the published probability, ballot or CDF without consulting the reply."""
+    if isinstance(question, BinaryQuestion):
+        assert isinstance(resolution, bool)
+        score = binary_log_score(extracted.forecast, resolution)
+    elif isinstance(question, MultipleChoiceQuestion):
+        assert isinstance(resolution, str)
+        score = score_mc(extracted.forecast, question.options, resolution)
+    else:
+        assert isinstance(question, NumericQuestion)
+        assert not isinstance(resolution, (bool, str))
+        assert extracted.cdf is not None
+        score = score_numeric(extracted.cdf, question, resolution)
+    return Scored(score, **vars(extracted))
 
 
 async def score_reply(
@@ -212,14 +223,7 @@ async def score_reply(
     ``ValueError`` when the sanitizer or the CDF build rejects the declaration; the caller records each as a
     row status.
     """
-    if isinstance(question, BinaryQuestion):
-        assert isinstance(resolution, bool)
-        return await _score_binary_reply(question, resolution, text, parser_llm, model_name=model_name)
-    if isinstance(question, MultipleChoiceQuestion):
-        assert isinstance(resolution, str)
-        return await _score_mc_reply(question, resolution, text, parser_llm, model_name=model_name)
-    assert isinstance(question, NumericQuestion)
-    assert not isinstance(resolution, (bool, str))
-    return await _score_numeric_reply(
-        question, resolution, text, parser_llm, model_name=model_name, resolve_discrete_vote=resolve_discrete_vote
+    extracted = await extract_reply(
+        question, text, parser_llm, model_name=model_name, resolve_discrete_vote=resolve_discrete_vote
     )
+    return score_extracted(extracted, question, resolution)

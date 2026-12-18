@@ -48,3 +48,11 @@ class Experiment:
     default_comparisons: tuple[tuple[str, str], ...]
     write_report: Callable[[ReportInputs], None]
     report_seed: int = BACKTEST_REPORT_PROMPT_TRIM_SEED
+
+
+@dataclass(frozen=True)
+class LiveExperiment:
+    name: str
+    arms: tuple[str, ...]
+    model_label: str
+    write_report: Callable[[ReportInputs], None]
