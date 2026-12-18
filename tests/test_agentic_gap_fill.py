@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 from datetime import UTC, datetime
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -23,9 +24,14 @@ from metaculus_bot.constants import (
     GAP_FILL_V2_RESEARCH_MARGIN_S,
 )
 from metaculus_bot.numeric.pmf_grid import pmf_grid
+from metaculus_bot.research import agentic_gap_fill
 from metaculus_bot.research.agentic import run_agentic_loop as _real_run_agentic_loop
 from metaculus_bot.research.agentic.types import LoopTelemetry, ToolOutcome, ToolSpec
-from metaculus_bot.research.agentic_gap_fill import GapFillResult, run_gap_fill_v2, selected_loop_config
+from metaculus_bot.research.agentic_gap_fill import (
+    GapFillResult,
+    run_gap_fill_v2,
+    selected_loop_config,
+)
 from metaculus_bot.research.orchestrator import ResearchOrchestrator
 from metaculus_bot.research.persistence import ResearchPersistenceWriter
 from tests.agentic_fakes import FakeLlm
@@ -308,6 +314,36 @@ class TestRunGapFillV2Seam:
         assert tool_names == ["private_forecast", "fetch"]
         assert payload["transcript"][-1]["role"] == "assistant"
         assert payload["transcript"][-1]["content"]
+
+
+class TestBuildLoopInputs:
+    @pytest.mark.parametrize(
+        "question_factory",
+        [
+            make_real_binary_question,
+            make_real_mc_question,
+            make_real_numeric_question,
+            lambda: make_count_question(4).model_copy(
+                update={
+                    "open_time": datetime(2026, 1, 1, tzinfo=UTC),
+                    "scheduled_resolution_time": datetime(2026, 12, 31, tzinfo=UTC),
+                }
+            ),
+            make_real_date_question,
+        ],
+        ids=["binary", "multiple-choice", "numeric", "discrete", "date"],
+    )
+    def test_renders_supported_question_types_without_template_fields(self, question_factory):
+        question = question_factory()
+        bundle = "Briefing text from the provider stage."
+
+        inputs = agentic_gap_fill.build_loop_inputs(question, bundle, today="2026-12-18")
+
+        assert inputs.system_prompt
+        assert inputs.user_brief
+        assert bundle in inputs.user_brief
+        assert re.search(r"\{[A-Za-z_][A-Za-z0-9_]*\}", inputs.system_prompt + inputs.user_brief) is None
+        assert inputs.question_ref == question.page_url or inputs.question_ref == str(question.id_of_question)
 
 
 @pytest.fixture
