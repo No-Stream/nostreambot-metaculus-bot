@@ -9,6 +9,7 @@ from typing import Any
 from metaculus_bot.research.agentic.types import (
     LoopConfig,
     LoopTelemetry,
+    ToolOutcome,
 )
 from metaculus_bot.research.image_assets import ImageView
 
@@ -24,8 +25,7 @@ class _LoopState:
     seen_tool_calls: set[tuple[str, str]] = field(default_factory=set)
     log_prefix: str = ""
     fallback_config: bool = False
-    # Pixel identity is the attachment identity; sources retain every URL alias
-    # that produced those pixels without attaching the image more than once.
+    # Attach identical pixels once while retaining every source URL.
     image_views_by_id: dict[str, ImageView] = field(default_factory=dict)
     image_sources_by_id: dict[str, set[str]] = field(default_factory=dict)
     image_observations_by_id: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
@@ -46,6 +46,8 @@ class _ToolExecutionResult:
     content: str
     method: str = ""
     image_views: list[ImageView] = field(default_factory=list)
+    outcome: ToolOutcome | None = None
+    arguments: dict[str, Any] | None = None
 
 
 def _get_field(value: Any, field: str) -> Any:
@@ -151,15 +153,4 @@ def _must_conclude(state: _LoopState, config: LoopConfig, now: Callable[[], floa
         _remaining_s(state, now) < config.conclude_threshold_s
         or state.telemetry.tool_calls >= config.max_tool_calls
         or state.telemetry.steps >= config.max_steps - 1
-    )
-
-
-def _budget_line(state: _LoopState, config: LoopConfig, now: Callable[[], float]) -> str:
-    remaining = int(_remaining_s(state, now))
-    if _must_conclude(state, config, now):
-        return f"\n[budget: {remaining}s remaining — finish with your report now]"
-    return (
-        f"\n[budget: {remaining}s remaining, "
-        f"{state.telemetry.tool_calls}/{config.max_tool_calls} tool calls used, "
-        f"{state.telemetry.steps}/{config.max_steps} turns used]"
     )

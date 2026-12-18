@@ -155,3 +155,6 @@ class LoopResult:
     # Every distinct byte-free source/crop observation, even when multiple inputs normalize to one PNG.
     image_observations: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     initial_files: str = ""
+    pre_research_forecast: dict[str, Any] | None = None
+    protocol_archive: dict[str, Any] = field(default_factory=dict)
+    raw_messages: list[dict[str, Any]] = field(default_factory=list)
