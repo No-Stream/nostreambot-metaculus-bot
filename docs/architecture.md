@@ -266,6 +266,17 @@ After first-pass research, an Opus driver runs a bounded research loop with sear
 fetch, document, image and Python tools. It appends findings and supplies its visible
 transcript to the other members. See [agentic_gap_fill.md](agentic_gap_fill.md).
 
+`run_agentic_loop` receives a `ResearchProtocol` that owns the offered tool schemas,
+call admission, text-only turn handling, stop condition, budget line, finalization
+and protocol archive. Its default is `SimpleProtocol`, which keeps the production
+research behavior. The interface lives in `research/agentic/protocol.py` and does
+not import the backtest package. The research protocol bench injects `RigorProtocol`
+from `backtest/live/rigor/` through the same loop. The live
+runner takes one briefing snapshot per question, runs both arms with isolated
+workspaces and caches, continues each session into a forecast, and writes rows and
+traces to a prospective backtest run directory. It does not publish. Resolutions
+can be refreshed later and stored forecasts scored without a new model call.
+
 The orchestrator also builds a provider-diagnostics block that is deliberately
 withheld from the forecaster-facing text (so it never pollutes prompts) but is
 re-attached to the published comment later. This is the "diagnostics seam": the
@@ -1181,7 +1192,7 @@ Explain the cycle beside the `# noqa: PLC0415` exemption.
 | Model roster (source of truth) | `metaculus_bot/llm_configs.py` |
 | Prompts | `metaculus_bot/prompts.py` |
 | Constants / thresholds / env flags | `metaculus_bot/constants.py` |
-| Offline backtests (one CLI, `make backtest`; never imported by the live pipeline) | `metaculus_bot/backtest/`: `cli.py` (subcommands `manifest`, `plan`, `run`, `report`, `analyze`, `convert-legacy`), `manifest.py` (frozen question set and archived research), `experiment.py` (`Arm`, `Experiment`), `experiments/` (`production`, `prompt_trim`, `cross_pollination`, `section_strip`), `runner.py` (rounds in dependency order, resume), `estimate.py` (pre-flight cost), `spend.py` (`InvocationBudget`), `model_call.py` and `batch_call.py` (sync and Batch API calls), `run_dir.py` (`calls.jsonl`, `run.json`, the run lock), `reply_scoring.py`, `ensemble.py`, `report.py` (the arm-versus-arm and single-arm reports), `analysis/` (offline member and ensemble analysis and viewer), `legacy.py` (conversion of old bench run directories) |
+| Offline backtests and the live research protocol bench (one CLI, `make backtest`; bench code is not imported by the live pipeline) | `metaculus_bot/backtest/`: `cli.py` (subcommands `manifest`, `plan`, `run`, `live-manifest`, `live-plan`, `live-run`, `refresh-resolutions`, `report`, `analyze`, `convert-legacy`), `live/` (briefing, isolated sessions, paired runner, estimate, resolution refresh, report, traces and the rigor protocol used by the research bench), `manifest.py` (frozen question set and archived research), `experiment.py` (`Arm`, `Experiment`, `LiveExperiment`), `experiments/` (production and replay experiments), `runner.py` (replay rounds in dependency order and resume), `estimate.py` (replay pre-flight cost), `spend.py` (`InvocationBudget`), `model_call.py` and `batch_call.py` (sync and Batch API calls), `run_dir.py` (`calls.jsonl`, `run.json`, the run lock), `reply_scoring.py`, `ensemble.py`, `report.py`, `analysis/` (offline member and ensemble analysis and viewer), `legacy.py` (conversion of old bench run directories) |
 | Offline trace review (index builder and Streamlit app; never imported by the live pipeline) | `metaculus_bot/trace_review/` (`build.py`, `sources.py`, `views.py`); see [trace_review.md](trace_review.md) |
 
 ## Related docs

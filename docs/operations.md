@@ -2223,9 +2223,90 @@ outcomes. It runs no research. Each question's research text comes from the rese
 when it forecast that question. The runner scores each reply with the Metaculus log score as it arrives, and the report
 converts score differences to spot-peer points with `baseline_to_peer_factor` (`metaculus_bot/scoring_common.py`). All
 backtest code lives in `metaculus_bot/backtest/` and runs through one command, `make backtest ARGS="<subcommand> ..."`,
-which is `uv run python -m metaculus_bot.backtest`. Only the `run` subcommand calls models and spends money (see "Cost
-discipline" above); `manifest` reads the Metaculus API, and `plan`, `report` and `convert-legacy` read and write local
-files only.
+which is `uv run python -m metaculus_bot.backtest`. The `run` and `live-run` subcommands call models and spend money
+(see "Cost discipline" above). `manifest`, `live-manifest` and `refresh-resolutions` read the Metaculus API;
+`plan`, `live-plan`, `report`, `analyze` and `convert-legacy` read and write local files only.
+
+### Live research protocol bench
+
+The `research_protocol` live experiment compares the production simple protocol with the restored Dec 11 rigor
+protocol on the same current research harness. It creates one briefing per question, runs both research sessions on
+isolated workspaces and caches, and continues each session into a forecast. After `live-manifest` creates the
+prospective manifest, `live-run` writes session traces and ordinary call rows into the backtest run directory. It
+publishes nothing. The rigor implementation lives under `metaculus_bot/backtest/live/rigor/`; production uses
+`SimpleProtocol`.
+
+Create the manifest, then price the run:
+
+```bash
+make backtest ARGS="live-manifest --run-dir <dir> --questions <question ids>"
+make backtest ARGS="live-plan --run-dir <dir> --experiment research_protocol --effort high"
+```
+
+`live-manifest` freezes the fetched question text, bounds, options and resolution fields alongside the archived
+question record. It refuses to replace an existing manifest. Its questions may be unresolved. `live-plan` reads the
+manifest and saved rows locally. It reports OpenRouter spend assumptions, remaining spend by question and the maximum
+counts for provider calls whose prices are not reported. Its dollar total does not price those provider calls.
+
+After separate approval for that invocation, run the experiment with the quoted budget:
+
+```bash
+make backtest ARGS="live-run --run-dir <dir> --experiment research_protocol --effort high --budget-usd <X> --i-accept-spend --question-concurrency 1"
+```
+
+The run uses production key routing and the per-invocation budget covers reported OpenRouter spend. AskNews, Exa and
+Gemini calls are counted by owner but have no price in the estimate. A later invocation needs its own approval and
+budget. The runner resumes saved briefings and completed arms from the run directory.
+
+When questions resolve, refresh them and score the stored forecasts without another parser call:
+
+```bash
+make backtest ARGS="refresh-resolutions --run-dir <dir>"
+make backtest ARGS="report --run-dir <dir> --experiment research_protocol"
+```
+
+`refresh-resolutions` reads current resolutions from Metaculus and scores forecasts already extracted on run day.
+The report includes process measures as soon as sessions finish and leaves accuracy pending until resolved rows exist.
+`live-manifest`, `live-plan` and `refresh-resolutions` make no model or research-provider calls.
+
+A run directory contains:
+
+```text
+manifest.json  run.json  run.log  calls.jsonl
+briefings/<qid>/briefing.json  briefing.md  workspace/  images/
+sessions/<qid>/<arm>/messages.json  llm_calls.jsonl  tool_events.jsonl
+sessions/<qid>/<arm>/trace.md  summary.json  peer_inputs.json
+sessions/<qid>/rigor/findings.md  protocol_archive.json
+```
+
+`messages.json` retains the research and forecast conversation. `trace.md` renders it for review; `llm_calls.jsonl`
+records completion usage and charges; `tool_events.jsonl` records executed tool calls; `summary.json` records the
+session result and counters. `peer_inputs.json` saves the inputs the independent forecasters would read.
+
+The rigor prompt starts from the Dec 11 driver prompt, with these changes for the current harness:
+
+- The text finding instruction names the inline `[ev_N]` marker and tells the model to cite `ev_N`, matching the
+  numbered evidence delivered by the rigor adapter.
+- The instruction to shrink a finding's support to a total character limit is removed because the per-finding cap was
+  removed. Each evidence passage still has its own character bound.
+- The `run_python` description says `input_files` is optional for computation but required for citable computed
+  findings, and uses file paths delivered by the current workspace.
+- The private question-type brief builder is removed. Both arms use production's `build_user_brief`.
+
+The rigor validator also accepts a likelihood term in a claim when it is quoted or when the term and one surrounding
+word on each side appear verbatim in cited support. Unsupported matches are still rejected.
+
+The method-to-tier mapping used by the rigor evidence gate is:
+
+| Methods | Tier |
+|---|---|
+| `search`, `news` | `snippet` |
+| `document`, `rendered`, `plain`, `impersonate`, `wayback`, `derived_api`, `cache`, `pdf_local`, `digest_local`, `bm25_candidate`, `llm_extractive`, `known_api`, `image_local`, `run_python`, `local` | `fetched` |
+| `local_navigation`, `internal`, `blocked`, `error`, and unmapped methods | No tier |
+
+Computed evidence is weaker than in the Dec 11 implementation: the current Python interpreter persists across calls, so
+declared `input_files` do not prove that code read only those files. Provider calls without reported prices also remain
+outside the dollar estimate. These limits are included in the bench report.
 
 ### Experiments and arms
 
