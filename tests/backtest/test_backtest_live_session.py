@@ -1,0 +1,103 @@
+import json
+import time
+from pathlib import Path
+from unittest.mock import AsyncMock, Mock
+
+import openai
+import pytest
+from forecasting_tools import BinaryQuestion
+from litellm import ModelResponse, Usage
+
+from metaculus_bot.backtest.experiments.research_protocol import RESEARCH_PROTOCOL
+from metaculus_bot.backtest.live.briefing import gather_and_snapshot
+from metaculus_bot.backtest.live.session import LiveDeps, LiveOptions, run_session
+from metaculus_bot.backtest.reply_scoring import STATUS_FORECAST_EXTRACTED, STATUS_SESSION_FAILED
+from metaculus_bot.constants import CONTINUATION_MAX_STEPS
+from metaculus_bot.research.agentic.types import LoopResult, LoopTelemetry, ToolOutcome
+from metaculus_bot.research.orchestrator import Briefing
+from tests.agentic_fakes import FakeLlm, prior_call, response, tool_call
+from tests.backtest.backtest_fakes import _question, first_reply
+
+
+class TestLiveSession:
+    @pytest.fixture
+    async def run(self, tmp_path: Path):
+        question = _question(1, 2, "binary", "Title")
+        assert isinstance(question, BinaryQuestion)
+        gather = AsyncMock(return_value=Briefing("data", [], None, [], []))
+        snapshot = await gather_and_snapshot(question, tmp_path / "brief", gather=gather)
+
+        async def execute(script):
+            deps = LiveDeps(gather, lambda *a, **kw: [], lambda config: FakeLlm(script), Mock(), time.monotonic)
+            return await run_session(
+                question,
+                snapshot,
+                "simple",
+                deps=deps,
+                options=LiveOptions(RESEARCH_PROTOCOL, None, "low", 100, 1),
+                directory=tmp_path,
+            )
+
+        return execute
+
+    async def test_trace(self, run, tmp_path):
+        reply = first_reply("binary", "final")
+        result = await run([response(tool_calls=[prior_call()]), response("report"), response(reply)])
+        assert result.final_row.status == result.pre_row.status == STATUS_FORECAST_EXTRACTED
+        assert result.final_row.forecast == 0.4
+        assert result.pre_row.forecast == 0.375
+        assert json.loads((tmp_path / "messages.json").read_text())[-1]["content"] == reply
+        assert len((tmp_path / "llm_calls.jsonl").read_text().splitlines()) == 3
+        for file in ("tool_events.jsonl", "summary.json", "peer_inputs.json", "trace.md"):
+            assert (tmp_path / file).is_file()
+
+    @pytest.mark.parametrize(
+        ("script", "cause"),
+        [
+            ([{"choices": [{"message": {"content": "no"}, "finish_reason": "refusal"}]}], "refusal"),
+            ([response("report"), response("")], "empty_continuation"),
+            ([response("report"), TimeoutError()], "continuation_timeout"),
+            ([response("report"), openai.OpenAIError("failed")], "OpenAIError('failed')"),
+            (
+                [response("report")] + [response(tool_calls=[tool_call("id", "fetch")])] * CONTINUATION_MAX_STEPS,
+                "continuation_step_exhausted",
+            ),
+        ],
+    )
+    async def test_failure(self, run, script, cause):
+        result = await run(script)
+        assert result.final_row.status == STATUS_SESSION_FAILED
+        assert result.final_row.extra["failure_cause"] == cause
+        assert result.pre_row.error == "no_pre_forecast"
+
+    async def test_bug_propagates(self, run):
+        with pytest.raises(AssertionError):
+            await run([response("report"), AssertionError()])
+
+    async def test_no_context(self, run, monkeypatch):
+        monkeypatch.setattr(
+            "metaculus_bot.backtest.live.session.run_agentic_loop",
+            AsyncMock(return_value=LoopResult("", LoopTelemetry(deadline_hit=True), [])),
+        )
+        result = await run([])
+        assert result.final_row.status == STATUS_SESSION_FAILED
+        assert result.final_row.error == "no_continuation_context"
+
+    async def test_continuation_python_and_cost(self, run, monkeypatch, tmp_path):
+        python = AsyncMock(return_value=ToolOutcome(content_markdown="42", method="python"))
+        monkeypatch.setattr("metaculus_bot.forecaster.python_tool.run_python", python)
+
+        def paid(text):
+            return ModelResponse(
+                choices=[{"message": {"role": "assistant", "content": text}}],
+                usage=Usage(cost=0.25, prompt_tokens=2, completion_tokens=1),
+            )
+
+        call = tool_call("calc", "run_python", {"code": "print(42)", "input_files": ["source"]})
+        result = await run([paid("done"), response(tool_calls=[call]), paid(first_reply("binary", "final"))])
+        assert result.final_row.cost_usd == pytest.approx(0.5)
+        assert python.await_args is not None
+        assert "input_files" not in python.await_args.kwargs
+        messages = json.loads((tmp_path / "messages.json").read_text())
+        assert messages[-2]["tool_call_id"] == "calc"
+        assert json.loads(messages[-3]["tool_calls"][0]["function"]["arguments"])["input_files"] == ["source"]

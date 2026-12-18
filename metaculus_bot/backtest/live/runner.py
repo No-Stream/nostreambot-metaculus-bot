@@ -1,0 +1,187 @@
+"""Run prospective research pairs with a shared briefing and independent sessions."""
+
+import asyncio
+import logging
+import random
+import time
+from collections import Counter
+from collections.abc import Coroutine
+from dataclasses import asdict
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, cast
+
+from metaculus_bot.backtest.experiments.research_protocol import BRIEFING_ARM
+from metaculus_bot.backtest.live.briefing import gather_and_snapshot, production_gather
+from metaculus_bot.backtest.live.estimate import estimate_live
+from metaculus_bot.backtest.live.manifest import live_question
+from metaculus_bot.backtest.live.session import LiveDeps, LiveOptions, run_session
+from metaculus_bot.backtest.live.trace import install_key_tracker
+from metaculus_bot.backtest.manifest import Manifest, ManifestQuestion, load_manifest
+from metaculus_bot.backtest.models import model_by_label
+from metaculus_bot.backtest.reply_scoring import STATUS_BRIEFING_DONE, STATUS_SESSION_FAILED
+from metaculus_bot.backtest.run_dir import (
+    CallRow,
+    RunLock,
+    append_row,
+    load_rows,
+    read_run_meta,
+    run_logging,
+    write_run_meta,
+)
+from metaculus_bot.backtest.spend import InvocationBudget, build_parser_llm, parser_ledger_usd
+from metaculus_bot.config import load_environment
+from metaculus_bot.constants import RESEARCH_PROTOCOL_BENCH_ORDER_SEED
+from metaculus_bot.credit_telemetry import install_role_spend_tracker
+from metaculus_bot.research.agentic import build_gap_fill_tools
+from metaculus_bot.research.agentic.driver_prompt import SupportedQuestion
+from metaculus_bot.research.agentic.llm import build_default_llm_call
+from metaculus_bot.research.production_flags import apply_production_research_flags
+
+logger = logging.getLogger(__name__)
+
+
+def _production() -> LiveDeps:
+    load_environment()
+    apply_production_research_flags()
+    return LiveDeps(production_gather, build_gap_fill_tools, build_default_llm_call, build_parser_llm, time.monotonic)
+
+
+def _prepare(directory: Path, manifest: Manifest, options: LiveOptions, rows: list[CallRow]) -> dict[str, Any]:
+    meta = read_run_meta(directory)
+    if rows and (meta["effort"] != options.effort or meta["experiment"] != options.experiment.name):
+        raise ValueError("Cannot change effort or experiment after spending")
+    if "question_order" not in meta:
+        order = [entry.question_id for entry in manifest.questions]
+        random.Random(RESEARCH_PROTOCOL_BENCH_ORDER_SEED).shuffle(order)  # noqa: S311 - reproducible question order
+        meta["question_order"] = order
+    if set(meta["question_order"]) != {entry.question_id for entry in manifest.questions}:
+        raise ValueError("Manifest question IDs changed")
+    model = asdict(model_by_label(options.experiment.model_label))
+    model["reasoning"] = {"effort": options.effort}
+    meta.update(label=directory.name, experiment=options.experiment.name, effort=options.effort, model=model)
+    write_run_meta(directory, meta)
+    return meta
+
+
+async def _together(*coroutines: Coroutine[Any, Any, None]) -> None:
+    tasks = [asyncio.create_task(coro) for coro in coroutines]
+    try:
+        await asyncio.gather(*tasks)
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
+class _Run:
+    def __init__(self, directory: Path, options: LiveOptions, deps: LiveDeps):
+        self.directory = directory
+        self.path = directory / "calls.jsonl"
+        self.options = options
+        self.deps = deps
+        self.budget = InvocationBudget(options.budget_usd, parser_start_usd=parser_ledger_usd())
+        self.limit = asyncio.Semaphore(options.question_concurrency)
+        self.funds = asyncio.Condition()
+        self.stopped = False
+        self.saved = {(row.question_id, row.arm): row for row in load_rows(self.path)}
+
+    def charge(self, qid: int, cost: float) -> None:
+        self.budget.spent_usd += cost
+        # Session costs already include the parser ledger.
+        self.budget.parser_start_usd = parser_ledger_usd()
+        self.budget.pending_usd[str(qid)] = max(0, self.budget.pending_usd[str(qid)] - cost)
+
+    async def question(self, entry: ManifestQuestion, estimate: float) -> None:
+        async with self.limit:
+            async with self.funds:
+                await self.funds.wait_for(lambda: not self.budget.pending_usd or self.budget.can_afford(estimate))
+                if self.stopped or not self.budget.can_afford(estimate):
+                    self.stopped = True
+                    return
+                qid = entry.question_id
+                self.budget.pending_usd[str(qid)] = estimate
+            await self.pair(entry)
+            async with self.funds:
+                del self.budget.pending_usd[str(qid)]
+                self.funds.notify_all()
+
+    async def pair(self, entry: ManifestQuestion) -> None:
+        qid = entry.question_id
+        question = cast(SupportedQuestion, live_question(entry))
+        directory = self.directory / "briefings" / str(qid)
+        existing = (directory / "briefing.json").exists()
+        if (qid, BRIEFING_ARM) in self.saved and not existing:
+            raise ValueError(f"Missing saved briefing for {qid}")
+        snapshot = await gather_and_snapshot(question, directory, gather=self.deps.gather)
+        if (qid, BRIEFING_ARM) not in self.saved:
+            row = CallRow(
+                qid,
+                entry.qtype,
+                BRIEFING_ARM,
+                self.options.experiment.model_label,
+                1,
+                STATUS_BRIEFING_DONE,
+                "",
+                started_utc=snapshot.started_utc,
+                finished_utc=snapshot.finished_utc,
+                cost_usd=snapshot.spend_usd,
+                extra={**snapshot.flags(), "unpriced_calls": snapshot.unpriced_calls},
+            )
+            append_row(self.path, row)
+            if not existing:
+                self.charge(qid, snapshot.spend_usd)
+        arms = self.options.experiment.arms
+        starts = {arm: self.saved[qid, arm].started_utc for arm in arms if (qid, arm) in self.saved}
+        previous = tuple(starts)
+
+        async def session(arm: str) -> None:
+            starts[arm] = datetime.now(UTC).isoformat()
+            result = await run_session(
+                question,
+                snapshot,
+                arm,
+                deps=self.deps,
+                options=self.options,
+                directory=self.directory / "sessions" / str(qid) / arm,
+            )
+            final = result.final_row
+            final.extra.update(resumed=bool(previous), pair_start_times=starts)
+            self.charge(qid, final.cost_usd or 0.0)
+            append_row(self.path, result.pre_row)
+            append_row(self.path, final)
+            self.saved[qid, arm] = final
+
+        await _together(*(session(arm) for arm in arms if arm not in starts))
+        for arm in previous:
+            final = self.saved[qid, arm]
+            final.extra.update(resumed=bool(previous), pair_start_times=starts)
+            append_row(self.path, final)
+
+
+async def run_live(run_dir: Path, options: LiveOptions, *, deps: LiveDeps | None = None) -> int:
+    if options.question_concurrency < 1:
+        raise ValueError("Question concurrency must be positive")
+    with RunLock(run_dir), run_logging(run_dir):
+        manifest = load_manifest(run_dir / "manifest.json")
+        install_role_spend_tracker()
+        install_key_tracker()
+        run = _Run(run_dir, options, deps or _production())
+        rows = list(run.saved.values())
+        meta = _prepare(run_dir, manifest, options, rows)
+        estimates = estimate_live(manifest, rows, options, calibrate_from=None)["remaining_usd_by_question"]
+        entries = {entry.question_id: entry for entry in manifest.questions}
+        order = [qid for qid in meta["question_order"] if qid in estimates]
+        if any(entries[qid].api_resolution_string is not None for qid in order):
+            raise ValueError("Cannot research a resolved question")
+        await _together(*(run.question(entries[qid], estimates[qid]) for qid in order))
+        counts = Counter(row.status for row in run.saved.values() if row.arm in options.experiment.arms)
+        meta["summary"] = {
+            **counts,
+            STATUS_SESSION_FAILED: counts[STATUS_SESSION_FAILED],
+            "spent_usd": run.budget.spent_usd,
+            "budget_stopped": run.stopped,
+        }
+        write_run_meta(run_dir, meta)
+        logger.info("Live session summary %s", meta["summary"])
+        return int(run.stopped)

@@ -6,6 +6,7 @@ import argparse
 import asyncio
 import json
 import math
+import sys
 from collections.abc import Sequence
 from dataclasses import asdict
 from datetime import UTC, date, datetime
@@ -15,17 +16,24 @@ from metaculus_bot.backtest import estimate
 from metaculus_bot.backtest.ability_report import write_model_ability_report
 from metaculus_bot.backtest.analysis.data import load_runs
 from metaculus_bot.backtest.analysis.report import analyze
-from metaculus_bot.backtest.experiments import EXPERIMENTS
+from metaculus_bot.backtest.experiment import LiveExperiment
+from metaculus_bot.backtest.experiments import EXPERIMENTS, LIVE_EXPERIMENTS
 from metaculus_bot.backtest.experiments.prompt_trim import PRODUCTION_PROMPT_ARM_NAME
 from metaculus_bot.backtest.legacy import convert_benchmarker, convert_legacy_run
+from metaculus_bot.backtest.live.estimate import estimate_live
+from metaculus_bot.backtest.live.manifest import build_prospective_manifest
+from metaculus_bot.backtest.live.resolutions import refresh_resolutions, score_stored_forecasts
+from metaculus_bot.backtest.live.runner import LiveOptions, run_live
 from metaculus_bot.backtest.manifest import build_contexts, build_manifest, load_manifest, write_manifest
 from metaculus_bot.backtest.model_call import CallKey
 from metaculus_bot.backtest.models import model_by_label
 from metaculus_bot.backtest.report import ReportInputs, RunData
-from metaculus_bot.backtest.run_dir import load_rows, read_run_meta, row_key
+from metaculus_bot.backtest.run_dir import RunLock, load_rows, read_run_meta, row_key
 from metaculus_bot.backtest.runner import RunOptions, run_experiment
 from metaculus_bot.constants import (
     BACKTEST_SYNC_CONCURRENCY,
+    RESEARCH_PROTOCOL_BENCH_EFFORT,
+    RESEARCH_PROTOCOL_BENCH_ORDER_SEED,
 )
 from metaculus_bot.performance_analysis.posterior_summary import DEFAULT_CHAINS, DEFAULT_DRAWS, DEFAULT_TUNE
 
@@ -65,9 +73,59 @@ def _validate_report_args(parser: argparse.ArgumentParser, args: argparse.Namesp
         parser.error("--model-ability-arm requires --model-ability")
 
 
-def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description=__doc__)
-    subs = parser.add_subparsers(dest="command", required=True)
+def _add_live_parsers(subs: argparse._SubParsersAction) -> None:
+    for command in ("live-manifest", "live-plan", "live-run", "refresh-resolutions"):
+        sub = subs.add_parser(command)
+        sub.add_argument("--run-dir", type=Path, required=True)
+        if command == "refresh-resolutions":
+            continue
+        sub.add_argument("--questions", type=positive_int, nargs="+", required=command == "live-manifest")
+        if command == "live-manifest":
+            sub.add_argument("--archive-dir", type=Path, default=Path("backtests/research_archive/by_qid"))
+            continue
+        sub.add_argument("--experiment", choices=tuple(LIVE_EXPERIMENTS), required=True)
+        sub.add_argument("--effort", default=RESEARCH_PROTOCOL_BENCH_EFFORT)
+        if command == "live-plan":
+            sub.add_argument("--calibrate-from", type=Path)
+        else:
+            sub.add_argument("--budget-usd", type=positive_finite_float, required=True)
+            sub.add_argument("--i-accept-spend", action="store_true", required=True)
+            sub.add_argument("--question-concurrency", type=positive_int, default=1)
+
+
+def _live(args: argparse.Namespace) -> int:
+    directory = args.run_dir
+    path = directory / "manifest.json"
+    if args.command == "live-manifest":
+        with RunLock(directory):
+            if path.exists():
+                raise FileExistsError(path)
+            manifest = build_prospective_manifest(args.questions, archive_dir=args.archive_dir, now=datetime.now(UTC))
+            write_manifest(manifest, path)
+        sys.stdout.write(f"{path}\n")
+        return 0
+    if args.command == "refresh-resolutions":
+        with RunLock(directory):
+            result = {"questions": refresh_resolutions(directory), "scored": score_stored_forecasts(directory)}
+    else:
+        paid = args.command == "live-run"
+        options = LiveOptions(
+            LIVE_EXPERIMENTS[args.experiment],
+            tuple(args.questions) if args.questions else None,
+            args.effort,
+            args.budget_usd if paid else 0,
+            args.question_concurrency if paid else 1,
+        )
+        if paid:
+            return asyncio.run(run_live(directory, options))
+        result = estimate_live(
+            load_manifest(path), load_rows(directory / "calls.jsonl"), options, calibrate_from=args.calibrate_from
+        )
+    sys.stdout.write(json.dumps(result, indent=2) + "\n")
+    return 0
+
+
+def _add_manifest_parser(subs: argparse._SubParsersAction) -> None:
     manifest = subs.add_parser("manifest")
     manifest.add_argument("--perf-json", type=Path, required=True)
     manifest.add_argument("--archive-dir", type=Path, default=Path("backtests/research_archive/latest"))
@@ -77,10 +135,21 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     manifest.add_argument("--type-quota", nargs="+")
     manifest.add_argument("--exclude-manifest", type=Path, action="append", default=[])
     manifest.add_argument("--out-root", type=Path, default=Path("scratch/backtest_runs"))
+
+
+def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__)
+    subs = parser.add_subparsers(dest="command", required=True)
+    _add_live_parsers(subs)
+    _add_manifest_parser(subs)
     for command in ("plan", "run", "report"):
         sub = subs.add_parser(command)
         sub.add_argument("--run-dir", type=Path, required=True, action="append" if command == "report" else "store")
-        sub.add_argument("--experiment", required=True, choices=tuple(EXPERIMENTS))
+        sub.add_argument(
+            "--experiment",
+            required=True,
+            choices=tuple(EXPERIMENTS) + (tuple(LIVE_EXPERIMENTS) if command == "report" else ()),
+        )
         sub.add_argument("--models", nargs="+")
         sub.add_argument("--questions", nargs="+", type=int)
         if command != "report":
@@ -212,8 +281,17 @@ def _plan_or_run(args: argparse.Namespace) -> int:
 
 
 def _report(args: argparse.Namespace) -> int:
-    experiment = EXPERIMENTS[args.experiment]
-    labels = tuple(args.models or experiment.default_models)
+    experiment = LIVE_EXPERIMENTS.get(args.experiment) or EXPERIMENTS[args.experiment]
+    if isinstance(experiment, LiveExperiment):
+        labels = (experiment.model_label,)
+        comparisons = [(experiment.arms[1], experiment.arms[0])]
+        method = "mean"
+        seed = RESEARCH_PROTOCOL_BENCH_ORDER_SEED
+    else:
+        labels = tuple(args.models or experiment.default_models)
+        comparisons = experiment.default_comparisons
+        method = experiment.ensemble_method
+        seed = experiment.report_seed
     runs = [
         RunData(
             read_run_meta(path)["label"],
@@ -228,8 +306,8 @@ def _report(args: argparse.Namespace) -> int:
     output.mkdir(parents=True, exist_ok=True)
     if args.compare:
         treatment, reference = args.compare.split(":", 1)
-    elif experiment.default_comparisons:
-        treatment, reference = experiment.default_comparisons[0]
+    elif comparisons:
+        treatment, reference = comparisons[0]
     else:
         treatment, reference = None, PRODUCTION_PROMPT_ARM_NAME
     inputs = ReportInputs(
@@ -238,12 +316,12 @@ def _report(args: argparse.Namespace) -> int:
         reference_arm=reference,
         models=labels,
         question_ids=tuple(questions) if questions else None,
-        ensemble_method=experiment.ensemble_method,
+        ensemble_method=method,
         type_weights=_mapping(args.type_weights, float),
         mcmc_draws=args.mcmc_draws,
         mcmc_tune=args.mcmc_tune,
         mcmc_chains=args.mcmc_chains,
-        mcmc_seed=args.mcmc_seed if args.mcmc_seed is not None else experiment.report_seed,
+        mcmc_seed=args.mcmc_seed if args.mcmc_seed is not None else seed,
         output_dir=output,
         smoke_checks=args.smoke_checks,
         model_ability=args.model_ability,
@@ -256,6 +334,8 @@ def _report(args: argparse.Namespace) -> int:
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
+    if args.command in ("live-manifest", "live-plan", "live-run", "refresh-resolutions"):
+        return _live(args)
     if args.command == "analyze":
         result = analyze(
             load_runs(args.run_dir),
