@@ -13,30 +13,22 @@ reparses it. Small on purpose: an entry is the per-page TEXT of a document up to
 
 from __future__ import annotations
 
-from collections import OrderedDict
-
 from metaculus_bot.research.document_text import PdfText
+from metaculus_bot.research.fetch_ladder.run_cache import cached_document as cached_document
+from metaculus_bot.research.fetch_ladder.run_cache import documents
 
 _DOCUMENT_CACHE_MAX_ENTRIES = 20
-_DOCUMENT_CACHE: OrderedDict[str, PdfText] = OrderedDict()
-
-
-def cached_document(url: str) -> PdfText | None:
-    """The parsed document held for ``url`` this run, or None."""
-    pdf = _DOCUMENT_CACHE.get(url)
-    if pdf is not None:
-        _DOCUMENT_CACHE.move_to_end(url)
-    return pdf
 
 
 def cache_document(url: str, pdf: PdfText) -> None:
     """Hold ``pdf`` for ``url`` for the rest of the run, evicting the least recently used."""
-    _DOCUMENT_CACHE[url] = pdf
-    _DOCUMENT_CACHE.move_to_end(url)
-    while len(_DOCUMENT_CACHE) > _DOCUMENT_CACHE_MAX_ENTRIES:
-        _DOCUMENT_CACHE.popitem(last=False)
+    cache = documents()
+    cache[url] = pdf
+    cache.move_to_end(url)
+    while len(cache) > _DOCUMENT_CACHE_MAX_ENTRIES:
+        cache.popitem(last=False)
 
 
 def clear_document_cache() -> None:
     """Drop every held document. Run-scoped state, so the suite resets it per test."""
-    _DOCUMENT_CACHE.clear()
+    documents().clear()

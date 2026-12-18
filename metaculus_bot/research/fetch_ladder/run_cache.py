@@ -5,15 +5,17 @@ from __future__ import annotations
 import asyncio
 import hashlib
 from collections import OrderedDict
-from collections.abc import Iterable
-from dataclasses import dataclass, replace
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from itertools import count
 from time import monotonic
 from typing import Protocol
 
 from metaculus_bot.constants import LOCAL_SOURCE_CACHE_MAX_BYTES
-from metaculus_bot.research import document_cache, document_text, resolution_presentation
+from metaculus_bot.research import document_text, resolution_presentation
 from metaculus_bot.research.fetch_ladder.digest import DigestFn, DigestPassages, bm25_digest
 from metaculus_bot.research.fetch_ladder.policy import LadderPolicy
 from metaculus_bot.research.fetch_ladder.throttle import matched_throttle_phrase
@@ -37,12 +39,8 @@ from metaculus_bot.research.wayback import WaybackSnapshot, snapshot_age_days, w
 _MAX_ENTRIES = 50
 _MAX_DIGEST_ENTRIES = _MAX_ENTRIES
 _TRANSIENT_DIGEST_OUTCOMES = frozenset({"api_error", "timeout", "empty_completion", "insufficient_budget"})
-# Keyed on the loop and digest objects themselves, not their ids: the key's strong references stop
-# a garbage-collected loop or digest function's id from being reused by a different one.
+# Strong references prevent key collisions when Python reuses object IDs.
 _DigestCacheKey = tuple[asyncio.AbstractEventLoop, str, str, str, DigestFn]
-_DIGEST_CACHE: OrderedDict[_DigestCacheKey, DigestPassages] = OrderedDict()
-_DIGEST_TASKS: dict[_DigestCacheKey, asyncio.Task[DigestPassages]] = {}
-_DIGEST_WAITERS: dict[_DigestCacheKey, int] = {}
 
 
 async def memoized_digest(
@@ -55,38 +53,40 @@ async def memoized_digest(
 ) -> DigestPassages:
     """Share one digest for the same source, text, query, and digest function in this run."""
     key = (asyncio.get_running_loop(), url, hashlib.sha256(text.encode("utf-8")).hexdigest(), query, digest)
-    cached = _DIGEST_CACHE.get(key)
+    store = _STORE.get()
+    cached = store.digests.get(key)
     if cached is not None:
-        _DIGEST_CACHE.move_to_end(key)
+        store.digests.move_to_end(key)
         return cached
-    task = _DIGEST_TASKS.get(key)
+    task = store.tasks.get(key)
     if task is None:
         task = asyncio.create_task(digest(text, query, budget_seconds=budget_seconds))
-        _DIGEST_TASKS[key] = task
+        store.tasks[key] = task
         task.add_done_callback(lambda completed: _finish_memoized_digest(key, completed))
-    _DIGEST_WAITERS[key] = _DIGEST_WAITERS.get(key, 0) + 1
+    store.waiters[key] = store.waiters.get(key, 0) + 1
     try:
         return await asyncio.shield(task)
     finally:
-        _DIGEST_WAITERS[key] -= 1
-        if not _DIGEST_WAITERS[key]:
-            _DIGEST_WAITERS.pop(key)
+        store.waiters[key] -= 1
+        if not store.waiters[key]:
+            store.waiters.pop(key)
             if not task.done():
                 task.cancel()
 
 
 def _finish_memoized_digest(key: _DigestCacheKey, task: asyncio.Task[DigestPassages]) -> None:
+    store = _STORE.get()
     # `clear()` may have dropped this task, or replaced it under the same key, before it finished.
-    if _DIGEST_TASKS.get(key) is not task:
+    if store.tasks.get(key) is not task:
         return
-    _DIGEST_TASKS.pop(key)
+    store.tasks.pop(key)
     if task.cancelled() or task.exception() is not None:
         return
     result = task.result()
     if result.outcome not in _TRANSIENT_DIGEST_OUTCOMES:
-        _DIGEST_CACHE[key] = result
-        while len(_DIGEST_CACHE) > _MAX_DIGEST_ENTRIES:
-            _DIGEST_CACHE.popitem(last=False)
+        store.digests[key] = result
+        while len(store.digests) > _MAX_DIGEST_ENTRIES:
+            store.digests.popitem(last=False)
 
 
 def _html_body_text(extraction: PageExtraction, chart_block: str) -> str:
@@ -375,7 +375,7 @@ class PdfRead:
         del now
         if policy.verdict.body_route(self.content_type or "", b"%PDF-", self.url) != "document":
             return None
-        pdf = document_cache.cached_document(self.url)
+        pdf = cached_document(self.url)
         if pdf is None:
             return None
         read = policy.verdict.document(pdf, query=query, max_chars=policy.per_url_max_chars, source_url=self.url)
@@ -646,18 +646,54 @@ class _Entry:
     sequence: int
 
 
-_CACHE: OrderedDict[str, _Entry] = OrderedDict()
-_ENTRIES: OrderedDict[int, _Entry] = OrderedDict()
-_SEQUENCES = count()
+@dataclass(slots=True)
+class _Store:
+    aliases: OrderedDict[str, _Entry] = field(default_factory=OrderedDict)
+    entries: OrderedDict[int, _Entry] = field(default_factory=OrderedDict)
+    sequences: count[int] = field(default_factory=count)
+    digests: OrderedDict[_DigestCacheKey, DigestPassages] = field(default_factory=OrderedDict)
+    tasks: dict[_DigestCacheKey, asyncio.Task[DigestPassages]] = field(default_factory=dict)
+    waiters: dict[_DigestCacheKey, int] = field(default_factory=dict)
+    documents: OrderedDict[str, document_text.PdfText] = field(default_factory=OrderedDict)
+
+
+_DEFAULT_STORE = _Store()
+_STORE = ContextVar("run_cache", default=_DEFAULT_STORE)
+_DIGEST_WAITERS = _DEFAULT_STORE.waiters
+
+
+@contextmanager
+def cache_scope() -> Iterator[None]:
+    """Share fresh fetches, digests and documents with child tasks until the scope exits."""
+    token = _STORE.set(_Store())
+    try:
+        yield
+    finally:
+        _STORE.reset(token)
+
+
+def documents() -> OrderedDict[str, document_text.PdfText]:
+    return _STORE.get().documents
+
+
+def cached_document(url: str) -> document_text.PdfText | None:
+    """Return the parsed PDF and mark it recently used."""
+    cache = documents()
+    pdf = cache.get(url)
+    if pdf is not None:
+        cache.move_to_end(url)
+    return pdf
 
 
 def aliases_for(url: str) -> frozenset[str]:
-    entry = _CACHE.get(url)
+    store = _STORE.get()
+    entry = store.aliases.get(url)
     return frozenset() if entry is None else frozenset(entry.aliases)
 
 
 async def get(url: str, *, policy: LadderPolicy, query: str, now: datetime, budget_s: float) -> FetchResult | None:
-    entry = _CACHE.get(url)
+    store = _STORE.get()
+    entry = store.aliases.get(url)
     if entry is None:
         return None
     if isinstance(entry.artifact, SourceRead):
@@ -680,15 +716,15 @@ async def get(url: str, *, policy: LadderPolicy, query: str, now: datetime, budg
         presentation = asyncio.to_thread(entry.artifact.present, policy, query=query, route=entry.route, now=now)
     result = await asyncio.wait_for(presentation, timeout=max(0.0, budget_s))
     if result is None:
-        if _CACHE.get(url) is entry:
-            _CACHE.pop(url)
+        if store.aliases.get(url) is entry:
+            store.aliases.pop(url)
             entry.aliases.discard(url)
             if not entry.aliases:
-                _ENTRIES.pop(entry.sequence, None)
+                store.entries.pop(entry.sequence, None)
         return None
-    if _CACHE.get(url) is entry:
-        _CACHE.move_to_end(url)
-        _ENTRIES.move_to_end(entry.sequence)
+    if store.aliases.get(url) is entry:
+        store.aliases.move_to_end(url)
+        store.entries.move_to_end(entry.sequence)
     return replace(result, cache_hit=True)
 
 
@@ -737,43 +773,48 @@ def _release_source_gate(worker: asyncio.Task[FetchResult], gate: asyncio.Semaph
 
 
 def put(requested_url: str, artifact: ReadArtifact, *, route: FetchRoute, aliases: Iterable[str] = ()) -> None:
+    store = _STORE.get()
     cache_aliases = {requested_url, artifact.url, *aliases}
-    entry = _Entry(artifact=artifact, route=route, aliases=cache_aliases, sequence=next(_SEQUENCES))
-    _ENTRIES[entry.sequence] = entry
+    entry = _Entry(artifact=artifact, route=route, aliases=cache_aliases, sequence=next(store.sequences))
+    store.entries[entry.sequence] = entry
     for key in cache_aliases:
-        previous = _CACHE.get(key)
+        previous = store.aliases.get(key)
         if previous is not None:
             previous.aliases.discard(key)
             if not previous.aliases:
-                _ENTRIES.pop(previous.sequence, None)
-        _CACHE[key] = entry
-        _CACHE.move_to_end(key)
+                store.entries.pop(previous.sequence, None)
+        store.aliases[key] = entry
+        store.aliases.move_to_end(key)
     _evict_to_bounds()
 
 
 def _evict_to_bounds() -> None:
-    while len(_ENTRIES) > _MAX_ENTRIES or _retained_bytes() > LOCAL_SOURCE_CACHE_MAX_BYTES:
-        _, entry = _ENTRIES.popitem(last=False)
+    store = _STORE.get()
+    while len(store.entries) > _MAX_ENTRIES or _retained_bytes() > LOCAL_SOURCE_CACHE_MAX_BYTES:
+        _, entry = store.entries.popitem(last=False)
         for alias in entry.aliases:
-            if _CACHE.get(alias) is entry:
-                _CACHE.pop(alias)
+            if store.aliases.get(alias) is entry:
+                store.aliases.pop(alias)
 
 
 def _retained_bytes() -> int:
-    return sum(getattr(entry.artifact, "retained_bytes", 0) for entry in _ENTRIES.values())
+    store = _STORE.get()
+    return sum(getattr(entry.artifact, "retained_bytes", 0) for entry in store.entries.values())
 
 
 def local_source_for(url: str) -> ParsedSource | None:
-    entry = _CACHE.get(url)
+    store = _STORE.get()
+    entry = store.aliases.get(url)
     if entry is None or not isinstance(entry.artifact, SourceRead):
         return None
-    _CACHE.move_to_end(url)
-    _ENTRIES.move_to_end(entry.sequence)
+    store.aliases.move_to_end(url)
+    store.entries.move_to_end(entry.sequence)
     return entry.artifact.source
 
 
 def source_read_for(url: str) -> SourceRead | HtmlRead | TextRead | PdfRead | ImageRead | None:
-    entry = _CACHE.get(url)
+    store = _STORE.get()
+    entry = store.aliases.get(url)
     if entry is None:
         return None
     artifact = entry.artifact
@@ -783,11 +824,12 @@ def source_read_for(url: str) -> SourceRead | HtmlRead | TextRead | PdfRead | Im
 
 
 def image_source_for(url: str) -> ImageSource | None:
-    entry = _CACHE.get(url)
+    store = _STORE.get()
+    entry = store.aliases.get(url)
     if entry is None or not isinstance(entry.artifact, ImageRead):
         return None
-    _CACHE.move_to_end(url)
-    _ENTRIES.move_to_end(entry.sequence)
+    store.aliases.move_to_end(url)
+    store.entries.move_to_end(entry.sequence)
     return entry.artifact.source
 
 
@@ -798,12 +840,13 @@ def with_lead(artifact: ReadArtifact, lead: str, *, url: str) -> ReadArtifact:
 
 
 def clear() -> None:
-    for task in _DIGEST_TASKS.values():
+    store = _STORE.get()
+    for task in store.tasks.values():
         task.cancel()
-    _DIGEST_TASKS.clear()
-    _DIGEST_CACHE.clear()
-    _CACHE.clear()
-    _ENTRIES.clear()
+    store.tasks.clear()
+    store.digests.clear()
+    store.aliases.clear()
+    store.entries.clear()
 
 
 def cacheable(artifact: ReadArtifact) -> bool:
