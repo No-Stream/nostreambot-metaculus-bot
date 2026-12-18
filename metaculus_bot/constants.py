@@ -768,6 +768,20 @@ BACKTEST_REPORT_CROSS_POLLINATION_SEED: int = 20261125
 # Sync-mode calls in flight at once; the invocation budget reserves spend for each one before it is sent.
 BACKTEST_SYNC_CONCURRENCY: int = 16
 
+# --- Research protocol bench (experiment-only) ---
+# The paired research-protocol bench is experiment-only. Receipt: docs/constants.md "RESEARCH_PROTOCOL_BENCH_EFFORT".
+RESEARCH_PROTOCOL_BENCH_EFFORT: str = "high"
+RESEARCH_PROTOCOL_BENCH_EVIDENCE_PASSAGE_MAX_CHARS: int = 1600
+RESEARCH_PROTOCOL_BENCH_EVIDENCE_MARKUP_RESERVE_CHARS: int = 2000
+RESEARCH_PROTOCOL_BENCH_MAX_GAPS: int = 4
+RESEARCH_PROTOCOL_BENCH_MAX_PLAN_NUDGES: int = 2
+RESEARCH_PROTOCOL_BENCH_MAX_CONCLUDE_REJECTIONS: int = 2
+RESEARCH_PROTOCOL_BENCH_FETCH_FLOOR: int = 2
+RESEARCH_PROTOCOL_BENCH_INTERNAL_TOOL_TIMEOUT_S: float = 5.0
+RESEARCH_PROTOCOL_BENCH_NOWCAST_QIDS: frozenset[int] = frozenset({47078})
+RESEARCH_PROTOCOL_BENCH_ORDER_SEED: int = 20261218
+RESEARCH_PROTOCOL_BENCH_BRIEFING_USD_ASSUMED: float = 0.2536
+
 
 # =============================================================================
 # MODEL-ABILITY FIT: when each ensemble member was released, and whether it is a small or fast tier

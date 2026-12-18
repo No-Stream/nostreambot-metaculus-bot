@@ -21,9 +21,17 @@ if TYPE_CHECKING:
     from metaculus_bot.research.workspace import PythonWorkspace
 
 
+class SourcedText(BaseModel):
+    source_url: str
+    text: str
+
+    model_config = {"frozen": True}
+
+
 class ToolOutcome(BaseModel):
     content_markdown: str
     links: list[str] = Field(default_factory=list)
+    sourced_texts: list[SourcedText] = Field(default_factory=list)
     method: str = ""
     status: str = "ok"
     truncated: bool = False

@@ -9,7 +9,6 @@ import dataclasses
 import json
 import logging
 import math
-import os
 import sys
 import time
 from collections.abc import Awaitable, Callable, Sequence
@@ -25,6 +24,7 @@ from forecasting_tools.ai_models import general_llm as ft_general_llm
 from forecasting_tools.helpers.metaculus_client import MetaculusClient
 
 from metaculus_bot.aggregation_strategies import AggregationStrategy
+from metaculus_bot.backtest.peer_snapshot import make_snapshot
 from metaculus_bot.cli import _forecast_with_callback_drain
 from metaculus_bot.constants import CONTINUATION_MAX_PYTHON_CALLS
 from metaculus_bot.credit_telemetry import (
@@ -52,9 +52,15 @@ from metaculus_bot.research.agentic.types import LoopResult, LoopTelemetry, Rese
 from metaculus_bot.research.image_assets import ImageView
 from metaculus_bot.research.image_persistence import ingest_record_images
 from metaculus_bot.research.persistence import ResearchPersistenceWriter
+from metaculus_bot.research.production_flags import (
+    PRODUCTION_RESEARCH_FLAGS as PRODUCTION_RESEARCH_FLAGS,
+)
+from metaculus_bot.research.production_flags import (
+    apply_production_research_flags,
+)
 from metaculus_bot.time_budget import QuestionTimeBudget
 from scripts.download_research import SOURCE_ARTIFACT, record_source
-from scripts.probes.peer_replay import make_snapshot, question_from_snapshot, replay_peers
+from scripts.probes.peer_replay import question_from_snapshot, replay_peers
 
 logger = logging.getLogger(__name__)
 METACULUS_CLIENT = MetaculusClient()
@@ -80,25 +86,6 @@ class ProbeForecaster(Protocol):
 ARCHIVE_DIR = Path("backtests/research_archive/by_qid")
 DEFAULT_OUTPUT_DIR = Path("scratch_agent_probe")
 APPROX_CHARS_PER_TOKEN = 4
-# The research flags run_bot_on_tournament.yaml sets; the probe defaults to them so it exercises the production loop.
-PRODUCTION_RESEARCH_FLAGS: dict[str, str] = {
-    "GAP_FILL_V2_ENABLED": "true",
-    "NATIVE_SEARCH_ENABLED": "true",
-    "FINANCIAL_DATA_ENABLED": "true",
-    "GEMINI_SEARCH_ENABLED": "true",
-    "GEMINI_USE_DONATED_OPENROUTER_KEY": "true",
-    "PREDICTION_MARKETS_ENABLED": "true",
-    "RESOLUTION_SOURCE_ENABLED": "true",
-    "RESOLUTION_SOURCE_URL_CONTEXT_ENABLED": "true",
-    "TS_ANCHOR_ENABLED": "true",
-    "DISABLE_AIOHTTP_TRANSPORT": "true",
-}
-
-
-def apply_production_research_flags() -> None:
-    """Default unset research flags to production's values; an explicitly set variable wins."""
-    for name, value in PRODUCTION_RESEARCH_FLAGS.items():
-        os.environ.setdefault(name, value)
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:

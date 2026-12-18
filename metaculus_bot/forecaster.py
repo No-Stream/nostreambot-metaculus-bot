@@ -124,6 +124,7 @@ CONTINUATION_INSTRUCTION = (
     "Give your private post-research forecast now. Reconsider the initial estimate independently. Research and web tools are closed. Use run_python up to {max_calls} times for quantitative modeling, "
     "simulation or distribution checks if useful, then end with the STRUCTURED FORECAST block.\n\n"
 )
+CONTINUATION_RESEARCH_POINTER = "Research is in the preceding conversation."
 _CONTINUATION_RESEARCH_REFUSAL = (
     "Research is over; only run_python is available for modeling and calculations. Emit your STRUCTURED FORECAST now."
 )
@@ -1169,7 +1170,7 @@ class TemplateForecaster(CompactLoggingForecastBot):
         continuation = cast(
             GeneralLlm, ContinuationForecaster(llm.model, context, time.monotonic() + continuation_wall)
         )
-        pointer = "Research is in the preceding conversation."
+        pointer = CONTINUATION_RESEARCH_POINTER
         cache_usage_token = continuation_cache_usage.set({"cache_read_tokens": 0, "cache_write_tokens": 0})
         try:
             prediction, error = await attempt(

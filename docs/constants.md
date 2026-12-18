@@ -1744,6 +1744,18 @@ beyond this many chars the payload is replaced with a bounded truncation marker,
 original length, so one giant pull cannot blow up the log file. GitHub Actions zips the artifact on upload, so
 on-disk size is the only concern, and 200 KB per record is generous headroom for real payloads.
 
+## Research protocol bench (experiment-only)
+
+### RESEARCH_PROTOCOL_BENCH_EFFORT
+
+The constants in this group configure the paired simple-versus-rigor research bench. The question ordering seed,
+nowcast question id and rigor-gate values come from the 2026-12-18 bench plan and its Dec 11 protocol source.
+
+`RESEARCH_PROTOCOL_BENCH_BRIEFING_USD_ASSUMED` uses the mean per-question spend of production telemetry roles other
+than `forecaster:*` and `gap_fill_v2_driver`. The free `make cost_report` read on 2026-12-18 covered the 30-day
+window from 2026-11-18 through 2026-12-18 and 243 questions. Those roles totaled $61.6147, giving $0.253558436214
+per question; the constant stores $0.2536. This is an estimate from reported model spend and excludes unpriced calls.
+
 ## MODEL-ABILITY FIT: when each ensemble member was released, and whether it is a small or fast tier
 
 ### MODEL_RELEASES, ModelRelease, FLAGSHIP_TIER, SMALL_TIER, OPENROUTER_LISTING
