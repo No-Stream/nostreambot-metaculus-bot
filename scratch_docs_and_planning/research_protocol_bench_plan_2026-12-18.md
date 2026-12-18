@@ -10,6 +10,10 @@
 
 **Spec:** `scratch_docs_and_planning/research_protocol_bench_design_2026-12-18.md` (read it first). Reviews behind it: `scratch/research_harness_bench_2026-12/review_astra.md`, `review_opus_seams.md`. The Dec 11 code is read with `git show 219bb4db:<path>`.
 
+## Design finding to settle before Task 6's lint step
+
+The design fixes the detachment check by exempting "text inside quotation marks in `claim`" and says three of the six historical lint rejections quoted a source. In `scratch/residual_2026-12-11/dissent/harness/rejections.csv` none of the six claims has the likelihood word inside quotation marks (47084 "Most Probable (A)" is a scenario name; 47162 and the first 47190 row reproduce source wording without quote marks). The quotation-mark rule as written would not have accepted any of them. Recommended rule, which is what the Astra review asked for ("exempt verified attributed spans"): a likelihood word in `claim` is exempt when it sits inside double quotation marks **or** when the claim's words around it (the match plus one word on each side, whitespace- and case-normalized) appear verbatim in one of the finding's cited passages. Code checks it, and the researcher does not have to learn a quoting convention. Task 6 is written for this rule; if the operator keeps the quotation-mark rule alone, drop the second clause and its tests. The cited passage text for the six rows was not found in the harness directory, so the tests build passages by hand.
+
 ## Global Constraints
 
 - Stay on branch `bench-bitter-vs-simple-research`. No paid command, no LLM or research API call, no workflow dispatch while building. Tests are self-contained (the autouse fixture blocks the network) and use fake LLMs and fake tools.
@@ -19,6 +23,7 @@
 - Imports absolute and at module top. No broad `except`, no try/except "just in case"; raise early. A session failure of an expected kind is recorded as a row; anything else propagates and stops the run.
 - Tests check behaviour, never prompt wording or constant values. pytest classes with fixtures.
 - Marker and status strings are data contracts: add, never rename. New row statuses: `forecast_extracted`, `session_failed`, `briefing_done`.
+- Keys: the live runner uses the production environment (`load_environment()`) and production key routing, so Haiku and the briefing providers bill the shared key where `should_route_via_donated_key` says so, with the personal key as fallback (shared-key use for backtests is authorized). It must not call `backtest.model_call.load_keys`: that removes the shared key from the environment (`model_call.py:95-104, 146-152`), which would silently move every loop and provider call to the personal key.
 - Gates per task: targeted tests, `make lint`, `make typecheck`, `make lint_imports`. `make test` once, in Task 12.
 - Commit by explicit path (`git commit -m "<imperative subject>" -- <paths>`), never `git add -A`, no AI attribution.
 - Every task brief carries, verbatim: "Pre-existing findings in a file you edited are yours; fix them before you finish. One line of why inline at most; longer rationale goes to documentation." and "If what you find contradicts this brief, the brief is wrong: stop, lead your report with that, and do not patch around it. If another agent's changes or processes conflict with yours, stop and report to me; never revert, kill or work around them."
@@ -43,7 +48,11 @@
 
 **Scoring.** The forecast is extracted once, on the run day, with the production ladder, and stored on the row (`forecast_extracted`). After resolution the stored forecast is scored with no model call. This replaces the design's "rows wait at `reply_received`, `rescore_pending` scores them": `rescore_pending` re-runs extraction (with a paid parser) after the answer is public, and `_ExperimentRunner` cannot load a manifest without resolutions. `reply_scoring.score_reply` is split into extract and score so both paths share the code.
 
-**Spend.** Every OpenRouter completion (session turns, continuation, page digests, briefing providers) is attributed to an owner (`<qid>:briefing`, `<qid>:simple`, `<qid>:rigor`) and summed from the reported cost. Exa searches, AskNews calls and personal-key Gemini reads report no cost and the repo holds no unit price for them, so they are counted per owner and shown as counts in the plan and the report; the `--budget-usd` guard covers OpenRouter spend. This is narrower than the design's wording and needs the operator's eye.
+**Spend.** Session and continuation completions are costed from the responses the session's `llm_call` wrapper sees (`model_call.charged_usd`). Tool-side and briefing completions (page digests, provider LLM calls) are attributed through a spend owner (`<qid>:briefing`, `<qid>:simple`, `<qid>:rigor`) and summed from the reported cost. Exa searches, AskNews calls and personal-key Gemini reads report no cost and the repo holds no unit price for them, so they are counted per owner and shown as counts in the plan and the report; the `--budget-usd` guard covers OpenRouter spend. This is narrower than the design's wording and needs the operator's eye.
+
+**Rigor differs from Dec 11 in more than the two approved fixes.** No row-level or paginated passages; `[ev_N]` markers with a legend instead of a header block per passage; a larger tool-message cap in that arm; weaker computed evidence; the lint exemption above. Each follows from running on main's harness, and each is listed in the report's limitations.
+
+**Peer inputs for the rigor arm.** At `219bb4db` peers read the research bundle, which already carried the findings section, then the transcript (`forecaster.py:1008-1009` there). Main's `render_peer_transcript` withholds only `private_forecast`, so the rigor snapshot is built from a copy of the messages with `dry_run_forecast` removed from the `set_research_plan` arguments, as briefing, findings, transcript. It can be regenerated from the saved messages.
 
 **Dropped from Dec 11.** `forward_image_ids` on `conclude` (main forwards every viewed image and the bench has no peer panel); `_check_url_provenance` and the quote matcher (no callers at `219bb4db`).
 
@@ -79,12 +88,13 @@ Run directory:
 
 ---
 
-### Task 1: Constants and hoists (Luna xhigh)
+### Task 1: Constants, hoists and the shared result type (Luna xhigh)
 
-**Files:** Modify `metaculus_bot/constants.py`, `scripts/probes/agent_forecaster_probe.py`, `scripts/probes/peer_replay.py`, `metaculus_bot/forecaster.py`. Create `metaculus_bot/research/production_flags.py`, `metaculus_bot/backtest/peer_snapshot.py`, `metaculus_bot/backtest/live/__init__.py`, `metaculus_bot/backtest/live/rigor/__init__.py`.
+**Files:** Modify `metaculus_bot/constants.py`, `metaculus_bot/research/agentic/types.py`, `scripts/probes/agent_forecaster_probe.py`, `scripts/probes/peer_replay.py`, `metaculus_bot/forecaster.py`. Create `metaculus_bot/research/production_flags.py`, `metaculus_bot/backtest/peer_snapshot.py`, `metaculus_bot/backtest/live/__init__.py`, `metaculus_bot/backtest/live/rigor/__init__.py`.
 
 **Produces:**
-- `constants.py`: `RESEARCH_PROTOCOL_BENCH_EFFORT = "high"`, `RESEARCH_PROTOCOL_BENCH_EVIDENCE_PASSAGE_MAX_CHARS = 1600`, `RESEARCH_PROTOCOL_BENCH_EVIDENCE_MARKUP_RESERVE_CHARS = 2000`, `RESEARCH_PROTOCOL_BENCH_MAX_GAPS = 4`, `RESEARCH_PROTOCOL_BENCH_MAX_PLAN_NUDGES = 2`, `RESEARCH_PROTOCOL_BENCH_MAX_CONCLUDE_REJECTIONS = 2`, `RESEARCH_PROTOCOL_BENCH_FETCH_FLOOR = 2`, `RESEARCH_PROTOCOL_BENCH_INTERNAL_TOOL_TIMEOUT_S = 5.0`, `RESEARCH_PROTOCOL_BENCH_NOWCAST_QIDS = frozenset({47078})`, `RESEARCH_PROTOCOL_BENCH_ORDER_SEED = 20261218`. Values are the Dec 11 ones (`git show 219bb4db:metaculus_bot/constants.py` lines 571-602, old `types.py:176-183`, `gates.py:215`).
+- `constants.py`: `RESEARCH_PROTOCOL_BENCH_EFFORT = "high"`, `RESEARCH_PROTOCOL_BENCH_EVIDENCE_PASSAGE_MAX_CHARS = 1600`, `RESEARCH_PROTOCOL_BENCH_EVIDENCE_MARKUP_RESERVE_CHARS = 2000`, `RESEARCH_PROTOCOL_BENCH_MAX_GAPS = 4`, `RESEARCH_PROTOCOL_BENCH_MAX_PLAN_NUDGES = 2`, `RESEARCH_PROTOCOL_BENCH_MAX_CONCLUDE_REJECTIONS = 2`, `RESEARCH_PROTOCOL_BENCH_FETCH_FLOOR = 2`, `RESEARCH_PROTOCOL_BENCH_INTERNAL_TOOL_TIMEOUT_S = 5.0`, `RESEARCH_PROTOCOL_BENCH_NOWCAST_QIDS = frozenset({47078})`, `RESEARCH_PROTOCOL_BENCH_ORDER_SEED = 20261218`, and `RESEARCH_PROTOCOL_BENCH_BRIEFING_USD_ASSUMED` (derive it as described under Estimate in Task 10 and record the receipt in `docs/constants.md`). The other values are the Dec 11 ones (`git show 219bb4db:metaculus_bot/constants.py` lines 571-602, old `types.py:176-183`, `gates.py:215`).
+- `research/agentic/types.py`: `class SourcedText(BaseModel)` with `source_url: str`, `text: str`, frozen; `ToolOutcome.sourced_texts: list[SourcedText] = Field(default_factory=list)`. Nothing fills or reads it yet.
 - `research/production_flags.py`: `PRODUCTION_RESEARCH_FLAGS: dict[str, str]`, `apply_production_research_flags() -> None`, moved from the probe, which now imports them.
 - `backtest/peer_snapshot.py`: `make_snapshot(question, member_research, chart_b64, peer_images) -> dict[str, Any]`, moved; `peer_replay.py` imports it.
 - `forecaster.py`: `CONTINUATION_RESEARCH_POINTER = "Research is in the preceding conversation."` replacing the inline string at `forecaster.py:1172`.
@@ -92,9 +102,9 @@ Run directory:
 - [ ] Move the code, update importers, run `uv run pytest tests/test_agent_forecaster_probe.py tests/test_opus_continuation.py tests/test_model_name_locations.py tests/test_constants.py -q` (expect pass unedited), `make lint typecheck lint_imports`.
 - [ ] Commit: "Hoist probe helpers and add research protocol bench constants".
 
-### Task 2: Protocol seam in the research loop (Terra medium; depends on 1)
+### Task 2: Protocol seam in the research loop (Astra medium; depends on 1)
 
-**Files:** Create `metaculus_bot/research/agentic/protocol.py`, `tests/test_agentic_protocol.py`. Modify `loop.py`, `loop_state.py`, `types.py`, `tool_schemas.py`.
+**Files:** Create `metaculus_bot/research/agentic/protocol.py`, `tests/test_agentic_protocol.py`. Modify `loop.py`, `loop_state.py`, `dispatch.py`, `types.py`, `tool_schemas.py`. After Task 1 this task is the only writer of `types.py`.
 
 **Produces:**
 
@@ -129,6 +139,7 @@ class SimpleProtocol: ...   # today's behaviour; holds the opening private_forec
 async def run_agentic_loop(system_prompt, user_brief, tools, config, *, llm_call=None, log_prefix="",
     fallback_config=False, now=None, initial_images=None, resolution_source_urls=None,
     protocol: ResearchProtocol | None = None, tool_observer: ToolObserver | None = None) -> LoopResult
+# dispatch.py (not loop.py: loop imports protocol for its default, and protocol needs this)
 async def execute_external_call(call: _ToolCall, tools_by_name, config, *, max_chars: int | None = None,
     observe: ToolObserver | None = None) -> _ToolExecutionResult    # shared by both protocols
 
@@ -140,7 +151,7 @@ LoopResult.protocol_archive: dict[str, Any] = field(default_factory=dict)
 LoopResult.raw_messages: list[dict[str, Any]] = field(default_factory=list)   # state.messages, reasoning blocks kept
 ```
 
-`protocol=None` means `SimpleProtocol()`. `SimpleProtocol` is the code now at `loop.py:82-104, 161-194, 346-348, 353-358, 361-363, 374-378, 408-415`, `loop_state.py:157-165` and `tool_schemas._tool_schemas`, moved, not rewritten. Names that existing tests import from `loop` or `tool_schemas` stay importable there. The user-brief budget sentence (`loop.py:457`) is unchanged and shared.
+`protocol=None` means `SimpleProtocol()`. `SimpleProtocol` is the code now at `loop.py:82-104, 161-194, 346-348, 353-358, 361-363, 374-378, 408-415`, `loop_state.py:157-165` and `tool_schemas._tool_schemas`, moved, not rewritten. Import direction is `loop -> protocol -> dispatch, loop_state, tool_schemas`; `protocol` never imports `loop`. The dry-run parser (`_parse_dry_run_forecast`, `_summarize_dry_run`) moves with its caller and `loop` re-exports `_parse_dry_run_forecast`, which `tests/test_agentic_loop.py:5` imports. Two names are patched by tests and the probe and must keep resolving where they are patched: `metaculus_bot.research.agentic.loop.build_default_llm_call` (looked up through the `loop` module global inside `run_agentic_loop`; eight test sites) and `agentic_gap_fill.run_agentic_loop`. The `GHOST_PRE_JSON` line keeps its logger name `metaculus_bot.research.agentic.loop` (pass the logger or log from `loop`); check `rg -n "agentic.loop" tests scripts/telemetry` for assertions on it. The user-brief budget sentence (`loop.py:457`) is unchanged and shared.
 
 - [ ] **Failing tests** in `tests/test_agentic_protocol.py` (class `TestProtocolSeam`, using `tests/agentic_fakes.py`):
   - `test_default_protocol_returns_opening_forecast`: opening `private_forecast` call with `posterior_prob=0.375` then a report; `result.pre_research_forecast["posterior_prob"] == 0.375`; a later `private_forecast` update does not replace it.
@@ -153,14 +164,14 @@ LoopResult.raw_messages: list[dict[str, Any]] = field(default_factory=list)   # 
 
 ### Task 3: Per-item sources on tool results (Luna xhigh; depends on 1; parallel with 2)
 
-**Files:** Modify `research/agentic/types.py`, `tool_backends.py`, `tools.py` (`search_news`, `search_web` only), `research/known_api/adapters.py`. Test `tests/test_agentic_tools.py` (extend).
+**Files:** Modify `research/agentic/tool_backends.py`, `tools.py` (`search_news`, `search_web` only), `research/known_api/adapters.py`. Test `tests/test_agentic_tools.py` (extend).
 
-**Produces:** `class SourcedText(BaseModel)`: `source_url: str`, `text: str`, frozen; `ToolOutcome.sourced_texts: list[SourcedText] = Field(default_factory=list)`. AskNews: one per article with a URL and a summary. Exa: one per highlight of a result with a URL (port `_asknews_evidence_passages`, `_exa_evidence_passages` from `219bb4db:.../tool_backends.py:124-196` without the rigor fields). Known API: `[SourcedText(result.source_url, result.content_markdown)]` when `status == "ok"`.
+**Produces:** the three tools fill `ToolOutcome.sourced_texts` (type from Task 1). AskNews: one per article with a URL and a summary. Exa: one per highlight of a result with a URL (port `_asknews_evidence_passages`, `_exa_evidence_passages` from `219bb4db:.../tool_backends.py:124-196` without the rigor fields). Known API: `[SourcedText(result.source_url, result.content_markdown)]` when `status == "ok"`.
 
 - [ ] Failing tests: for fake AskNews articles and Exa results, each `sourced_texts` item's text is a substring of `content_markdown` and carries that item's URL; `format_tool_content` output for the outcome equals the output with `sourced_texts` cleared; a known-API error outcome has none.
 - [ ] Implement, run `uv run pytest tests/test_agentic_tools.py -q` plus the known-API tests (`rg -l known_api tests`), lint, typecheck; commit "Carry per-item sources on research tool results".
 
-### Task 4: Scoped fetch and document caches (Terra medium; parallel with 2, 3)
+### Task 4: Scoped fetch and document caches (Astra medium; parallel with 2, 3)
 
 **Files:** Modify `research/fetch_ladder/run_cache.py`, `research/document_cache.py`. Test `tests/resolution_source/test_run_cache_scope.py` (new).
 
@@ -169,7 +180,7 @@ LoopResult.raw_messages: list[dict[str, Any]] = field(default_factory=list)   # 
 - [ ] Failing tests (class `TestCacheScope`): a `put` inside a scope is invisible outside and in a sibling scope run concurrently with `asyncio.gather`; a `put` made before entering is invisible inside; a task created inside a scope sees the scope's entries; `cached_document` follows the same rule; `memoized_digest` computes once per scope.
 - [ ] Implement with one ContextVar holding a store dataclass whose default is the module-level store. Run `uv run pytest tests/resolution_source tests/test_fetch_ladder_local_sources.py tests/test_local_source_tools.py tests/test_page_digest.py -q` (unedited tests pass), lint, typecheck; commit "Scope the fetch and document caches to a context".
 
-### Task 5: Briefing and loop-input seams (Terra medium; depends on 2)
+### Task 5: Briefing and loop-input seams (Luna xhigh; depends on 2)
 
 **Files:** Modify `research/orchestrator.py`, `research/agentic_gap_fill.py`. Tests `tests/test_research_session.py`, `tests/test_agentic_gap_fill.py` (extend).
 
@@ -245,10 +256,10 @@ RIGOR_RUN_PYTHON_PARAMETERS: dict[str, Any]                    # code + input_fi
 
 `passages_for` rules, in order: no passages unless `outcome.status == "ok"` and the method has a tier and is not `local_navigation`; `sourced_texts` present: one passage per item whose text is in the body and within the passage cap, origin `provider_summary` for `search`/`news`, `structured_data` for `known_api`; `run_python`: one passage `"Code:\n...\nInput files: ...\nOutput:\n..."` clipped to the cap, source `workspace_sources[input_files[0]]`, origin `structured_data`, only with declared inputs that are all workspace source names and non-empty output; a `url` argument (`fetch`, `read_document`): `bounded_passages` over the body's paragraphs, skipping presentation lines (the Dec 11 prefixes at old `tools.py:157`, image-lead blocks, the truncation marker), origin `generated_answer` when the method is `document` else `source_text`; anything else: none.
 
-Two changes to Dec 11, and only these: `_materialize_text_proposal` has no per-finding evidence cap; `detachment_lint` removes spans inside straight or curly double quotes from `claim` before matching.
+Two changes to Dec 11, and only these: `_materialize_text_proposal` has no per-finding evidence cap; `detachment_lint(finding)` skips a match in `claim` that is inside straight or curly double quotation marks or whose three-word window is verbatim in one of `finding.supports` (see "Design finding" above; the lint therefore runs after materialization, as on Dec 11).
 
 - [ ] **Failing tests.** Copy the six lint rows of `scratch/residual_2026-12-11/dissent/harness/rejections.csv` (reason starts "claim contains banned register") into the test file as fixtures; `scratch/` is gitignored, so the test must not read the CSV.
-  - `TestDetachmentLint`: parametrized over the six claims, the three that quote the likelihood word pass and the three that paraphrase it fail; `derivation` and `quote` are never scanned; an unquoted "likely" in `topic` fails.
+  - `TestDetachmentLint`: each of the six claims is rejected when its cited passage does not contain the words around the match, and accepted when the passage does (hand-built passages; 47162 has two matches and needs both covered); a match inside double quotation marks is accepted with no supporting passage; `derivation` and `quote` are never scanned; an unsupported "likely" in `topic` fails.
   - `TestMaterialize`: a typed `quote`, `retrieved_how`, `verification_tier`, `supports` or `finding_id` is rejected with the code-owned-fields reason; an unknown ref is rejected; a finding citing two passages totalling 3,200 characters is accepted and its `supports` carry each passage's text, URL, method and ref; `source_url` that disagrees with the first ref is rejected; `evidence_kind="run_python"` citing a fetched passage is rejected.
   - `TestPassages`: a fetch body of three paragraphs yields three passages bound to the call URL; a `document` read yields `generated_answer`; search results built by the real `_format_exa_results` yield one passage per highlight with that result's URL; `run_python` without `input_files`, with an unknown file, with `status="error"` or with empty output yields none; error, blocked and `local_navigation` outcomes yield none.
   - `TestMarkPassages`: every delivered ref appears once in the marked body immediately before its passage text; refs continue from `first_number`; when markup would exceed `max_markup_chars` the remaining passages are not delivered, a notice says how many, and a trailing `call again with start_char=` marker is still the last line.
@@ -282,14 +293,14 @@ Start from `git show 219bb4db:metaculus_bot/research/agentic/driver_prompt.py` (
 - [ ] **Failing tests** (class `TestRigorLoop`, each drives `run_agentic_loop(..., protocol=RigorProtocol(...))` with `FakeLlm` and fake tools):
   - `test_plan_gate`: a fetch before any plan gets the plan-required error and the tool handler is not called; after `set_research_plan` the fetch runs; two gated batches without a plan then let the third run and mark `plan_skipped`.
   - `test_evidence_refs_round_trip`: the fetch result the model sees contains `[ev_1]`; `record_findings` citing `ev_1` banks a finding whose support quote equals the passage text and whose URL is the fetched URL; citing `ev_99` or typing a `quote` is rejected and recorded in `archive()["rejections"]`.
-  - `test_detachment_quoted_span`: an unquoted "will likely" claim is rejected, the same words inside double quotes are banked.
+  - `test_detachment_exemption`: a "will likely" claim citing a passage without those words is rejected; the same claim citing a passage that contains them is banked; the words inside double quotation marks are banked.
   - `test_conclude_gate`: conclude without gap accounting is rejected twice with the debts listed, the third conclude is accepted; with full accounting and two successful fetches the first conclude is accepted.
   - `test_internal_tools_admitted_past_deadline`: with a fake clock past the conclude threshold and the call cap reached, a fetch is rejected while `record_findings` and `conclude` in the same batch run and count in `telemetry.tool_calls`.
   - `test_one_nudge`: a text-only turn gets the nudge once; a second text-only turn ends research; the continuation messages do not end with the nudge.
   - `test_clean_conclude_has_no_interruption_note`; `test_pre_research_forecast_is_the_plan_forecast`; `test_computed_evidence_needs_declared_inputs` (with a workspace holding one source file and a faked `run_python` handler).
 - [ ] Implement; run the file plus `tests/test_agentic_protocol.py`; lint, typecheck, lint_imports; commit "Add the rigor research protocol".
 
-### Task 9: Prospective manifest, extract/score split, spend owner (Terra medium; depends on 1; parallel with 2-8)
+### Task 9: Prospective manifest, extract/score split, spend owner (Astra medium; depends on 1; parallel with 2-8)
 
 **Files:** Modify `backtest/reply_scoring.py`, `backtest/experiment.py`, `credit_telemetry.py`. Create `backtest/live/manifest.py`, `backtest/live/resolutions.py`, tests `tests/backtest/test_backtest_live_manifest.py`, `test_backtest_live_resolutions.py`; extend `tests/backtest/test_backtest_common.py` (or the file that tests `score_reply`) and the credit telemetry tests.
 
@@ -325,14 +336,22 @@ def owner_call_counts(owner: str) -> dict[str, int]                         # ro
 
 A prospective `ManifestQuestion` has `resolution_raw=""`, `resolution_parsed=None`, `api_resolution_string=None`, `archive_timestamp` = run time, `research_sha256=""`, `research_chars=0`, `production_forecast={}`, `production_spot_peer_score=None`, and `question_json` as fetched (bounds, options, background kept; the question is not passed through `prepare_question_for_backtest`). A fetched question that already has a resolution raises. `refresh_resolutions` fills `resolution_raw`, `resolution_parsed`, `api_resolution_string` using the same parsing the performance dataset uses for a resolved API question (find it from `performance_analysis`; do not write a second parser) and never touches `question_json`. `score_stored_forecasts` scores `forecast_extracted` rows of resolved questions from `row.forecast` (binary probability, option vector, CDF) through `score_extracted` and appends the row as `scored`; annulled questions are left alone.
 
-Spend owner: every completion made while `spend_owner` is set in the calling context is added to that owner's total, including one made by a `GeneralLlm` built before the context was entered and one made inside `asyncio.to_thread`. The implementer picks the mechanism (metadata stamped at call time, or the ContextVar read in the callback) that passes the tests below.
+Spend owner: every completion made while `spend_owner` is set in the calling context is added to that owner's total, including one made by a `GeneralLlm` built before the context was entered and one made inside `asyncio.to_thread`. Read the ContextVar in the tracker callback first; if the callback does not run in the caller's context, stamp the owner into the call metadata in `llm_call_metadata` and in `GeneralLlm` invocations instead. The tests below decide.
 
 - [ ] **Failing tests:** `score_reply` equals `score_extracted(extract_reply())` on the existing binary, multiple-choice and numeric fixtures; prospective manifest round-trips through `write_manifest`/`load_manifest` with null resolutions and raises on a resolved question; refresh writes a boolean, an option string, a float and an out-of-bounds label and leaves an open question null; stored forecasts score to the same value as `score_reply` on the same reply and no parser is called; two concurrent tasks with different owners making `litellm.acompletion(mock_response=...)` calls land in separate owner totals, and the role ledger total is unchanged from today.
 - [ ] Implement; `uv run pytest tests/backtest -q -k "live or common or spend or scoring"` and the credit telemetry tests (`rg -l credit_telemetry tests`); lint, typecheck; commit "Add prospective manifests, stored-forecast scoring and spend owners".
 
-### Task 10: Live session, briefing snapshot, runner and CLI (Astra medium; depends on 2, 4, 5, 8, 9)
+### Task 10: Live briefing, session, runner and CLI (Astra medium, three sequential subtasks)
 
-**Files:** Create `backtest/live/{briefing,session,trace,runner,estimate}.py`, `backtest/experiments/research_protocol.py` (arms and config only; the report is Task 11), tests `tests/backtest/test_backtest_live_e2e.py`, `test_backtest_live_cli.py`. Modify `backtest/cli.py`, `backtest/experiments/__init__.py` (`LIVE_EXPERIMENTS`).
+The interfaces below are shared; the work splits into three subtasks, each with its own tests and commit, so a reviewer can reject one and pass its neighbour.
+
+| Subtask | Depends on | Files | Tests |
+|---|---|---|---|
+| 10a Briefing snapshot and experiment config | 4, 5, 9 | `backtest/live/briefing.py`, `backtest/experiments/research_protocol.py` (arms and config; the report is Task 11), `backtest/experiments/__init__.py` (`LIVE_EXPERIMENTS`) | `tests/backtest/test_backtest_live_briefing.py` |
+| 10b Session and trace | 2, 8, 9, 10a | `backtest/live/session.py`, `trace.py` | `tests/backtest/test_backtest_live_session.py` |
+| 10c Runner, estimate, CLI, end-to-end test | 10b | `backtest/live/runner.py`, `estimate.py`, `backtest/cli.py` | `tests/backtest/test_backtest_live_e2e.py`, `test_backtest_live_cli.py` |
+
+10a tests: a snapshot round-trips through `load_snapshot` (text, workspace files and state, images, flags); `arm_workspace` gives two independent copies; the fake `gather` runs inside a cache scope that the caller's scope cannot see; a same-quantity market in the fake provider result lands in `market_flags`. 10b tests: one arm session with fakes writes every trace file, a `forecast_extracted` final row and a pre-research row; each failure kind listed under Rows yields `session_failed` with its cause; an unexpected exception propagates.
 
 **Produces:**
 
@@ -373,11 +392,11 @@ def estimate_live(manifest, rows, options, *, calibrate_from: Path | None) -> di
 Behaviour:
 - **Briefing**, once per question, inside `cache_scope()` and a fresh workspace, with `spend_owner` set and `apply_production_research_flags()` applied: the default `gather` builds a `TemplateForecaster` as the probe's `build_forecaster` does (`is_benchmarking=False`, `publish_reports_to_metaculus=False`) and calls its orchestrator's `gather_briefing` (`forecaster.py:388`). Then every resolution-source URL is materialized into the workspace (`materialize_cached_file`) and `resolution_image_views` is computed, all before leaving the scope. Saved: `briefing.md`, `briefing.json` (provider results, URLs, flags, spend, workspace `sources`/`latest`/`dates`/`content_types`/`used`), the workspace directory, the images. A `briefing` row with status `briefing_done` and the briefing's cost is appended. An existing snapshot is loaded, never regathered.
 - **Flags**: `market_flags` lists same-quantity markets in the fresh snapshot. Read them from the prediction-market provider result's structured `details` if it carries the relation label; otherwise parse the snapshot table by column name (the lesson recorded in `selection.json` notes; `scratch/research_harness_bench_2026-12/filter.py` shows the columns). `nowcast` is membership in `RESEARCH_PROTOCOL_BENCH_NOWCAST_QIDS`. Both go on every row's `extra`; a flagged question still runs.
-- **Session**, per arm, inside its own `cache_scope()`, with its own workspace copy set in `workspace_context`, its own `question_ladder_context` and tool set, and `spend_owner` set: `build_loop_inputs`; system prompt by arm; `LoopConfig(model=haiku.slug, reasoning_effort=options.effort, max_tool_calls, wall_deadline_s` from `GAP_FILL_V2_DEFAULT_CONFIG`, `conclude_threshold_s=GAP_FILL_V2_CONCLUDE_THRESHOLD)`; `run_agentic_loop(..., protocol=protocol_for(arm), tool_observer=..., initial_images=snapshot.images, resolution_source_urls=[])` with an `llm_call` wrapper that logs each completion. No fallback driver. Then the continuation: a `ContinuationForecaster` subclass in `session.py` that records each tool reply and drops an `input_files` argument before running Python; prompt `render_prompt(question, CONTINUATION_RESEARCH_POINTER)`; deadline `FORECASTER_SOFT_DEADLINE / 2`; no retry as a plain forecast. Verify first that `render_prompt` builds the same prompt `_run_forecast_on_binary/multiple_choice/numeric` send for a Metaculus question, and report a difference instead of working around it. The final answer text is appended to the saved messages.
-- **Rows**: final row `(qid, arm, "haiku", 1)` with `reply_text`, then `extract_reply` fills `forecast`, `rung`, `block_present` and the status becomes `forecast_extracted` (or `extraction_failed`/`build_failed`/`unit_mismatch` as in `runner.score`). Pre-research row `(qid, arm + "_pre", "haiku", 1)`: the submitted payload rendered as a fenced STRUCTURED FORECAST block and extracted the same way; `session_failed` with cause `no_pre_forecast` when absent. A session with no continuation context, a refusal, a `ContinuationStepExhaustedError`, a continuation timeout, an empty continuation or an `openai.OpenAIError` is a `session_failed` final row with the cause; any other exception propagates. `extra` on the final row: effort, stop reason, failure cause, wall seconds, steps, tool calls, per-tool counts, distinct successful fetch URLs, cache hits (observer events with method `cache`), paid document reads, plan and conclude rejections, lint and provenance rejections, findings banked, spend by role, unpriced call counts, flags, pair start times, `resumed`. `cost_usd` is the owner's OpenRouter total.
-- **Traces**: the files in the run-directory map. `messages.json` is `LoopResult.raw_messages` plus the continuation turns, so reasoning blocks, tool calls, tool results, gate rejections and nudges are all present in order. `peer_inputs.json` is `make_snapshot(question, f"{briefing}\n\n---\n\n{render_peer_transcript(...)}", None, tuple(result.peer_images))`, the composition at `forecaster.py:1017-1021`. The rigor arm also writes `findings.md` and `protocol_archive.json`. Continuation workspaces are cleaned up.
-- **Runner**: `RunLock` and `run_logging`; `run.json` records the experiment, effort, model metadata and a question order shuffled once with `RESEARCH_PROTOCOL_BENCH_ORDER_SEED` and reused on resume; changing the effort on a run directory that has rows raises. Per question: briefing, then both arms with `asyncio.gather`. Resume: an arm with a terminal row is skipped; a pair completed across invocations is marked `resumed`. Budget: `InvocationBudget(options.budget_usd)`; a question starts only if the budget affords the per-question estimate, spend is added from owner totals as each briefing and session ends, and the run stops starting questions once the budget is reached (an in-flight question can overshoot by at most its own cost). `install_role_spend_tracker()` and `load_keys` as in `_ExperimentRunner.prepare`. Exit code 1 when the budget stopped the run.
-- **Estimate**: without `calibrate_from`, an upper bound per session from the model's uncached prices in `models.py`: `max_steps` turns, each re-reading a prompt that grows by `max_result_chars` per tool call up to `max_tool_calls`, plus the continuation, and the output lists its assumptions. With `calibrate_from`, the mean measured cost per arm and per briefing from that run's rows. Unpriced provider calls are reported as maximum counts.
+- **Session**, per arm, inside its own `cache_scope()`, with its own workspace copy set in `workspace_context`, its own `question_ladder_context` and tool set, and `spend_owner` set: `build_loop_inputs`; system prompt by arm; `LoopConfig(model=haiku.slug, reasoning_effort=options.effort, max_tool_calls, wall_deadline_s` from `GAP_FILL_V2_DEFAULT_CONFIG`, `conclude_threshold_s=GAP_FILL_V2_CONCLUDE_THRESHOLD)`, with no time budget (all 28 questions are closed; the research providers do not gate on question state, and the prompt window reads only open and resolution times, `prompts.py:146-166`); `run_agentic_loop(..., protocol=protocol_for(arm), tool_observer=..., initial_images=snapshot.images, resolution_source_urls=[])` with an `llm_call` wrapper that logs each completion. No fallback driver. Then the continuation: a `ContinuationForecaster` subclass in `session.py` that records each tool reply and drops an `input_files` argument before running Python; prompt `render_prompt(question, CONTINUATION_RESEARCH_POINTER)`; deadline `FORECASTER_SOFT_DEADLINE / 2`; no retry as a plain forecast. Verify first that `render_prompt` builds the same prompt `_run_forecast_on_binary/multiple_choice/numeric` send for a Metaculus question, and report a difference instead of working around it. The final answer text is appended to the saved messages.
+- **Rows**: final row `(qid, arm, "haiku", 1)` with `reply_text`, then `extract_reply` fills `forecast`, `rung`, `block_present` and the status becomes `forecast_extracted` (or `extraction_failed`/`build_failed`/`unit_mismatch` as in `runner.score`). Pre-research row `(qid, arm + "_pre", "haiku", 1)`: the submitted payload rendered as a fenced STRUCTURED FORECAST block and extracted the same way; `session_failed` with cause `no_pre_forecast` when absent. A session with no continuation context, a refusal, a `ContinuationStepExhaustedError`, a continuation timeout, an empty continuation or an `openai.OpenAIError` is a `session_failed` final row with the cause; any other exception propagates. `extra` on the final row: effort, stop reason, failure cause, wall seconds, steps, tool calls, per-tool counts, distinct successful fetch URLs, cache hits (observer events with method `cache`), paid document reads, plan and conclude rejections, lint and provenance rejections, findings banked, spend by role, unpriced call counts, flags, pair start times, `resumed`. `cost_usd` is the session's completions (from the wrapper) plus the owner's tool-side total; `key_alias` is the key the completions billed.
+- **Traces**: the files in the run-directory map. `messages.json` is `LoopResult.raw_messages` plus the continuation turns, so reasoning blocks, tool calls, tool results, gate rejections and nudges are all present in order. `peer_inputs.json` is `make_snapshot(question, f"{briefing}\n\n---\n\n{render_peer_transcript(...)}", None, tuple(result.peer_images))`, the composition at `forecaster.py:1017-1021`; for the rigor arm see "Peer inputs for the rigor arm" above. The rigor arm also writes `findings.md` and `protocol_archive.json`. Continuation workspaces are cleaned up.
+- **Runner**: `RunLock` and `run_logging`; `run.json` records the experiment, effort, model metadata and a question order shuffled once with `RESEARCH_PROTOCOL_BENCH_ORDER_SEED` and reused on resume; changing the effort on a run directory that has rows raises. Per question: briefing, then both arms with `asyncio.gather`. Resume: an arm with a terminal row is skipped; a pair completed across invocations is marked `resumed`. Budget: `InvocationBudget(options.budget_usd)`; a question starts only if the budget affords the per-question estimate, spend is added from owner totals as each briefing and session ends, and the run stops starting questions once the budget is reached (an in-flight question can overshoot by at most its own cost). `install_role_spend_tracker()` as in `_ExperimentRunner.prepare`; no `load_keys` (see Global Constraints). Exit code 1 when the budget stopped the run.
+- **Estimate**: without `calibrate_from`, an upper bound per session from the model's uncached prices in `models.py`: `max_steps` turns, each re-reading a prompt that grows by `max_result_chars` per tool call up to `max_tool_calls`, plus the continuation, plus a per-question briefing term. The briefing term cannot come from token counts: take it from production's per-role spend, the mean per question of the non-forecaster, non-driver roles in recent `CREDIT_ROLE_SPEND` lines (`make cost_report` and `backtests/telemetry_archive`, both free), read once and stored as `RESEARCH_PROTOCOL_BENCH_BRIEFING_USD_ASSUMED` with its receipt in `docs/constants.md`. The output names every assumption and says the figure is an upper bound for sessions and a production average for briefings. With `calibrate_from`, the mean measured cost per arm and per briefing from that run's rows replaces both. Unpriced provider calls are reported as maximum counts.
 - **CLI** (each subcommand takes `--run-dir`):
   - `live-manifest --questions <qid ...> [--archive-dir backtests/research_archive/by_qid]` writes `manifest.json` (Metaculus reads only).
   - `live-plan --experiment research_protocol [--questions ...] [--effort high] [--calibrate-from <run_dir>]` prints the estimate; free.
@@ -385,7 +404,7 @@ Behaviour:
   - `refresh-resolutions` runs `refresh_resolutions` then `score_stored_forecasts`; Metaculus reads only.
   - `report --experiment research_protocol` accepts live experiments; `plan` and `run` do not list them.
 
-- [ ] **Failing end-to-end test** `tests/backtest/test_backtest_live_e2e.py::TestLiveBench`: a prospective manifest of one binary, one multiple-choice and one numeric question (reuse `backtest_fakes._question`); `LiveDeps` with a fake `gather` that writes one file into the workspace and puts one page into `run_cache`, fake tools (`fetch`, `search_web`, `run_python`) and a scripted LLM per arm. The rigor script walks every gate: fetch before plan, plan, fetch, a rejected typed quote, an accepted `evidence_refs` finding, a rejected unquoted "likely", an accepted quoted one, a rejected conclude, an accepted conclude. The simple script: opening `private_forecast`, a fetch, a report. Both end with a STRUCTURED FORECAST continuation. Assertions:
+- [ ] **Failing end-to-end test** `tests/backtest/test_backtest_live_e2e.py::TestLiveBench`: a prospective manifest of one binary, one multiple-choice and one numeric question, each closed and unresolved with a close time in the past (extend `backtest_fakes._question`); `LiveDeps` with a fake `gather` that writes one file into the workspace and puts one page into `run_cache`, fake tools (`fetch`, `search_web`, `run_python`) and a scripted LLM per arm. The rigor script walks every gate: fetch before plan, plan, fetch, a rejected typed quote, an accepted `evidence_refs` finding, a rejected unquoted "likely", an accepted quoted one, a rejected conclude, an accepted conclude. The simple script: opening `private_forecast`, a fetch, a report. Both end with a STRUCTURED FORECAST continuation. Assertions:
   - `calls.jsonl` holds, per question, one `briefing` row and `simple`, `rigor`, `simple_pre`, `rigor_pre` rows with status `forecast_extracted` and a stored forecast; the `gather` fake ran once per question.
   - Each arm's `messages.json` contains the system prompt, every scripted assistant turn, one tool message per tool call including each rejection text, the continuation instruction and the final answer; `summary.json` holds both parsed forecasts and, for rigor, one plan rejection, two findings rejections and one conclude rejection; `trace.md`, `tool_events.jsonl`, `llm_calls.jsonl`, `peer_inputs.json` exist and the rigor arm has `findings.md`.
   - Isolation: the page the fake `gather` cached is not a cache hit in either arm; a file one arm's fake `run_python` writes is absent from the other arm's workspace; both arms see the briefing file.
@@ -394,11 +413,11 @@ Behaviour:
   - With `budget_usd` below one question's estimate no question starts and the exit code is 1.
   - After `refresh_resolutions` with a fake fetch that resolves two questions, `score_stored_forecasts` scores their four rows each and leaves the third question's rows unscored.
 - [ ] **Failing CLI tests** `test_backtest_live_cli.py`: `live-run` without `--i-accept-spend` or `--budget-usd` exits with an argparse error; `live-plan` prints JSON with a per-question and a total estimate and makes no call; `run --experiment research_protocol` is rejected.
-- [ ] Implement in this order: briefing snapshot, session, trace, runner, estimate, CLI. Run both test files, then `uv run pytest tests/backtest -q`; lint, typecheck, lint_imports; commit "Add the live research protocol runner".
+- [ ] For each subtask in order: write its failing tests, implement, run its test files, lint, typecheck, lint_imports, commit ("Snapshot live briefings for the research protocol bench", "Run and trace one research protocol session", "Add the live research protocol runner and commands"). After 10c run `uv run pytest tests/backtest -q`.
 
-### Task 11: Report (Terra medium; depends on 9; parallel with 10 using the row schema above)
+### Task 11: Report (Astra medium; depends on 9 and 10a; parallel with 10b and 10c using the row schema above)
 
-**Files:** Modify `backtest/experiments/research_protocol.py` (add `write_report` after Task 10 lands, or agree the file split with Task 10's owner first). Create `backtest/live/report.py`, `tests/backtest/test_backtest_live_report.py`.
+**Files:** Modify `backtest/experiments/research_protocol.py` (one line: point `RESEARCH_PROTOCOL.write_report` at this task's function, after 10a has committed the file). Create `backtest/live/report.py`, `tests/backtest/test_backtest_live_report.py`.
 
 **Produces:** `write_live_report(inputs: ReportInputs) -> None` writing `report.json` and `report.md` to `inputs.output_dir`.
 - Process table, available on the run day, per arm: sessions, completions and failures by cause, mean and median cost, wall time, tool calls, distinct fetches, cache hits, paid reads, plan and conclude rejections, findings banked, extraction rungs.
@@ -426,29 +445,33 @@ make backtest ARGS="live-plan --run-dir scratch/backtest_runs/research_protocol_
 
 ## Smoke run (paid; the operator approved this one run, quote the `live-plan` estimate first)
 
-Three questions resolving 2027-01-01, one per type, both arms, Haiku 5.5 at high effort: 47085 (multiple choice, Arena Creative Writing leaderboard; its archived resolution-source result lists a fetched dataset file), 47018 (numeric, Summit Greenland minimum temperature; resolution source read through the renderer and a document read in production), 46524 (binary, IOM Missing Migrants Mediterranean deaths; resolution source fetched). Chosen from `backtests/research_archive/by_qid/<qid>.jsonl` resolution-source provider results with status `ok`; most archived records predate the `fetched_urls` field, so richness is judged from the rung counts.
+Three questions resolving 2027-01-01, one per type, both arms, Haiku 5.5 at high effort: 47085 (multiple choice, Arena Creative Writing leaderboard; its archived resolution-source result lists a fetched dataset file), 47018 (numeric, Summit Greenland minimum temperature; resolution source read through the renderer and a document read in production), 46524 (binary, IOM Missing Migrants Mediterranean deaths; resolution source fetched). Their archived source maps read `huggingface.co: ok` (arena.ai gave no resolving content), `gml.noaa.gov#2: ok`, `missingmigrants.iom.int: ok`. Chosen from `backtests/research_archive/by_qid/<qid>.jsonl` resolution-source provider results with status `ok`; most archived records predate the `fetched_urls` field, so richness is judged from the rung counts.
 
 ```bash
-tmux new-session -d -s research_protocol_smoke "set -o pipefail; cd /home/jan/workspace/metaculus-bot && make backtest ARGS='live-run --run-dir scratch/backtest_runs/research_protocol_smoke --experiment research_protocol --effort high --budget-usd <estimate, rounded up> --i-accept-spend --question-concurrency 1' 2>&1 | tee ~/logs/research_protocol_smoke.log; echo EXITCODE=\$? >> ~/logs/research_protocol_smoke.log"
+tmux new-session -d -s research_protocol_smoke "set -o pipefail; cd /home/jan/workspace/metaculus-bot && make backtest ARGS='live-run --run-dir scratch/backtest_runs/research_protocol_smoke --experiment research_protocol --effort high --budget-usd <twice the live-plan total, rounded up> --i-accept-spend --question-concurrency 1' 2>&1 | tee ~/logs/research_protocol_smoke.log; echo EXITCODE=\$? >> ~/logs/research_protocol_smoke.log"
 ```
 
-It writes `scratch/backtest_runs/research_protocol_smoke/` as mapped above: 3 briefings, 6 sessions, 15 rows (3 `briefing`, 6 final, 6 pre-research). It publishes nothing. QA before the 28-question run reads, for each of the six sessions, `trace.md` in full against `messages.json`, then `summary.json`, `tool_events.jsonl`, `peer_inputs.json`, the rigor `findings.md`, and the three `briefing.md` files. Then `make backtest ARGS="report --run-dir scratch/backtest_runs/research_protocol_smoke --experiment research_protocol"` for the process table, and `live-plan --calibrate-from scratch/backtest_runs/research_protocol_smoke` on a new run directory for the 28-question estimate. The bench uses its own run directory and its own approval.
+The budget is twice the estimate because the briefing term is a production average and the guard stops new questions once spend reaches the budget; quote both numbers to the operator. It writes `scratch/backtest_runs/research_protocol_smoke/` as mapped above: 3 briefings, 6 sessions, 15 rows (3 `briefing`, 6 final, 6 pre-research). It publishes nothing. QA before the 28-question run reads, for each of the six sessions, `trace.md` in full against `messages.json`, then `summary.json`, `tool_events.jsonl`, `peer_inputs.json`, the rigor `findings.md`, and the three `briefing.md` files. Then `make backtest ARGS="report --run-dir scratch/backtest_runs/research_protocol_smoke --experiment research_protocol"` for the process table, and `live-plan --calibrate-from scratch/backtest_runs/research_protocol_smoke` on a new run directory for the 28-question estimate. The bench uses its own run directory and its own approval.
 
 ## Dependencies and suggested models
 
+Models follow the operator's guidance for this build: Astra through codex for complex, checkable work; Luna xhigh for simple work; Opus where the task is wording and judgment.
+
 | Task | Depends on | Model |
 |---|---|---|
-| 1 Constants and hoists | none | Luna xhigh |
-| 2 Protocol seam | 1 | Terra medium |
+| 1 Constants, hoists, shared result type | none | Luna xhigh |
+| 2 Protocol seam | 1 | Astra medium |
 | 3 Per-item sources | 1 | Luna xhigh |
-| 4 Scoped caches | none | Terra medium |
-| 5 Briefing and loop-input seams | 2 (same files as the loop's callers) | Terra medium |
-| 6 Rigor core | 1, 3 | Astra medium |
+| 4 Scoped caches | none | Astra medium |
+| 5 Briefing and loop-input seams | 2 | Luna xhigh |
+| 6 Rigor core | 1, and the lint decision above | Astra medium |
 | 7 Rigor prompt | 1 (interface from 6) | Opus high |
 | 8 RigorProtocol | 2, 6, 7 | Astra medium |
-| 9 Manifest, scoring split, spend owner | 1 | Terra medium |
-| 10 Live runner and CLI | 2, 4, 5, 8, 9 | Astra medium |
-| 11 Report | 9 (row schema from 10) | Terra medium |
+| 9 Manifest, scoring split, spend owner | 1 | Astra medium |
+| 10a Briefing snapshot | 4, 5, 9 | Astra medium |
+| 10b Session and trace | 2, 8, 9, 10a | Astra medium |
+| 10c Runner, estimate, CLI, end-to-end test | 10b | Astra medium |
+| 11 Report | 9, 10a | Astra medium |
 | 12 Docs, gates, dry run | all | Luna xhigh |
 
-After Task 1: 2, 3, 4, 9 run in parallel; then 5, 6, 7; then 8; then 10 and 11; then 12. File ownership is disjoint within each wave except `experiments/research_protocol.py`, which Task 10 creates and Task 11 extends afterwards.
+Waves: 1; then 2, 3, 4, 9 together (6 and 7 may start with them, since they read only Task 1's types and the interfaces written here); then 5, 8, 10a; then 10b and 11; then 10c; then 12. Within a wave no two tasks write the same file: `types.py` belongs to Task 1 then Task 2, `constants.py` to Task 1, `experiments/research_protocol.py` to 10a then one line from 11, `backtest/cli.py` to 10c.
