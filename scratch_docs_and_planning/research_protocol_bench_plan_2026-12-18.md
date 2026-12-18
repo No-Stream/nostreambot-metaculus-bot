@@ -12,6 +12,8 @@
 
 ## Design finding to settle before Task 6's lint step
 
+**Settled 2026-12-18 by the lead: the recommended two-clause rule below is adopted.**
+
 The design fixes the detachment check by exempting "text inside quotation marks in `claim`" and says three of the six historical lint rejections quoted a source. In `scratch/residual_2026-12-11/dissent/harness/rejections.csv` none of the six claims has the likelihood word inside quotation marks (47084 "Most Probable (A)" is a scenario name; 47162 and the first 47190 row reproduce source wording without quote marks). The quotation-mark rule as written would not have accepted any of them. Recommended rule, which is what the Astra review asked for ("exempt verified attributed spans"): a likelihood word in `claim` is exempt when it sits inside double quotation marks **or** when the claim's words around it (the match plus one word on each side, whitespace- and case-normalized) appear verbatim in one of the finding's cited passages. Code checks it, and the researcher does not have to learn a quoting convention. Task 6 is written for this rule; if the operator keeps the quotation-mark rule alone, drop the second clause and its tests. The cited passage text for the six rows was not found in the harness directory, so the tests build passages by hand.
 
 ## Global Constraints
