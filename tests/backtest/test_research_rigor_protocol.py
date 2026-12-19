@@ -67,6 +67,23 @@ class TestRigorLoop:
 
         assert "input_files" in python_schema["parameters"]["properties"]
 
+    async def test_valid_retry_precedes_fetch_without_skipping_plan_gate(self, handler: AsyncMock) -> None:
+        llm = FakeLlm(
+            [
+                batch(tool_call("invalid", "set_research_plan", {}), fetch("blocked", "first")),
+                batch(fetch("allowed"), plan()),
+                response("done"),
+                response("stop"),
+            ]
+        )
+        result = await run(llm, tool_spec("fetch", handler))
+        archive = result.protocol_archive
+        assert archive["plan"]
+        assert not archive["plan_skipped"]
+        assert archive["plan_nudges"] == 1
+        assert [r["call_id"] for r in archive["rejections"]] == ["invalid", "blocked"]
+        handler.assert_awaited_once_with(url="https://example.org/report")
+
     async def test_plan_gate(self, handler: AsyncMock) -> None:
         tool = tool_spec("fetch", handler)
         llm = FakeLlm(
@@ -234,7 +251,7 @@ class TestRigorLoop:
     ) -> None:
         llm = FakeLlm(
             [
-                batch(plan(dry_run_forecast=forecast), fetch("early")),
+                batch(plan(dry_run_forecast=forecast), fetch("early", "first")),
                 batch(fetch("page")),
                 response("done"),
                 response("stop"),
@@ -242,8 +259,12 @@ class TestRigorLoop:
         )
         result = await run(llm, tool_spec("fetch", handler))
         assert result.pre_research_forecast == forecast
-        handler.assert_awaited_once()
-        assert [r["call_id"] for r in result.protocol_archive["rejections"]] == ["early"]
+        assert handler.await_args_list == [
+            call(url="https://example.org/first"),
+            call(url="https://example.org/report"),
+        ]
+        assert not result.protocol_archive["rejections"]
+        assert result.protocol_archive["plan_nudges"] == 0
 
     @pytest.mark.parametrize("value", ["1", "42"])
     async def test_computed_evidence_needs_declared_inputs(self, tmp_path: Path, value: str) -> None:

@@ -29,6 +29,13 @@ class TestLeakGate:
         assert gate.rule("Lowest temperature at Summit Greenland during") is None
         assert gate.rule("The Met Office forecasts snow at Summit, Greenland") is None
 
+    @pytest.mark.parametrize("host", ["llmodds.com", "vortavor.com", "asturna.com"])
+    def test_agent_forecast_urls(self, gate, host):
+        assert gate.rule(f"https://{host}/questions/46732") == "url"
+
+    def test_related_market_urls(self, gate):
+        assert gate.rule("https://polymarket.com/event/related") is None
+
     def test_embedded_domain(self, gate):
         assert gate.rule("https://proxy.org/?next=https%253A%252F%252Fwww.metaculus.com%252Fq") == "url"
         assert gate.rule("https://notmetaculus.com/") is None

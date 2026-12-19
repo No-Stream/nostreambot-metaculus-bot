@@ -271,7 +271,11 @@ class RigorProtocol:
     ) -> None:
         limit = config.max_result_chars + RESEARCH_PROTOCOL_BENCH_EVIDENCE_MARKUP_RESERVE_CHARS
         results: dict[str, _ToolExecutionResult] = {}
-        admitted = self._admit(tool_calls, state, config, must_conclude=must_conclude, results=results)
+        plans = [call for call in tool_calls if call.name == "set_research_plan"]
+        remaining = [call for call in tool_calls if call.name != "set_research_plan"]
+        for call in self._admit(plans, state, config, must_conclude=must_conclude, results=results):
+            results[call.id] = self._internal(call, state, config, now)
+        admitted = self._admit(remaining, state, config, must_conclude=must_conclude, results=results)
 
         async def run(call: _ToolCall) -> None:
             results[call.id] = await execute_external_call(

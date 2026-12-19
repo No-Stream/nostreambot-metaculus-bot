@@ -1752,6 +1752,8 @@ on-disk size is the only concern, and 200 KB per record is generous headroom for
 
 ## Research protocol bench (experiment-only)
 
+`RESEARCH_LEAK_HOSTS` blocks llmodds.com, vortavor.com and asturna.com because they publish AI agents’ forecasts of bench questions.
+
 ### RESEARCH_PROTOCOL_BENCH_EFFORT
 
 The constants in this group configure the paired simple-versus-rigor research bench. The question ordering seed,

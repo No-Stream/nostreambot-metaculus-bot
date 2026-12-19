@@ -855,6 +855,9 @@ RESEARCH_LEAK_INTERNAL_TOOLS = frozenset({"private_forecast", "set_research_plan
 RESEARCH_LEAK_HOSTS = (
     *QUESTION_PLATFORM_HOSTS,
     "forecast.agenticlearning.ai",
+    "llmodds.com",
+    "vortavor.com",
+    "asturna.com",
     "metaforecast.org",
     "gjopen.com",
     "goodjudgment.com",
