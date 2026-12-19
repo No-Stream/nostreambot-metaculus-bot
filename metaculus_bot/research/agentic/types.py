@@ -34,6 +34,7 @@ class ToolOutcome(BaseModel):
     sourced_texts: list[SourcedText] = Field(default_factory=list)
     method: str = ""
     status: str = "ok"
+    error_type: str | None = None
     truncated: bool = False
     image_views: list[ImageView] = Field(default_factory=list)
     local_file: str | None = None
@@ -89,6 +90,7 @@ class LoopTelemetry:
     per_call_usage: list[CallUsage] = field(default_factory=list)
     tool_calls: int = 0
     per_tool_counts: dict[str, int] = field(default_factory=dict)
+    tool_errors: dict[str, list[str]] = field(default_factory=dict)
     rendered_fetches: int = 0
     dup_tool_calls: int = 0
     deadline_hit: bool = False

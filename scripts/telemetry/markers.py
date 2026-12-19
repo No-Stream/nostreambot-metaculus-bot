@@ -148,6 +148,19 @@ MARKER_SPECS: list[MarkerSpec] = [
         qid_kind=QID_KIND_QUESTION_ID,  # value_extraction.py emits question.id_of_question
     ),
     MarkerSpec(
+        "research_tool_failure",
+        re.compile(
+            r"RESEARCH_TOOL_FAILURE:\s+question=(?P<question>\S+)\s+tool=(?P<tool>\S+)"
+            r"\s+error=(?P<error>\S+)\s+report=(?P<report>\S+)"
+        ),
+        qid_kind=QID_KIND_QUESTION_ID,
+    ),
+    MarkerSpec(
+        "yahoo_cache",
+        re.compile(r"YAHOO_CACHE:\s+ticker=(?P<ticker>\S+)\s+status=(?P<status>\S+)\s+error=(?P<error>\S+)"),
+        raw_fields=frozenset({"ticker"}),
+    ),
+    MarkerSpec(
         "research_session",
         re.compile(
             r"(?:question=(?P<question>\S+)\s+)?RESEARCH_SESSION:\s+model=(?P<model>\S+)\s+stop=(?P<stop>\S+)\s+pre=(?P<pre>\S+)"

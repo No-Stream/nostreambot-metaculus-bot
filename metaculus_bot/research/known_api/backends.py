@@ -22,6 +22,8 @@ import asyncio
 import logging
 import os
 import re
+import sqlite3
+import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
@@ -32,6 +34,7 @@ from xml.etree.ElementTree import ParseError
 import aiohttp
 import pandas as pd
 import trafilatura
+from yfinance import cache as yfinance_cache
 
 from metaculus_bot.constants import (
     DOCUMENT_TEXT_MAX_PAGES,
@@ -39,6 +42,8 @@ from metaculus_bot.constants import (
     FRED_API_KEY_ENV,
     KNOWN_API_CSV_MAX_ROWS,
     SEC_EDGAR_CONTACT_EMAIL_ENV,
+    YAHOO_SQLITE_CACHE_MAX_ATTEMPTS,
+    YAHOO_SQLITE_CACHE_RETRY_DELAY_S,
 )
 from metaculus_bot.research import document_text, fred_rendering, sec_edgar, ts_fetch
 from metaculus_bot.research.known_api.result import KnownApiResult
@@ -52,6 +57,8 @@ logger = logging.getLogger(__name__)
 
 # The async bound declines a slow result; the FRED and Yahoo clients carry the transport bound.
 FRED_YAHOO_CALL_TIMEOUT_S = 15.0
+_YAHOO_CACHE_INIT_LOCK = threading.Lock()
+_YAHOO_SQLITE_OPERATIONAL_ERRORS = (sqlite3.OperationalError, yfinance_cache._peewee.OperationalError)
 # The default read is the recent window; the driver widens it with start/end when it needs history.
 DEFAULT_OBSERVATIONS = 30
 # The hard cap: a windowed read never renders more than this, newest kept.
@@ -172,14 +179,19 @@ def _render_series_block(
     return "\n".join(parts)
 
 
-async def _bounded(sync_call: Callable[[], KnownApiResult], *, label: str) -> KnownApiResult:
+async def _bounded(
+    sync_call: Callable[[], KnownApiResult], *, label: str, timeout_s: float = FRED_YAHOO_CALL_TIMEOUT_S
+) -> KnownApiResult:
     """Run a blocking backend in a thread with a bounded response wait."""
     try:
-        return await asyncio.wait_for(asyncio.to_thread(sync_call), timeout=FRED_YAHOO_CALL_TIMEOUT_S)
+        return await asyncio.wait_for(asyncio.to_thread(sync_call), timeout=timeout_s)
     except TimeoutError:
-        logger.warning("known_api %s timed out after %ss", label, FRED_YAHOO_CALL_TIMEOUT_S)
+        logger.warning("known_api %s timed out after %ss", label, timeout_s)
         return KnownApiResult(
-            status="error", content_markdown=f"{label} timed out after {FRED_YAHOO_CALL_TIMEOUT_S}s.", source_url=""
+            status="error",
+            content_markdown=f"{label} timed out after {timeout_s}s.",
+            source_url="",
+            error_type="TimeoutError",
         )
 
 
@@ -371,6 +383,13 @@ async def fred_series(
     return await _bounded(_run, label=f"FRED {search or series_id}")
 
 
+def _initialize_yahoo_timezone_cache() -> None:
+    with _YAHOO_CACHE_INIT_LOCK:
+        timezone_cache = yfinance_cache.get_tz_cache()
+        assert timezone_cache is not None
+        timezone_cache.initialise()
+
+
 def _yahoo_history_sync(ticker: str, *, start: date | None, end: date | None, column: str) -> KnownApiResult:
     source_url = f"https://finance.yahoo.com/quote/{ticker}/history/"
     match column:
@@ -384,6 +403,7 @@ def _yahoo_history_sync(ticker: str, *, start: date | None, end: date | None, co
             series_column = "Open"
         case _:
             raise ValueError(f"unsupported Yahoo Finance column: {column!r}")
+    _initialize_yahoo_timezone_cache()
     spec = ts_fetch.SeriesSpec(source="yfinance", series_id=ticker, column=series_column)
     data = ts_fetch.fetch_series(spec, end or _today(), lookback_years=_lookback_years(start, end))
     total = int(data.dropna().shape[0])
@@ -437,15 +457,36 @@ async def yahoo_history(
             return KnownApiResult(
                 status="not_found", content_markdown=f"Yahoo Finance {ticker!r}: {exc}", source_url=source_url
             )
-        except (OSError, ValueError) as exc:
-            logger.warning("known_api Yahoo %s failed (%s): %s", ticker, type(exc).__name__, exc)
+        except (*_YAHOO_SQLITE_OPERATIONAL_ERRORS, OSError, ValueError) as exc:
+            reason = type(exc).__name__
+            if isinstance(exc, _YAHOO_SQLITE_OPERATIONAL_ERRORS) and str(exc).casefold().startswith(
+                ("database is locked", "database table is locked")
+            ):
+                reason = "sqlite_cache_locked"
+            else:
+                logger.warning("known_api Yahoo %s failed (%s): %s", ticker, reason, exc)
             return KnownApiResult(
                 status="error",
-                content_markdown=f"Yahoo fetch failed ({type(exc).__name__}): {exc}",
+                content_markdown=f"Yahoo Finance {ticker!r} failed ({reason}): {exc}",
                 source_url=source_url,
+                error_type=reason,
             )
 
-    return await _bounded(_run, label=f"Yahoo {ticker}")
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + FRED_YAHOO_CALL_TIMEOUT_S
+    result = await _bounded(_run, label=f"Yahoo {ticker}", timeout_s=FRED_YAHOO_CALL_TIMEOUT_S)
+    if result.error_type != "sqlite_cache_locked":
+        return result
+    for _ in range(1, YAHOO_SQLITE_CACHE_MAX_ATTEMPTS):
+        if deadline - loop.time() <= YAHOO_SQLITE_CACHE_RETRY_DELAY_S:
+            break
+        await asyncio.sleep(YAHOO_SQLITE_CACHE_RETRY_DELAY_S)
+        result = await _bounded(_run, label=f"Yahoo {ticker}", timeout_s=deadline - loop.time())
+        if result.error_type != "sqlite_cache_locked":
+            break
+    status = "exhausted" if result.error_type == "sqlite_cache_locked" else "recovered"
+    logger.warning("YAHOO_CACHE: ticker=%s status=%s error=sqlite_cache_locked", ticker, status)
+    return result
 
 
 async def _kalshi_fetch_json(session: Any, url: str, *, budget: KalshiGetBudget | None = None) -> dict | None:

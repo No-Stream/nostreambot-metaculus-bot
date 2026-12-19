@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import replace
 from typing import Any
 
+from aiohttp import ClientError
+from httpx import HTTPError
 from pydantic import ValidationError
 
 from metaculus_bot.constants import GAP_FILL_V2_TOOL_BUDGET_LINE_RESERVE_CHARS
@@ -103,31 +105,30 @@ def _tool_error_result(tool_call: _ToolCall, message: str, max_result_chars: int
 
 
 async def _run_tool_handler(
-    tool_call: _ToolCall,
-    arguments: dict[str, Any],
-    timeout_s: float | None,
-    *,
-    tools_by_name: dict[str, ToolSpec],
+    invoke: Callable[[], Awaitable[ToolOutcome]],
+    timeout_s: float | None = None,
 ) -> ToolOutcome:
     try:
-        handler = tools_by_name[tool_call.name].handler(**arguments)
-        raw_outcome = await asyncio.wait_for(handler, timeout=timeout_s)
+        raw_outcome = await asyncio.wait_for(invoke(), timeout=timeout_s)
         return ToolOutcome.model_validate(raw_outcome)
     except TimeoutError:
         return ToolOutcome(
             content_markdown="Tool timed out." if timeout_s is None else f"Tool timed out after {timeout_s:.2f}s.",
             method="internal",
             status="timeout",
+            error_type="TimeoutError",
         )
     except ValidationError as exc:
         return ToolOutcome(
             content_markdown=f"Tool returned invalid outcome: {exc.errors()[0]['msg']}",
             method="internal",
             status="error",
+            error_type=type(exc).__name__,
         )
-    except (ValueError, TypeError, KeyError, RuntimeError, OSError) as exc:
+    except (ValueError, TypeError, KeyError, RuntimeError, OSError, HTTPError, ClientError) as exc:
         return ToolOutcome(
             content_markdown=f"{type(exc).__name__}: {exc}",
+            error_type=type(exc).__name__,
             method="internal",
             status="error",
         )
@@ -150,7 +151,14 @@ async def execute_external_call(
     spec = tools_by_name.get(call.name)
     if spec is None:
         return _tool_error_result(call, f"Unknown tool: {call.name}", limit)
-    outcome = await _run_tool_handler(call, arguments, spec.timeout_s, tools_by_name=tools_by_name)
+
+    def invoke() -> Awaitable[ToolOutcome]:
+        for key in spec.parameters.get("required", ()):
+            if spec.parameters["properties"][key].get("type") == "string" and not isinstance(arguments.get(key), str):
+                raise TypeError(f"{key} must be a string")
+        return spec.handler(**arguments)
+
+    outcome = await _run_tool_handler(invoke, spec.timeout_s)
     if observe is not None:
         observe(call.name, arguments, outcome)
     return _ToolExecutionResult(
@@ -206,6 +214,9 @@ def _admit_tool_calls(
 
 def _absorb_tool_results(state: _LoopState, results: Sequence[_ToolExecutionResult]) -> None:
     for result in results:
+        outcome = result.outcome
+        if outcome and outcome.status in {"error", "timeout"}:
+            state.telemetry.tool_errors.setdefault(result.tool_name, []).append(outcome.error_type or outcome.status)
         if result.method == "rendered":
             state.telemetry.rendered_fetches += 1
         for image_view in result.image_views:

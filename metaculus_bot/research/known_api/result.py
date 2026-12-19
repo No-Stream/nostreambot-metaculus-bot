@@ -36,6 +36,7 @@ class KnownApiResult:
     links: list[str] = field(default_factory=list)
 
     local_payload: tuple[str, bytes] | None = None
+    error_type: str | None = None
 
     @property
     def is_content(self) -> bool:

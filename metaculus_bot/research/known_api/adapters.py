@@ -36,6 +36,7 @@ def to_tool_outcome(result: KnownApiResult) -> ToolOutcome:
         ),
         method=KNOWN_API_METHOD,
         status=result.status,
+        error_type=result.error_type,
     )
     workspace = current_workspace.get(None)
     if workspace is not None and result.local_payload is not None:

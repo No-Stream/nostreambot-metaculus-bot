@@ -205,12 +205,8 @@ class ContinuationForecaster:
                 outcome = ToolOutcome(content_markdown=str(exc), status="error", method="internal")
             else:
                 try:
-                    outcome = await python_tool.run_python(
-                        **arguments,
-                        ws=workspace,
-                        timeout_s=timeout,
-                    )
-                except TypeError as exc:
+                    outcome = await python_tool.run_python(**arguments, ws=workspace, timeout_s=timeout)
+                except (TypeError, OSError) as exc:
                     outcome = ToolOutcome(content_markdown=str(exc), status="error", method="internal")
         else:
             refusal = (

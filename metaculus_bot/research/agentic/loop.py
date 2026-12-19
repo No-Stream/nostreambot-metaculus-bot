@@ -201,6 +201,8 @@ def _finalize_loop_exit(
     elif t.error:
         t.stop_reason = "error"
     final = protocol.finalize(state)
+    if t.tool_errors and not (final.findings_markdown or t.deadline_hit or t.error) and final.interruption_note:
+        t.error = f"No report after tool failures: {t.tool_errors}"
     messages = copy.deepcopy(final.continuation_messages)
     if final.interruption_note is not None:
         note = {"role": "user", "content": final.interruption_note}

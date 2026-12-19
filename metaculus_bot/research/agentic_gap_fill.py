@@ -243,8 +243,7 @@ async def run_gap_fill_v2(
         today = datetime.now(UTC).strftime("%Y-%m-%d")
         loop_inputs = build_loop_inputs(question, bundle_markdown, today=today)
         initial_images = await resolution_image_views(resolution_image_urls or [])
-        # ONE fetch-ladder session and context per question, so known-API tools and rung 0 share
-        # both the connector and the Kalshi detail-GET budget across the driver's tool calls.
+        # Known-API tools and rung 0 share the connector and the Kalshi budget.
         async with guard._get_session() as session:
             tools = build_gap_fill_tools(
                 question.question_text,
@@ -262,6 +261,16 @@ async def run_gap_fill_v2(
                 resolution_source_urls=resolution_source_urls or [],
                 bin_labels=loop_inputs.bin_labels,
             )
+        report = "completed" if result.telemetry.stop_reason == "report" and result.findings_markdown else "absent"
+        for tool, errors in result.telemetry.tool_errors.items():
+            for error in errors:
+                logger.warning(
+                    "RESEARCH_TOOL_FAILURE: question=%s tool=%s error=%s report=%s",
+                    question.id_of_question,
+                    tool,
+                    error,
+                    report,
+                )
         archive_payload: dict[str, Any] = {
             "transcript": result.transcript,
             "telemetry": dataclasses.asdict(result.telemetry),
