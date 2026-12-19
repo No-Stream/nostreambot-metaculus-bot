@@ -86,7 +86,7 @@ replacement survived the screen, so two binary reserves filled in. List, reasons
 questions into nowcasts.
 
 At run time each question's fresh market snapshot is checked again; a question that now shows a same-quantity
-market is flagged, not dropped, since both arms see it.
+market stops after its briefing and before its sessions (see "Leak control", item 2).
 
 ## Execution
 
