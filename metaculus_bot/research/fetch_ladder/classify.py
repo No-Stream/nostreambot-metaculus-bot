@@ -44,6 +44,7 @@ from metaculus_bot.research.fetch_ladder.verdict import (
     DocumentVerdict,
     PageExtraction,
     content_share,
+    is_reading,
     looks_like_page_chrome,
 )
 from metaculus_bot.research.http_fetch import (
@@ -131,8 +132,7 @@ def _strip_consent_widgets(html_text: str) -> str | None:
     try:
         document = lxml_html.fromstring(html_text)
     except (ValueError, LxmlParserError) as e:
-        # Stripping is optional: an XML-declared XHTML string (ValueError) or a body with no
-        # elements (ParserError) keeps its original bytes for trafilatura.
+        # Keep original bytes for XML declarations and bodies without elements.
         logger.info(f"consent DOM parse skipped for this body: {e}")
         return None
     matches = []
@@ -218,6 +218,41 @@ def _resolution_status_outcome(
     )
 
 
+def _dashboard_text(html: str) -> str | None:
+    """Recover visible data when article extraction drops short cells or flattens CSV rows."""
+    try:
+        document = lxml_html.document_fromstring(html)
+    except (ValueError, LxmlParserError):
+        return None
+    for node in document.xpath(
+        ".//head|.//nav|.//footer|.//script|.//style|.//form|.//a|.//*[@hidden or @role='navigation']"
+    ):
+        node.drop_tree()
+    for block in document.iter("pre"):
+        rows = block.text_content().strip().splitlines()
+        if (
+            len(rows) > 1
+            and "," in rows[0]
+            and all(row.count(",") == rows[0].count(",") for row in rows)
+            and any(re.search(r"\d", row) for row in rows[1:])
+        ):
+            return "\n".join(rows)
+    lines = [part.strip() for part in document.itertext() if part.strip()]
+    text = "\n".join(lines)
+    if not text or not looks_like_page_chrome(text):
+        return None
+    if any(is_reading(line) for line in lines):
+        return text
+    for row in document.iter("tr", "dl", "div"):
+        cells = [cell.text_content().strip() for cell in row.iterchildren("td", "th", "dt", "dd", "span")]
+        if len(cells) < 2 or not cells[0]:
+            continue
+        numeric_row = row.tag == "tr" and sum(bool(re.search(r"\d", cell)) for cell in cells) >= 2
+        if numeric_row or is_reading(f"{cells[0]}: {cells[1]}"):
+            return text
+    return None
+
+
 def _extract_page_text(
     html_text: str, body: bytes, url: str, undecodable_ratio: float, *, remaining_wall_s: float | None = None
 ) -> PageExtraction:
@@ -237,11 +272,14 @@ def _extract_page_text(
     rewritten = rewrite_aria_tables(extraction_html) if undecodable_ratio == 0.0 else None
     source = (body if consent_stripped is None else extraction_html) if rewritten is None else rewritten
     default = _extract_main_text(source, url)
-    if (
-        default is None
-        or looks_like_page_chrome(default)
-        or content_share(default) >= RESOLUTION_SOURCE_CONTENT_SHARE_MIN
-    ):
+    thin = looks_like_page_chrome(default or "")
+    if not thin and content_share(default or "") >= RESOLUTION_SOURCE_CONTENT_SHARE_MIN:
+        return PageExtraction(text=default)
+    if undecodable_ratio == 0.0 and (thin or "<pre" in extraction_html.lower()):
+        dashboard = _dashboard_text(rewritten or extraction_html)
+        if dashboard:
+            return PageExtraction(text=dashboard, structured_data=True)
+    if thin:
         return PageExtraction(text=default)
     if remaining_wall_s is not None:
         wall_left_s = remaining_wall_s - (time.monotonic() - started)
@@ -483,8 +521,7 @@ def _raw_body_outcome(
                 text="",
                 http_status=http_status,
                 content_type=content_type or None,
-                # What we hold is replacement characters rather than the page, which a caller that
-                # escalates says differently to the driver than a type it does not read at all.
+                # A decoding failure can escalate even when an unsupported type cannot.
                 status_reason="undecodable_body" if vacuous == "unsupported_type" else None,
                 escalate_rendered=floor is not None,
             ),
@@ -721,8 +758,7 @@ async def _finish_source(pending: _PendingSource, ctx: context.LadderContext) ->
             _record_source_read(pending, ctx, refusal_reason="source_parse_timeout")
             return _local_refusal(pending)
         except asyncio.CancelledError:
-            # `to_thread` keeps running after cancellation. Keep the parser slot occupied until
-            # the worker really ends, while allowing the caller's wall timeout to return now.
+            # A cancelled thread still needs its parser slot until it exits.
             release_gate_here = False
             worker.add_done_callback(lambda task: _release_parser_gate(task, gate, pending.url))
             _record_source_read(pending, ctx, refusal_reason="source_parse_cancelled")
