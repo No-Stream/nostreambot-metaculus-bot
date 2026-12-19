@@ -16,7 +16,15 @@ from litellm.litellm_core_utils.logging_worker import GLOBAL_LOGGING_WORKER
 # checkout is fine. See `_block_native_egress` for why the guard needs this class specifically.
 from playwright._impl._browser_type import BrowserType as PlaywrightBrowserType
 
+from metaculus_bot.credit_telemetry import reset_donated_key_state_cache
+from metaculus_bot.fallback_openrouter import (
+    clear_deprecation_alerts,
+    reset_credit_key_fallback_count,
+    reset_donated_404_fallback_count,
+    reset_generic_key_fallback_count,
+)
 from metaculus_bot.llm_configs import PARSER_LLM, RESEARCHER_LLM, SUMMARIZER_LLM
+from metaculus_bot.mantic import reset_post_drop_count
 from metaculus_bot.publish_gate import reset_publish_skipped_closed
 from metaculus_bot.publish_hardening import reset_publish_attempt_failures
 from metaculus_bot.research import gemini_search as gsp
@@ -517,6 +525,24 @@ def _isolate_alertable_counters() -> Iterator[None]:
     _zero_alertable_counters()
     yield
     _zero_alertable_counters()
+
+
+def _zero_cli_run_counters() -> None:
+    """Zero process-global values read by the CLI's end-of-run status report."""
+    reset_generic_key_fallback_count()
+    reset_donated_404_fallback_count()
+    reset_credit_key_fallback_count()
+    reset_donated_key_state_cache()
+    reset_post_drop_count()
+    clear_deprecation_alerts()
+
+
+@pytest.fixture(autouse=True)
+def _isolate_cli_run_counters() -> Iterator[None]:
+    """Keep CLI status and exit decisions independent of tests run earlier in a worker."""
+    _zero_cli_run_counters()
+    yield
+    _zero_cli_run_counters()
 
 
 @pytest.fixture
