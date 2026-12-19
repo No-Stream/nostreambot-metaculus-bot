@@ -4,7 +4,7 @@ from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -19,6 +19,8 @@ from metaculus_bot.backtest.reply_scoring import STATUS_SCORED
 from metaculus_bot.backtest.report import ReportInputs, RunData
 from metaculus_bot.backtest.run_dir import CallRow, load_rows, read_run_meta
 from metaculus_bot.constants import STATUS_MARKET_EXCLUDED
+from metaculus_bot.performance_analysis import paired_comparison
+from tests.backtest.test_backtest_live_report import synthetic_fit
 
 
 def _entry(question_id: int) -> ManifestQuestion:
@@ -117,7 +119,8 @@ def _inputs(tmp_path: Path) -> ReportInputs:
 
 
 def _read(inputs: ReportInputs) -> dict[str, Any]:
-    write_live_report(inputs)
+    with patch.object(paired_comparison, "fit_model", synthetic_fit):
+        write_live_report(inputs)
     return json.loads((inputs.output_dir / "report.json").read_text())
 
 
@@ -135,6 +138,9 @@ class TestLeakAwareLiveReport:
         accuracy = report["accuracy"]
         assert [question["question_id"] for question in accuracy["questions"]] == [2, 3]
         assert accuracy["difference"]["n"] == 2
+        for comparison in accuracy["paired"].values():
+            assert {r["cluster"] for r in comparison["fit"]["leave_one_cluster_out"]} == {"2", "3"}
+        assert report["divergence"]["binary"]["final"]["n"] == 2
         assert accuracy["brier"]["n"] == 2
         assert accuracy["gain"]["difference"]["n"] == 2
         assert report["sensitivity"]["include_confirmed_leaks"]["difference"]["n"] == 3

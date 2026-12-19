@@ -267,14 +267,12 @@ def summarize_fit(
         "effect": _effect_summary(effect_values, thresholds),
         "intercept": interval_summary(intercept_values),
     }
-    result["groups"] = {
-        name: interval_summary(
-            intercept_values + posterior["group"].sel(group_level=name).values
-            if "group" in posterior
-            else intercept_values
-        )
-        for name in data.groups
-    }
+    result["groups"] = {}
+    for name in data.groups:
+        values = intercept_values
+        if "group" in posterior:
+            values = intercept_values + posterior["group"].sel(group_level=name).values
+        result["groups"][name] = {**interval_summary(values), "p_above_zero": float((values > 0).mean())}
     result["members"] = (
         {
             name: interval_summary(

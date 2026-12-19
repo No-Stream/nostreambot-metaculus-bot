@@ -3,7 +3,10 @@ import math
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
+import arviz as az
+import numpy as np
 import pytest
 
 from metaculus_bot.backtest.live.report import write_live_report
@@ -11,10 +14,29 @@ from metaculus_bot.backtest.manifest import Manifest, ManifestQuestion
 from metaculus_bot.backtest.reply_scoring import STATUS_FORECAST_EXTRACTED, STATUS_SCORED, STATUS_SESSION_FAILED
 from metaculus_bot.backtest.report import ReportInputs, RunData
 from metaculus_bot.backtest.run_dir import CallRow
+from metaculus_bot.performance_analysis import paired_comparison
+
+
+def synthetic_fit(data: paired_comparison.PairedData, *, seed: int, **kwargs: Any) -> Any:
+    rng = np.random.default_rng(seed)
+    shape = (4, 1500)
+    return az.from_dict(
+        {
+            "posterior": {
+                "effect": rng.normal(data.differences.mean(), 1, shape),
+                "sigma": rng.exponential(size=shape),
+                "group": rng.normal(size=(*shape, len(data.groups))),
+            },
+            "sample_stats": {"diverging": np.zeros(shape, dtype=bool)},
+        },
+        coords={"group_level": list(data.groups)},
+        dims={"group": ["group_level"]},
+    )
 
 
 def _read(inputs: ReportInputs) -> dict[str, Any]:
-    write_live_report(inputs)
+    with patch.object(paired_comparison, "fit_model", synthetic_fit):
+        write_live_report(inputs)
     assert (inputs.output_dir / "report.md").stat().st_size > 0
     return json.loads((inputs.output_dir / "report.json").read_text())
 
@@ -164,3 +186,80 @@ class TestLiveReport:
         assert report["briefing"]["cost_usd"] == 0.5
         assert report["briefing"]["unpriced_calls"] == {"asknews": 1}
         assert report["process"]["simple"]["sessions"] == 3
+
+    def test_missing_pre_and_paired_gains(self, inputs: ReportInputs) -> None:
+        rows = inputs.runs[0].rows
+        rows.remove(next(r for r in rows if r.arm == "simple_pre" and r.question_id == 2))
+        paired = _read(replace(inputs, type_weights={"binary": 3, "numeric": 1}))["accuracy"]["paired"]
+        assert paired["simple_gain"]["missing_pre"] == 1
+        assert paired["rigor_gain"]["missing_pre"] == 0
+        assert paired["final"]["fit"]["group_weights"] == {"binary": 0.75, "numeric": 0.25}
+        expected = {
+            "final": {"1": 10 * math.log(2), "2": -2, "3": 0},
+            "simple_gain": {"1": math.log(2), "3": 1},
+            "rigor_gain": {"1": 14 * math.log(2), "2": 2, "3": 4},
+            "gain_difference": {"1": 13 * math.log(2), "3": 3},
+        }
+        for key, values in expected.items():
+            fit = paired[key]["fit"]
+            assert {r["unit_id"]: r["mean"] for r in fit["influential_units"]} == pytest.approx(values)
+            assert 0 <= fit["student_t"]["groups"]["binary"]["p_above_zero"] <= 1
+
+    @pytest.mark.parametrize(
+        ("kind", "simple", "rigor", "distance"),
+        [
+            ("binary", 0.3, 0.7, 0.4),
+            ("multiple_choice", [0.2, 0.3, 0.5], [0.4, 0.4, 0.2], 0.3),
+            *((q, [0, 0.2, 0.6, 1], [0, 0.5, 0.7, 1], 0.1) for q in ("numeric", "discrete", "date")),
+        ],
+    )
+    def test_distances_without_scores(self, inputs, kind, simple, rigor, distance):
+        run = inputs.runs[0]
+        run.manifest.questions = [replace(run.manifest.questions[0], qtype=kind, resolution_parsed=None)]
+        run.rows[:] = [
+            replace(
+                r,
+                qtype=kind,
+                status=STATUS_FORECAST_EXTRACTED,
+                score=None,
+                forecast=simple if r.arm in ("simple", "simple_pre", "rigor_pre") else rigor,
+            )
+            for r in run.rows
+            if r.question_id == 1
+        ]
+        result = _read(inputs)["divergence"][kind]
+        assert result["final"]["mean"] == pytest.approx(distance)
+        assert result["simple"]["mean"] == 0
+        assert result["rigor"]["mean"] == pytest.approx(distance)
+
+    def test_failed_diagnostics_abort_report(self, inputs):
+        def divergent_fit(*args, **kwargs):
+            inference = synthetic_fit(*args, **kwargs)
+            inference.sample_stats["diverging"].values[0, 0] = True
+            return inference
+
+        with (
+            patch.object(paired_comparison, "fit_model", side_effect=divergent_fit) as sample,
+            pytest.raises(ValueError, check=lambda _: sample.call_count == 1),
+        ):
+            write_live_report(inputs)
+        assert not (inputs.output_dir / "report.json").exists()
+
+    @pytest.mark.slow
+    def test_known_effect(self, inputs: ReportInputs):
+        run = inputs.runs[0]
+        offsets = np.linspace(-6, 6, 40)
+        run.manifest.questions = [replace(run.manifest.questions[1], question_id=i) for i in range(len(offsets))]
+        run.rows[:] = [
+            replace(r, question_id=i, score=float(4 + offset) if r.arm == "rigor" else 0.0)
+            for i, offset in enumerate(offsets)
+            for r in run.rows
+            if r.question_id == 2 and r.arm in ("simple", "rigor")
+        ]
+        write_live_report(replace(inputs, mcmc_draws=1500, mcmc_tune=1000, mcmc_chains=4))
+        report = json.loads((inputs.output_dir / "report.json").read_text())
+        fit = report["accuracy"]["paired"]["final"]["fit"]["student_t"]
+        for summary in (fit["effect"], fit["groups"]["numeric"]):
+            low, high = summary["interval_95"]
+            assert 0 < low < 4 < high
+            assert summary["p_above_zero"] > 0.975
