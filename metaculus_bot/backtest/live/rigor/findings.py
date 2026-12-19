@@ -121,15 +121,23 @@ def _materialize_text_proposal(raw: dict[str, Any], state: RigorState) -> tuple[
     refs = raw.get("evidence_refs")
     if not isinstance(refs, list) or not refs or any(not isinstance(ref, str) for ref in refs):
         return None, "text findings require delivered evidence_refs"
-    if len(refs) != len(set(refs)) or any(ref not in state.delivered_evidence for ref in refs):
-        return None, "unknown or undelivered evidence_ref; use a numbered passage from an earlier tool result"
+    if len(refs) != len(set(refs)):
+        return None, "duplicate evidence_refs; cite each passage once"
+    if unknown := [ref for ref in refs if ref not in state.delivered_evidence]:
+        return None, f"unknown or undelivered evidence_refs: {', '.join(unknown)}"
     evidence = [state.delivered_evidence[ref] for ref in refs]
-    if raw.get("evidence_kind") == "run_python" and any(item.retrieval_method != "run_python" for item in evidence):
-        return (
-            None,
-            "run_python findings require computed evidence; call run_python with input_files listing supplied fetched "
-            "file paths read by the code, then cite its output passage",
-        )
+    if raw.get("evidence_kind") == "run_python":
+        noncomputed = [item.ref for item in evidence if item.retrieval_method != "run_python"]
+        if noncomputed:
+            return None, (
+                f"Non-computed evidence_refs: {', '.join(noncomputed)}. Cite only computed output for run_python "
+                "and record page or snippet evidence in a separate text finding."
+            )
+        if missing := [item.ref for item in evidence if not item.input_sources]:
+            return (
+                None,
+                f"No declared inputs for {', '.join(missing)}. Run the code with input_files and cite its output.",
+            )
     source_url = raw.get("source_url")
     if source_url is not None:
         normalized_source_url = _normalize_citation_url(source_url) if isinstance(source_url, str) else None

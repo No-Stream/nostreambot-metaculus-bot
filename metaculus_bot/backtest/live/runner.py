@@ -6,6 +6,7 @@ import random
 import time
 from collections import Counter
 from collections.abc import Coroutine
+from contextvars import ContextVar
 from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
@@ -33,12 +34,29 @@ from metaculus_bot.backtest.spend import InvocationBudget, build_parser_llm, par
 from metaculus_bot.config import load_environment
 from metaculus_bot.constants import RESEARCH_PROTOCOL_BENCH_ORDER_SEED, STATUS_MARKET_EXCLUDED
 from metaculus_bot.credit_telemetry import install_role_spend_tracker
+from metaculus_bot.fallback_openrouter import get_generic_key_fallback_count
 from metaculus_bot.research.agentic import build_gap_fill_tools
 from metaculus_bot.research.agentic.driver_prompt import SupportedQuestion
 from metaculus_bot.research.agentic.llm import build_default_llm_call
 from metaculus_bot.research.production_flags import apply_production_research_flags
 
 logger = logging.getLogger(__name__)
+_fallback_owner: ContextVar[tuple[int, str]] = ContextVar("bench_fallback_owner")
+
+
+class _FallbackHandler(logging.Handler):
+    """Attribute counter increments at the synchronous warning before the next task can run."""
+
+    def __init__(self) -> None:
+        super().__init__(logging.WARNING)
+        self.initial = self.previous = get_generic_key_fallback_count()
+        self.counts: Counter[tuple[int, str]] = Counter()
+
+    def emit(self, record: logging.LogRecord) -> None:
+        current = get_generic_key_fallback_count()
+        if current != self.previous:
+            self.counts[_fallback_owner.get()] += current - self.previous
+            self.previous = current
 
 
 def _production() -> LiveDeps:
@@ -84,6 +102,7 @@ class _Run:
         self.limit = asyncio.Semaphore(options.question_concurrency)
         self.funds = asyncio.Condition()
         self.stopped = False
+        self.fallbacks = _FallbackHandler()
         self.saved = {(row.question_id, row.arm): row for row in load_rows(self.path)}
 
     def charge(self, qid: int, cost: float) -> None:
@@ -121,6 +140,7 @@ class _Run:
         existing = (directory / "briefing.json").exists()
         if (qid, BRIEFING_ARM) in self.saved and not existing:
             raise ValueError(f"Missing saved briefing for {qid}")
+        _fallback_owner.set((qid, BRIEFING_ARM))
         snapshot = await gather_and_snapshot(question, directory, gather=self.deps.gather)
         if (qid, BRIEFING_ARM) not in self.saved:
             row = CallRow(
@@ -134,7 +154,11 @@ class _Run:
                 started_utc=snapshot.started_utc,
                 finished_utc=snapshot.finished_utc,
                 cost_usd=snapshot.spend_usd,
-                extra={**snapshot.flags(), "unpriced_calls": snapshot.unpriced_calls},
+                extra={
+                    **snapshot.flags(),
+                    "unpriced_calls": snapshot.unpriced_calls,
+                    "personal_key_fallbacks": self.fallbacks.counts[qid, BRIEFING_ARM],
+                },
             )
             append_row(self.path, row)
             self.saved[qid, BRIEFING_ARM] = row
@@ -166,6 +190,7 @@ class _Run:
 
         async def session(arm: str) -> None:
             starts[arm] = datetime.now(UTC).isoformat()
+            _fallback_owner.set((qid, arm))
             result = await run_session(
                 question,
                 snapshot,
@@ -175,7 +200,9 @@ class _Run:
                 directory=self.directory / "sessions" / str(qid) / arm,
             )
             final = result.final_row
-            final.extra.update(resumed=bool(previous), pair_start_times=starts)
+            final.extra.update(
+                resumed=bool(previous), pair_start_times=starts, personal_key_fallbacks=self.fallbacks.counts[qid, arm]
+            )
             self.charge(qid, final.cost_usd or 0.0)
             append_row(self.path, result.pre_row)
             append_row(self.path, final)
@@ -203,7 +230,19 @@ async def run_live(run_dir: Path, options: LiveOptions, *, deps: LiveDeps | None
         order = [qid for qid in meta["question_order"] if qid in estimates]
         if any(entries[qid].api_resolution_string is not None for qid in order):
             raise ValueError("Cannot research a resolved question")
-        await _together(*(run.question(entries[qid], estimates[qid]) for qid in order))
+        fallback_logger = logging.getLogger("metaculus_bot.fallback_openrouter")
+        handler = run.fallbacks
+        fallback_logger.addHandler(handler)
+        try:
+            await _together(*(run.question(entries[qid], estimates[qid]) for qid in order))
+        finally:
+            fallback_logger.removeHandler(handler)
+        fallbacks = get_generic_key_fallback_count() - handler.initial
+        by_question = {
+            qid: sum(handler.counts[qid, arm] for arm in (BRIEFING_ARM, *options.experiment.arms)) for qid in order
+        }
+        if sum(by_question.values()) != fallbacks:
+            raise RuntimeError(f"Unattributed personal key fallbacks: {fallbacks=}, {by_question=}")
         counts = Counter(row.status for row in run.saved.values() if row.arm in options.experiment.arms)
         excluded_markets = sum(row.status == STATUS_MARKET_EXCLUDED for row in run.saved.values())
         meta["summary"] = {
@@ -211,8 +250,16 @@ async def run_live(run_dir: Path, options: LiveOptions, *, deps: LiveDeps | None
             STATUS_SESSION_FAILED: counts[STATUS_SESSION_FAILED],
             STATUS_MARKET_EXCLUDED: excluded_markets,
             "spent_usd": run.budget.spent_usd,
+            "personal_key_fallbacks": fallbacks,
+            "personal_key_fallbacks_by_question": by_question,
             "budget_stopped": run.stopped,
         }
         write_run_meta(run_dir, meta)
         logger.info("Live session summary %s", meta["summary"])
-        return int(run.stopped)
+        if fallbacks:
+            logger.error(
+                "Live run finished with %d personal-key fallbacks across %d questions. Exiting non-zero.",
+                fallbacks,
+                sum(bool(n) for n in by_question.values()),
+            )
+        return int(run.stopped or fallbacks > 0)

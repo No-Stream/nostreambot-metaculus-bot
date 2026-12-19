@@ -8,7 +8,7 @@ from metaculus_bot.constants import (
     RESEARCH_PROTOCOL_BENCH_EVIDENCE_PASSAGE_MAX_CHARS,
 )
 from metaculus_bot.research.agentic import ladder_adapter, local_document
-from metaculus_bot.research.agentic.tool_backends import _exa_sourced_texts, _format_exa_results
+from metaculus_bot.research.agentic.tool_backends import _exa_sourced_texts, _format_exa_results, _sentence_passages
 from metaculus_bot.research.agentic.types import SourcedText, ToolOutcome
 from metaculus_bot.research.known_api.adapters import KNOWN_API_METHOD
 
@@ -86,16 +86,58 @@ class TestPassages:
         assert all(len(item.text) <= RESEARCH_PROTOCOL_BENCH_EVIDENCE_PASSAGE_MAX_CHARS for item in items)
         assert all(item.text in outcome.content_markdown for item in items)
 
-    def test_unbroken_long_highlight_is_split_without_losing_text(self, url):
+    def test_unbroken_long_highlight_stays_whole(self, url):
         highlight = "x" * (RESEARCH_PROTOCOL_BENCH_EVIDENCE_PASSAGE_MAX_CHARS * 2 + 17)
         results = [{"url": url, "highlights": [highlight]}]
 
         items = _exa_sourced_texts(results)
 
-        assert len(items) > 1
-        assert all(item.source_url == url for item in items)
-        assert all(len(item.text) <= RESEARCH_PROTOCOL_BENCH_EVIDENCE_PASSAGE_MAX_CHARS for item in items)
-        assert "".join(item.text for item in items) == highlight
+        assert items == [SourcedText(source_url=url, text=highlight)]
+
+    def test_summit_date_and_spacing_survive(self):
+        prefix = "Latest Conditions "
+        line = (
+            "x" * (RESEARCH_PROTOCOL_BENCH_EVIDENCE_PASSAGE_MAX_CHARS - len(prefix) - 2)
+            + " "
+            + prefix
+            + "2026-12-19 04:05:00 UTC"
+        )
+        chunks = _sentence_passages(line)
+        assert "".join(chunks) == line
+        assert chunks[-1].split()[0] == "2026-12-19"
+
+    def test_search_offsets_survive_duplicate_title_and_cut(self, url):
+        results = [{"title": "Summit Meteorology", "url": url, "highlights": ["Summit Meteorology", "hidden", "06"]}]
+        body = _format_exa_results(results)
+        cut = body.partition("- hidden")[0] + "[truncated at 17806 chars]"
+        outcome = ToolOutcome(content_markdown=body, sourced_texts=_exa_sourced_texts(results), method="search")
+        items = passages_for("search_web", {}, outcome, workspace_sources={})
+        marked, delivered = mark_passages(
+            cut, items, first_number=1, max_markup_chars=500, tool_call_id="search", tool_name="search_web"
+        )
+        assert [p.text for p in delivered] == ["Summit Meteorology"]
+        assert marked.endswith(cut.replace("- Summit", "- [ev_1] Summit"))
+
+    def test_long_markdown_heading_is_never_interrupted(self, url):
+        title = "### " + "Summit " * RESEARCH_PROTOCOL_BENCH_EVIDENCE_PASSAGE_MAX_CHARS
+        body = title + "\n\nObservations"
+        outcome = ToolOutcome(content_markdown=body, method="plain")
+        items = passages_for("fetch", {"url": url}, outcome, workspace_sources={})
+        marked, delivered = mark_passages(body, items, first_number=1, max_markup_chars=500, tool_call_id="fetch")
+        assert title in marked.splitlines()
+        assert delivered[-1].text == "Observations"
+
+    def test_day_heading_travels_with_its_values(self, url):
+        days = ["- ### Mon 21 \n\n \n\n -47° Maximum -53° Minimum", "- ### Tue 22 \n\n \n\n -41° Maximum -43° Minimum"]
+        results = [{"url": url, "highlights": [day[2:] for day in days]}]
+        body = _format_exa_results(results)
+        outcome = ToolOutcome(content_markdown=body, sourced_texts=_exa_sourced_texts(results), method="search")
+        items = passages_for("search_web", {}, outcome, workspace_sources={})
+        marked, delivered = mark_passages(
+            body, items, first_number=1, max_markup_chars=500, tool_call_id="search", tool_name="search_web"
+        )
+        assert [p.text.removeprefix("- ") for p in delivered] == [day[2:] for day in days]
+        assert all(line in marked.splitlines() for line in body.splitlines() if "###" in line)
 
     def test_document_headers_search_asks_and_image_lines_are_not_evidence(self, url):
         image_line = "Image lead (pixels not read; untrusted metadata follows): <https://example.test/chart.png>"
@@ -156,7 +198,7 @@ class TestPassages:
         assert not item.clipped
 
     def test_computed_output_is_bounded_independently_of_code(self, url):
-        output = "".join(f"{i:05}" for i in range(1000))
+        output = " ".join(f"{i:05}" for i in range(1000))
         code = "print(table)"
         sources = {"data": url, "other": url + "/other"}
         items = passages_for(

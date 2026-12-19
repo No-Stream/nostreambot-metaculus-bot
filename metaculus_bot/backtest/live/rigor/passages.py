@@ -6,7 +6,8 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from metaculus_bot.backtest.live.rigor.schemas import INTERNAL_TOOL_NAMES
 from metaculus_bot.backtest.live.rigor.types import DeliveredEvidence, EvidencePassage
 from metaculus_bot.backtest.live.search import search_result_headers
-from metaculus_bot.research.agentic.tool_backends import _bounded_passages
+from metaculus_bot.constants import RESEARCH_PROTOCOL_BENCH_EVIDENCE_PASSAGE_MAX_CHARS
+from metaculus_bot.research.agentic.tool_backends import _sentence_passages
 from metaculus_bot.research.agentic.types import ToolOutcome
 from metaculus_bot.research.image_leads import _IMAGE_LEAD_LINE_PREFIX
 
@@ -109,38 +110,83 @@ def passages_for(
     if outcome.status != "ok" or method in UNTIERED_METHODS or not method_to_tier(method):
         return []
     body = _normalize_lines(outcome.content_markdown)
-    if outcome.sourced_texts:
+    if method in ("search", "news"):
         return [
             EvidencePassage(
-                source_url=item.source_url,
+                source_url=url,
                 text=text,
                 retrieval_method=method,
-                content_origin="structured_data" if method == "known_api" else "provider_summary",
+                content_origin="provider_summary",
+                source_start_char=start,
+                source_end_char=start + len(text),
             )
-            for item in outcome.sourced_texts
-            for text in _bounded_passages(_normalize_lines(item.text))
-            if text.strip() and text in body
+            for offset, section, url in _search_segments(body, outcome)
+            for start, text in _content_segments(section, offset)
         ]
+
+    sources: dict[str, str] = {}
+    code = ""
     if tool_name == "run_python":
         inputs = arguments.get("input_files")
-        if not inputs or not body.strip() or any(name not in workspace_sources for name in inputs):
+        if not inputs or any(name not in workspace_sources for name in inputs):
             return []
         sources = {name: workspace_sources[name] for name in inputs}
-        return [
-            EvidencePassage(
-                source_url=sources[inputs[0]],
-                input_sources=sources,
-                code=arguments["code"],
-                text=text,
-                retrieval_method=method,
-                content_origin="structured_data",
-                clipped=outcome.truncated,
-            )
-            for text in _bounded_passages(body)
-        ]
-    url = arguments.get("url")
+        url = sources[inputs[0]]
+        code = arguments["code"]
+        origin = "structured_data"
+    elif method == "known_api" and outcome.sourced_texts:
+        url = outcome.sourced_texts[0].source_url
+        origin = "structured_data"
+    else:
+        url = arguments.get("url")
+        origin = "generated_answer" if method == "document" else "source_text"
     if not url:
         return []
+    return [
+        EvidencePassage(
+            source_url=url,
+            text=text,
+            retrieval_method=method,
+            content_origin=origin,
+            input_sources=sources,
+            code=code,
+            clipped=bool(sources) and outcome.truncated,
+            source_start_char=start,
+            source_end_char=start + len(text),
+        )
+        for start, text in _content_segments(body, 0, page=not sources and method != "known_api")
+    ]
+
+
+def _search_segments(body: str, outcome: ToolOutcome) -> Iterator[tuple[int, str, str]]:
+    urls = {item.source_url for item in outcome.sourced_texts}
+    headers = list(search_result_headers(body))
+    for index, header in enumerate(headers):
+        url = header[1]
+        if url not in urls:
+            continue
+        end = headers[index + 1].start() if index + 1 < len(headers) else len(body)
+        section = body[header.end() : end]
+        content = re.match(r"\n(?:Published: .*\n)?(?:Highlights:\n|Summary: )", section)
+        if content:
+            start = header.end() + content.end()
+            yield start, body[start:end], url
+
+
+def _heading(line: str) -> bool:
+    return bool(re.match(r"(?:[-*]|\d+\.)?\s*#{1,6}\s", line.lstrip()))
+
+
+def _content_segments(body: str, offset: int, *, page: bool = False) -> Iterator[tuple[int, str]]:
+    for start, segment in _paragraphs(body, search=offset != 0, page=page):
+        cursor = offset + start
+        for chunk in _sentence_passages(segment):
+            if chunk.strip():
+                yield cursor, chunk
+            cursor += len(chunk)
+
+
+def _paragraphs(body: str, *, search: bool, page: bool) -> Iterator[tuple[int, str]]:
     prefixes = (
         "[Partial document read:",
         "Navigation only;",
@@ -150,32 +196,26 @@ def passages_for(
         "Most relevant passages for:",
         _IMAGE_LEAD_LINE_PREFIX,
     )
-    page = re.sub(r"(?m)^\[truncated at \d+ of \d+ chars — call again with start_char=\d+\]$", "", body).rstrip("\n")
-    return [
-        EvidencePassage(
-            source_url=url,
-            text=text,
-            retrieval_method=method,
-            content_origin="generated_answer" if method == "document" else "source_text",
-        )
-        for segment in _content_segments(page, prefixes)
-        for text in _bounded_passages(segment)
-        if text.strip()
-    ]
-
-
-def _content_segments(page: str, prefixes: tuple[str, ...]) -> Iterator[str]:
-    for paragraph in page.split("\n\n"):
-        lines: list[str] = []
-        for line in paragraph.splitlines():
-            if line.lstrip().startswith(prefixes):
-                if lines:
-                    yield "\n".join(lines).strip()
-                    lines.clear()
-            else:
-                lines.append(line)
-        if lines:
-            yield "\n".join(lines).strip()
+    start = end = 0
+    pending_heading = False
+    for line in [*body.splitlines(keepends=True), ""]:
+        stripped = line.strip()
+        heading = _heading(line)
+        bullet = search and line.startswith("- ")
+        # An overlong heading stays visible as metadata, with no markers in its interior.
+        long_heading = heading and len(line.rstrip("\n")) > RESEARCH_PROTOCOL_BENCH_EVIDENCE_PASSAGE_MAX_CHARS
+        excluded = long_heading or stripped.startswith("[truncated at ") or (page and stripped.startswith(prefixes))
+        blank = not stripped and not pending_heading
+        if heading or bullet or excluded or blank or not line:
+            segment = body[start:end].rstrip("\n")
+            if segment.strip():
+                yield start, segment
+            start = end + (2 if bullet and not heading else 0)
+        end += len(line)
+        if excluded or blank:
+            start = end
+        if stripped:
+            pending_heading = heading and not excluded
 
 
 def _origin(passage: EvidencePassage) -> str:
@@ -207,13 +247,14 @@ def _computed_header(passage: EvidencePassage, available: int) -> tuple[str, boo
 
 def _marker_positions(text: str, passages: list[EvidencePassage], first_number: int) -> list[tuple[int, int, str]]:
     positions: list[tuple[int, int, str]] = []
-    cursor = 0
+    truncation = re.search(r"(?m)^\[truncated at \d+ chars\]$", text)
+    limit = truncation.start() if truncation else len(text)
     for index, passage in enumerate(passages):
-        start = text.find(passage.text, cursor)
-        if start < 0:
+        start, end = passage.source_start_char, passage.source_end_char
+        if start is None or end is None or end > limit or text[start:end] != passage.text:
             continue
-        positions.append((index, start, f"[ev_{first_number + len(positions)}] "))
-        cursor = start + len(passage.text)
+        separator = "\n" if _heading(passage.text) else " "
+        positions.append((index, start, f"[ev_{first_number + len(positions)}]{separator}"))
     return positions
 
 

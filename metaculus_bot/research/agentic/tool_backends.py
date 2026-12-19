@@ -154,22 +154,26 @@ def _bounded_passages(text: str) -> list[str]:
 
 
 def _sentence_passages(line: str) -> list[str]:
-    boundaries = [match.end() for match in re.finditer(r"(?<=[.!?])\s+", line)]
     passages: list[str] = []
-    chunk_start = 0
-    boundary_index = 0
-    while len(line) - chunk_start > RESEARCH_PROTOCOL_BENCH_EVIDENCE_PASSAGE_MAX_CHARS:
-        window_end = chunk_start + RESEARCH_PROTOCOL_BENCH_EVIDENCE_PASSAGE_MAX_CHARS
-        while boundary_index < len(boundaries) and boundaries[boundary_index] <= chunk_start:
-            boundary_index += 1
-        end = window_end
-        while boundary_index < len(boundaries) and boundaries[boundary_index] <= window_end:
-            end = boundaries[boundary_index]
-            boundary_index += 1
-        passages.append(line[chunk_start:end])
-        chunk_start = end
-    if chunk_start < len(line):
-        passages.append(line[chunk_start:])
+    start = 0
+    cap = RESEARCH_PROTOCOL_BENCH_EVIDENCE_PASSAGE_MAX_CHARS
+    while len(line) - start > cap:
+        limit = start + cap
+        window = line[start:limit]
+        for pattern in (r"\n\n", r"\n", r"(?<=[.!?])\s+", r"\s+"):
+            boundary = max((match.end() for match in re.finditer(pattern, window)), default=0)
+            if boundary and window[:boundary].strip():
+                end = start + boundary
+                break
+        else:
+            # A single overlong token stays intact.
+            end = limit
+            while end < len(line) and not line[end].isspace():
+                end += 1
+        passages.append(line[start:end])
+        start = end
+    if start < len(line):
+        passages.append(line[start:])
     return passages
 
 

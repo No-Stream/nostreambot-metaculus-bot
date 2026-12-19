@@ -143,7 +143,10 @@ class Trace:
         }
         save("summary.json", summary)
         save("tools.json", self.tools_by_phase)
-        sections = [_render_tools(self.tools_by_phase)]
+        sections = [
+            "[messages.json](messages.json) is the exact record. This trace normalises line endings and truncation notes for reading.",
+            _render_tools(self.tools_by_phase),
+        ]
         dropped_lines = summary.get("metaculus_briefing_lines_dropped", 0)
         briefing_filter = {"metaculus_provider_lines_dropped": dropped_lines}
         sections.append("## Briefing filter\n\n```json\n" + json.dumps(briefing_filter, indent=2) + "\n```")
@@ -235,7 +238,7 @@ def _render_truncation_markers(content: str, *, is_rigor: bool) -> str:
         shown = re.sub(r"\A(?:\d+ uncitable [^\n]*\n)*", "", shown)
         if shown.startswith("Evidence: "):
             legend, _, shown = shown.partition("\n")
-            shown = re.sub(r"\[ev_\d+\] ", "", shown)
+            shown = re.sub(r"\[ev_\d+\][ \n]", "", shown)
             if legend == "Evidence: computed":
                 shown = shown.partition("\nOutput:\n")[2]
     return f"{before}\n[truncated, showing {len(shown)} of {match[1]} chars]"

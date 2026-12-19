@@ -135,10 +135,24 @@ class TestMaterialize:
         assert not result.accepted
         assert result.provenance_rejections == 1
 
-    def test_computed_evidence_rejection_explains_required_inputs(self, state):
+    def test_mixed_computation_identifies_only_the_page_ref(self, state):
+        computed = state.delivered_evidence["ev_2"].model_copy(
+            update={"retrieval_method": "run_python", "input_sources": {"data": "https://example.test"}}
+        )
+        state.delivered_evidence["ev_2"] = computed
+        result = self.validate(state, evidence_kind="run_python", evidence_refs=["ev_2", "ev_1"])
+        assert not result.accepted
+        assert "ev_1" in result.rejected[0]
+        assert "ev_2" not in result.rejected[0]
+        assert "input_files" not in result.rejected[0]
+        assert self.validate(state, evidence_kind="run_python", evidence_refs=["ev_2"]).accepted
+
+    def test_computed_ref_without_declared_inputs(self, state):
+        state.delivered_evidence["ev_1"] = state.delivered_evidence["ev_1"].model_copy(
+            update={"retrieval_method": "run_python"}
+        )
         result = self.validate(state, evidence_kind="run_python")
         assert not result.accepted
-        assert "run_python" in result.rejected[0]
         assert "input_files" in result.rejected[0]
 
     @pytest.mark.parametrize("source_url", ["https://example.test/1?ref=other", ["https://example.test/1"]])

@@ -1,4 +1,5 @@
 import json
+import re
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
@@ -195,6 +196,8 @@ class TestLiveTrace:
 
         saved_messages = json.loads((tmp_path / "messages.json").read_text())
         trace_text = (tmp_path / "trace.md").read_text()
+        (target,) = re.findall(r"\]\(([^)]+)\)", trace_text.splitlines()[0])
+        assert json.loads((tmp_path / target).read_text()) == messages
         assert saved_messages[0]["reasoning_details"][0]["signature"] == signature
         assert signature not in trace_text
         assert "[signature omitted, 16 chars]" in trace_text

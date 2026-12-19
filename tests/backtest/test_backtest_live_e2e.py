@@ -18,6 +18,7 @@ from metaculus_bot.backtest.manifest import write_manifest
 from metaculus_bot.backtest.reply_scoring import STATUS_BRIEFING_DONE, STATUS_FORECAST_EXTRACTED, STATUS_SESSION_FAILED
 from metaculus_bot.backtest.run_dir import load_rows, read_run_meta
 from metaculus_bot.credit_telemetry import record_llm_call_spend, spend_owner
+from metaculus_bot.fallback_openrouter import record_donated_key_fallback
 from metaculus_bot.research.agentic.types import ToolOutcome
 from metaculus_bot.research.fetch_ladder import run_cache
 from metaculus_bot.research.orchestrator import Briefing
@@ -233,3 +234,39 @@ class TestLiveBench:
         assert failures[102] == "empty_continuation"
         assert sum(r.status == STATUS_FORECAST_EXTRACTED for r in rows) == 4
         assert read_run_meta(tmp_path)["summary"]["session_failed"] == 2
+
+    async def test_personal_fallback_is_attributed_and_fails_after_all_questions(self, bench, tmp_path, monkeypatch):
+        options, deps, _ = bench
+        original_gather = deps.gather
+        monkeypatch.setattr("metaculus_bot.fallback_openrouter._generic_key_fallback_count", 7)
+        monkeypatch.setattr("metaculus_bot.fallback_openrouter.is_suppressible_credit_error", lambda exc: False)
+
+        async def gather(question):
+            if question.id_of_question == 101:
+                for _ in range(4):
+                    await record_donated_key_fallback("test", ValueError("failure"))
+            return await original_gather(question)
+
+        def llm(config):
+            base = deps.llm_call_for(config)
+            fallback_pending = spend_owner.get() == "102:rigor"
+
+            async def call(messages, tools):
+                nonlocal fallback_pending
+                if fallback_pending:
+                    fallback_pending = False
+                    await record_donated_key_fallback("test", ValueError("failure"))
+                return await base(messages, tools)
+
+            return call
+
+        assert await run_live(tmp_path, options, deps=replace(deps, gather=gather, llm_call_for=llm)) == 1
+        rows = load_rows(tmp_path / "calls.jsonl")
+        briefings = [row for row in rows if row.arm == "briefing"]
+        assert {row.question_id: row.extra["personal_key_fallbacks"] for row in briefings} == {101: 4, 102: 0, 103: 0}
+        summary = read_run_meta(tmp_path)["summary"]
+        assert summary["personal_key_fallbacks"] == 5
+        assert sum(row.extra.get("personal_key_fallbacks", 0) for row in rows if row.arm == "rigor") == 1
+        assert summary["personal_key_fallbacks_by_question"] == {"101": 4, "102": 1, "103": 0}
+        assert await run_live(tmp_path, options, deps=deps) == 0
+        assert summary["spent_usd"] == pytest.approx(1.2)
