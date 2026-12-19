@@ -154,18 +154,20 @@ def _bounded_passages(text: str) -> list[str]:
 
 
 def _sentence_passages(line: str) -> list[str]:
-    boundaries = [match.end() for match in re.finditer(r"(?<=[.!?])\s+", line)] + [len(line)]
+    boundaries = [match.end() for match in re.finditer(r"(?<=[.!?])\s+", line)]
     passages: list[str] = []
     chunk_start = 0
-    sentence_start = 0
-    for end in boundaries:
-        if end - chunk_start > RESEARCH_PROTOCOL_BENCH_EVIDENCE_PASSAGE_MAX_CHARS:
-            if sentence_start > chunk_start:
-                passages.append(line[chunk_start:sentence_start])
-            chunk_start = sentence_start
-        if end - sentence_start > RESEARCH_PROTOCOL_BENCH_EVIDENCE_PASSAGE_MAX_CHARS:
-            chunk_start = end
-        sentence_start = end
+    boundary_index = 0
+    while len(line) - chunk_start > RESEARCH_PROTOCOL_BENCH_EVIDENCE_PASSAGE_MAX_CHARS:
+        window_end = chunk_start + RESEARCH_PROTOCOL_BENCH_EVIDENCE_PASSAGE_MAX_CHARS
+        while boundary_index < len(boundaries) and boundaries[boundary_index] <= chunk_start:
+            boundary_index += 1
+        end = window_end
+        while boundary_index < len(boundaries) and boundaries[boundary_index] <= window_end:
+            end = boundaries[boundary_index]
+            boundary_index += 1
+        passages.append(line[chunk_start:end])
+        chunk_start = end
     if chunk_start < len(line):
         passages.append(line[chunk_start:])
     return passages
@@ -212,9 +214,9 @@ def _exa_sourced_texts(results: list[Any]) -> list[SourcedText]:
             highlights = []
         if source_url:
             sourced_texts.extend(
-                SourcedText(source_url=source_url, text=highlight)
+                SourcedText(source_url=source_url, text=passage)
                 for highlight in highlights
-                if len(highlight) <= RESEARCH_PROTOCOL_BENCH_EVIDENCE_PASSAGE_MAX_CHARS
+                for passage in _bounded_passages(highlight)
             )
     return sourced_texts
 

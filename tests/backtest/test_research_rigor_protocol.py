@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, call
 
 import pytest
 
+from metaculus_bot.backtest.live.rigor.prompt import RIGOR_RUN_PYTHON_DESCRIPTION
 from metaculus_bot.backtest.live.rigor.protocol import RigorProtocol
 from metaculus_bot.research.agentic.loop import run_agentic_loop
 from metaculus_bot.research.agentic.types import LoopResult, ToolOutcome, ToolSpec
@@ -56,6 +57,15 @@ class TestRigorLoop:
     @pytest.fixture
     def handler(self) -> AsyncMock:
         return AsyncMock(return_value=ToolOutcome(content_markdown="Supply rose.", method="plain"))
+
+    async def test_run_python_schema_explains_citable_inputs(self, handler: AsyncMock) -> None:
+        protocol = RigorProtocol()
+        tools = protocol.tool_specs([tool_spec("run_python", handler)])
+        schemas = protocol.tool_schemas(tools)
+        python_schema = next(schema["function"] for schema in schemas if schema["function"]["name"] == "run_python")
+
+        assert python_schema["description"] == RIGOR_RUN_PYTHON_DESCRIPTION
+        assert "input_files" in python_schema["parameters"]["properties"]
 
     async def test_plan_gate(self, handler: AsyncMock) -> None:
         tool = tool_spec("fetch", handler)

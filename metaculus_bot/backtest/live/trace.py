@@ -1,6 +1,7 @@
 """Record the live conversation and render the inputs for a later peer replay."""
 
 import json
+import re
 import time
 from collections import defaultdict
 from contextvars import ContextVar
@@ -10,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 import litellm
+from forecasting_tools import NumericQuestion
 from forecasting_tools.data_models.questions import MetaculusQuestion
 from litellm.integrations.custom_logger import CustomLogger
 
@@ -29,6 +31,7 @@ from metaculus_bot.research.agentic.llm import DefaultLlmCall, LlmCall
 from metaculus_bot.research.agentic.loop_state import _get_field, replay_response_message
 from metaculus_bot.research.agentic.peer_transcript import render_peer_transcript
 from metaculus_bot.research.agentic.types import LoopResult, ToolOutcome
+from metaculus_bot.structured_output_schema import NumericStructured, parse_structured_block
 
 _current_call: ContextVar[dict[str, Any] | None] = ContextVar("bench_completion", default=None)
 
@@ -55,6 +58,7 @@ class ContinuationFailure(Exception):
 @dataclass
 class Trace:
     calls: list[dict[str, Any]] = field(default_factory=list)
+    tools_by_phase: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     cache_hits: int = 0
     continuation: list[dict[str, Any]] = field(default_factory=list)
     fetched: set[str] = field(default_factory=set)
@@ -71,6 +75,8 @@ class Trace:
 
         async def call(messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None) -> Any:
             start = time.monotonic()
+            if self.phase not in self.tools_by_phase:
+                self.tools_by_phase[self.phase] = deepcopy(tools or [])
             event: dict[str, Any] = {"phase": self.phase, "step": len(self.calls) + 1}
             token = _current_call.set(event)
             # The response is charged here. The owner ledger covers tools and extraction only.
@@ -136,8 +142,18 @@ class Trace:
             "pre_error": pre.error,
         }
         save("summary.json", summary)
-        sections = [_render(message) for message in messages]
-        sections.append("## Parsed forecasts\n\n```json\n" + json.dumps(summary, indent=2) + "\n```")
+        save("tools.json", self.tools_by_phase)
+        sections = [_render_tools(self.tools_by_phase)]
+        dropped_lines = summary.get("metaculus_briefing_lines_dropped", 0)
+        briefing_filter = {"metaculus_provider_lines_dropped": dropped_lines}
+        sections.append("## Briefing filter\n\n```json\n" + json.dumps(briefing_filter, indent=2) + "\n```")
+        is_rigor = final.arm == RIGOR_ARM
+        sections.extend(_render(message, is_rigor=is_rigor) for message in messages)
+        trace_summary = dict(summary)
+        if isinstance(question, NumericQuestion):
+            trace_summary["forecast"] = _numeric_forecast_display(final)
+            trace_summary["pre_forecast"] = _numeric_forecast_display(pre)
+        sections.append("## Parsed forecasts\n\n```json\n" + json.dumps(trace_summary, indent=2) + "\n```")
         (directory / "trace.md").write_text("\n\n".join(sections))
         transcript = deepcopy(result.transcript)
         if final.arm == RIGOR_ARM:
@@ -146,19 +162,30 @@ class Trace:
             briefing += "\n\n---\n\n" + result.findings_markdown
             _remove_dry_runs(transcript)
         peer = render_peer_transcript(transcript, result.initial_files)
-        save(
-            "peer_inputs.json", make_snapshot(question, f"{briefing}\n\n---\n\n{peer}", None, tuple(result.peer_images))
-        )
+        peer_snapshot = make_snapshot(question, f"{briefing}\n\n---\n\n{peer}", None, tuple(result.peer_images))
+        peer_question = peer_snapshot["question"]
+        peer_question.pop("previous_forecasts", None)
+        api_json = peer_question.get("api_json") or {}
+        api_question = api_json.get("question")
+        if api_question is not None:
+            api_question.pop("my_forecasts", None)
+        save("peer_inputs.json", peer_snapshot)
 
 
-def _render(message: dict[str, Any]) -> str:
-    content = message.get("content")
-    parts = [f"## {message['role']}"]
+def _render(message: dict[str, Any], *, is_rigor: bool = False) -> str:
+    rendered_message = deepcopy(message)
+    for key in ("reasoning_details", "thinking_blocks"):
+        if key in rendered_message:
+            rendered_message[key] = _omit_signatures(rendered_message[key])
+    content = rendered_message.get("content")
+    if rendered_message["role"] == "tool" and isinstance(content, str):
+        content = _render_truncation_markers(content, is_rigor=is_rigor)
+    parts = [f"## {rendered_message['role']}"]
     if isinstance(content, str):
         parts.append(content)
     else:
         parts.append(json.dumps(content, ensure_ascii=False, indent=2))
-    for key, value in message.items():
+    for key, value in rendered_message.items():
         if key in ("role", "content"):
             continue
         if key == "tool_calls":
@@ -168,6 +195,60 @@ def _render(message: dict[str, Any]) -> str:
         else:
             parts.append(f"### {key}\n\n" + json.dumps(value, indent=2, ensure_ascii=False))
     return "\n\n".join(parts)
+
+
+def _render_tools(tools_by_phase: dict[str, list[dict[str, Any]]]) -> str:
+    sections = ["## Tools offered"]
+    rendered_tools: dict[tuple[str, str], list[str]] = {}
+    for phase, tools in tools_by_phase.items():
+        for tool in tools:
+            function = tool["function"]
+            key = function["name"], function.get("description", "")
+            rendered_tools.setdefault(key, []).append(phase)
+    sections.extend(
+        f"- `{name}` — {description} (offered during {', '.join(phases)})"
+        for (name, description), phases in rendered_tools.items()
+    )
+    return "\n\n".join(sections)
+
+
+def _omit_signatures(value: Any) -> Any:
+    if isinstance(value, list):
+        return [_omit_signatures(item) for item in value]
+    if isinstance(value, dict):
+        return {
+            key: f"[signature omitted, {len(item)} chars]"
+            if key == "signature" and isinstance(item, str)
+            else _omit_signatures(item)
+            for key, item in value.items()
+        }
+    return value
+
+
+def _render_truncation_markers(content: str, *, is_rigor: bool) -> str:
+    match = re.search(r"\n\[truncated at (\d+) chars\]$", content)
+    if not match:
+        return content
+    before = content[: match.start()]
+    shown = before.partition("\n\n")[2]
+    if is_rigor:
+        shown = re.sub(r"\A(?:\d+ uncitable [^\n]*\n)*", "", shown)
+        if shown.startswith("Evidence: "):
+            legend, _, shown = shown.partition("\n")
+            shown = re.sub(r"\[ev_\d+\] ", "", shown)
+            if legend == "Evidence: computed":
+                shown = shown.partition("\nOutput:\n")[2]
+    return f"{before}\n[truncated, showing {len(shown)} of {match[1]} chars]"
+
+
+def _numeric_forecast_display(row: CallRow) -> dict[str, Any]:
+    block = parse_structured_block(row.reply_text or "", "numeric")
+    tails = block if isinstance(block, NumericStructured) else None
+    return {
+        "declared_percentiles": row.stated_percentiles,
+        "lower_tail_probability": tails.prob_below_lower_bound if tails is not None else None,
+        "upper_tail_probability": tails.prob_above_upper_bound if tails is not None else None,
+    }
 
 
 def _remove_dry_runs(transcript: list[dict[str, Any]]) -> None:

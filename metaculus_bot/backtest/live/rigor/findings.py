@@ -4,6 +4,7 @@ import json
 import re
 from collections import defaultdict
 from typing import Any, NamedTuple
+from urllib.parse import urlsplit, urlunsplit
 
 from pydantic import ValidationError
 
@@ -16,6 +17,17 @@ class FindingsValidation(NamedTuple):
     rejected: list[str]
     lint_rejections: int
     provenance_rejections: int
+
+
+def _normalize_citation_url(url: str) -> str | None:
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return None
+    scheme = parts.scheme.lower()
+    if scheme not in {"http", "https"} or not parts.netloc:
+        return None
+    return urlunsplit((scheme, parts.netloc.lower(), parts.path.rstrip("/"), parts.query, ""))
 
 
 def _check_image_provenance(
@@ -113,10 +125,17 @@ def _materialize_text_proposal(raw: dict[str, Any], state: RigorState) -> tuple[
         return None, "unknown or undelivered evidence_ref; use a numbered passage from an earlier tool result"
     evidence = [state.delivered_evidence[ref] for ref in refs]
     if raw.get("evidence_kind") == "run_python" and any(item.retrieval_method != "run_python" for item in evidence):
-        return None, "run_python findings require computed evidence"
+        return (
+            None,
+            "run_python findings require computed evidence; call run_python with input_files listing supplied fetched "
+            "file paths read by the code, then cite its output passage",
+        )
     source_url = raw.get("source_url")
-    if source_url is not None and source_url != evidence[0].source_url:
-        return None, "source_url disagrees with cited evidence_ref source"
+    if source_url is not None:
+        normalized_source_url = _normalize_citation_url(source_url) if isinstance(source_url, str) else None
+        normalized_evidence_url = _normalize_citation_url(evidence[0].source_url)
+        if normalized_source_url is None or normalized_source_url != normalized_evidence_url:
+            return None, "source_url disagrees with cited evidence_ref source"
     return {
         **raw,
         "source_url": evidence[0].source_url,

@@ -12,11 +12,13 @@ from metaculus_bot.backtest.experiments.research_protocol import RESEARCH_PROTOC
 from metaculus_bot.backtest.live.briefing import gather_and_snapshot
 from metaculus_bot.backtest.live.session import LiveDeps, LiveOptions, run_session
 from metaculus_bot.backtest.reply_scoring import STATUS_FORECAST_EXTRACTED, STATUS_SESSION_FAILED
-from metaculus_bot.constants import CONTINUATION_MAX_STEPS
+from metaculus_bot.constants import CONTINUATION_MAX_STEPS, EXA_API_KEY_ENV
+from metaculus_bot.research.agentic import tools as agentic_tools
 from metaculus_bot.research.agentic.types import LoopResult, LoopTelemetry, ToolOutcome
 from metaculus_bot.research.orchestrator import Briefing
-from tests.agentic_fakes import FakeLlm, prior_call, response, tool_call
+from tests.agentic_fakes import FakeLlm, prior_call, response, tool_call, tool_spec
 from tests.backtest.backtest_fakes import _question, first_reply
+from tests.backtest.test_research_rigor_protocol import batch, plan
 
 
 class TestLiveSession:
@@ -27,12 +29,14 @@ class TestLiveSession:
         gather = AsyncMock(return_value=Briefing("data", [], None, [], []))
         snapshot = await gather_and_snapshot(question, tmp_path / "brief", gather=gather)
 
-        async def execute(script):
-            deps = LiveDeps(gather, lambda *a, **kw: [], lambda config: FakeLlm(script), Mock(), time.monotonic)
+        async def execute(script, *, arm="simple", tools=()):
+            deps = LiveDeps(
+                gather, lambda *a, **kw: list(tools), lambda config: FakeLlm(script), Mock(), time.monotonic
+            )
             return await run_session(
                 question,
                 snapshot,
-                "simple",
+                arm,
                 deps=deps,
                 options=LiveOptions(RESEARCH_PROTOCOL, None, "low", 100, 1),
                 directory=tmp_path,
@@ -50,6 +54,62 @@ class TestLiveSession:
         assert len((tmp_path / "llm_calls.jsonl").read_text().splitlines()) == 3
         for file in ("tool_events.jsonl", "summary.json", "peer_inputs.json", "trace.md"):
             assert (tmp_path / file).is_file()
+
+    async def test_pre_key(self, run, monkeypatch):
+        monkeypatch.setattr("metaculus_bot.backtest.live.session.Trace.key_alias", lambda self: "donated")
+        result = await run([batch(prior_call()), response("report"), response(first_reply("binary", "final"))])
+        assert result.pre_row.key_alias == result.final_row.key_alias == "donated"
+
+    @pytest.mark.parametrize("arm", ["simple", "rigor"])
+    async def test_exclude_metaculus(self, run, monkeypatch, tmp_path, arm):
+        blocked = "https://WWW.Metaculus.com:443/questions/1"
+        allowed = "https://notmetaculus.com/data"
+        results = [
+            {"url": blocked, "title": "crowd-123", "highlights": ["anchor-456\n\n### Poll\nmore-789"]},
+            {"title": "source-678", "highlights": ["no-url-901"]},
+            {"url": allowed, "title": "report", "highlights": ["data-012"]},
+            {"url": "https://metaculus.com/q", "title": "estimate-345\nsecond line"},
+        ]
+        monkeypatch.setenv(EXA_API_KEY_ENV, "test")
+        monkeypatch.setattr(agentic_tools, "_call_exa_search", AsyncMock(return_value=results))
+        read = AsyncMock(return_value=ToolOutcome(content_markdown="local", method="plain"))
+        tools = [
+            tool_spec("search_web", agentic_tools.search_web),
+            tool_spec("fetch", read),
+            tool_spec("read_document", read),
+        ]
+        script = [batch(plan())] if arm == "rigor" else []
+        script.append(
+            batch(
+                tool_call("search", "search_web", {"query": "crowd"}),
+                tool_call("page", "fetch", {"url": blocked}),
+                tool_call("doc", "read_document", {"url": "https://metaculus.com/question"}),
+                tool_call("other", "fetch", {"url": allowed}),
+            )
+        )
+        script.append(response("report"))
+        if arm == "rigor":
+            script.append(response("stop"))
+        script.append(response(first_reply("binary", "final")))
+        await run(script, arm=arm, tools=tools)
+        read.assert_awaited_once_with(url=allowed)
+        messages = json.loads((tmp_path / "messages.json").read_text())
+        replies = {m["tool_call_id"]: m["content"] for m in messages if m["role"] == "tool"}
+        assert "data-012" in replies["search"]
+        assert "no-url-901" in replies["search"]
+        assert not any(
+            token in replies["search"] for token in (blocked, "crowd-123", "anchor-456", "more-789", "estimate-345")
+        )
+        assert replies["page"].split("\n\n")[-1] == replies["doc"].split("\n\n")[-1]
+        summary = json.loads((tmp_path / "summary.json").read_text())
+        assert summary["metaculus_search_results_dropped"] == 2
+        assert summary["metaculus_reads_blocked"] == 2
+        assert summary["distinct_fetch_urls"] == [allowed]
+        if arm == "rigor":
+            archive = json.loads((tmp_path / "protocol_archive.json").read_text())
+            assert {item["source_url"] for item in archive["delivered_evidence"].values()} == {allowed}
+        original = await tools[0].handler(query="crowd")
+        assert blocked in original.content_markdown
 
     @pytest.mark.parametrize(
         ("script", "cause"),

@@ -135,6 +135,32 @@ class TestMaterialize:
         assert not result.accepted
         assert result.provenance_rejections == 1
 
+    def test_computed_evidence_rejection_explains_required_inputs(self, state):
+        result = self.validate(state, evidence_kind="run_python")
+        assert not result.accepted
+        assert "run_python" in result.rejected[0]
+        assert "input_files" in result.rejected[0]
+
+    @pytest.mark.parametrize("source_url", ["https://example.test/1?ref=other", ["https://example.test/1"]])
+    def test_different_or_invalid_source_url_is_rejected(self, state, source_url):
+        result = self.validate(state, source_url=source_url)
+        assert not result.accepted
+        assert result.provenance_rejections == 1
+
+    @pytest.mark.parametrize(
+        "source_url",
+        [
+            "HTTPS://EXAMPLE.TEST/1",
+            "https://example.test/1/",
+            "https://example.test/1#section",
+            "HTTPS://EXAMPLE.TEST/1/#section",
+        ],
+    )
+    def test_equivalent_source_url_is_accepted(self, state, source_url):
+        result = self.validate(state, source_url=source_url)
+        assert len(result.accepted) == 1
+        assert not result.rejected
+
     def test_no_aggregate_cap(self, state):
         result = self.validate(state, evidence_refs=list(state.delivered_evidence))
         (finding,) = result.accepted

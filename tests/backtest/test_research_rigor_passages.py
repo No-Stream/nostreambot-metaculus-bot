@@ -3,9 +3,13 @@ import re
 import pytest
 
 from metaculus_bot.backtest.live.rigor.passages import UNTIERED_METHODS, mark_passages, passages_for, tier_updates
+from metaculus_bot.constants import (
+    RESEARCH_PROTOCOL_BENCH_EVIDENCE_MARKUP_RESERVE_CHARS,
+    RESEARCH_PROTOCOL_BENCH_EVIDENCE_PASSAGE_MAX_CHARS,
+)
 from metaculus_bot.research.agentic import ladder_adapter, local_document
 from metaculus_bot.research.agentic.tool_backends import _exa_sourced_texts, _format_exa_results
-from metaculus_bot.research.agentic.types import ToolOutcome
+from metaculus_bot.research.agentic.types import SourcedText, ToolOutcome
 from metaculus_bot.research.known_api.adapters import KNOWN_API_METHOD
 
 
@@ -47,6 +51,75 @@ class TestPassages:
         assert [(p.text, p.source_url) for p in items] == [("first", url), ("second", url), ("third", url + "/other")]
         assert all(p.content_origin == "provider_summary" for p in items)
 
+    def test_long_search_highlights_are_split_and_bound_to_the_result_url(self, url):
+        highlight = "\n\n".join(
+            f"Paragraph {index}. " + ("Evidence supports the reported result. " * 45) for index in range(3)
+        )
+        results = [{"url": url, "highlights": [highlight]}]
+        outcome = ToolOutcome(
+            content_markdown=_format_exa_results(results),
+            sourced_texts=_exa_sourced_texts(results),
+            method="search",
+        )
+
+        items = passages_for("search_web", {}, outcome, workspace_sources={})
+
+        assert len(items) > 1
+        assert all(item.source_url == url for item in items)
+        assert all(len(item.text) <= RESEARCH_PROTOCOL_BENCH_EVIDENCE_PASSAGE_MAX_CHARS for item in items)
+        assert all(item.text in outcome.content_markdown for item in items)
+
+    def test_any_long_sourced_text_is_split(self, url):
+        first_paragraph = "First paragraph. " * 140
+        second_paragraph = "Second paragraph. " * 140
+        text = f"{first_paragraph}\n\n{second_paragraph}"
+        outcome = ToolOutcome(
+            content_markdown=f"{text}",
+            sourced_texts=[SourcedText(source_url=url, text=text)],
+            method="known_api",
+        )
+
+        items = passages_for("known_api", {}, outcome, workspace_sources={})
+
+        assert len(items) > 1
+        assert all(item.source_url == url for item in items)
+        assert all(len(item.text) <= RESEARCH_PROTOCOL_BENCH_EVIDENCE_PASSAGE_MAX_CHARS for item in items)
+        assert all(item.text in outcome.content_markdown for item in items)
+
+    def test_unbroken_long_highlight_is_split_without_losing_text(self, url):
+        highlight = "x" * (RESEARCH_PROTOCOL_BENCH_EVIDENCE_PASSAGE_MAX_CHARS * 2 + 17)
+        results = [{"url": url, "highlights": [highlight]}]
+
+        items = _exa_sourced_texts(results)
+
+        assert len(items) > 1
+        assert all(item.source_url == url for item in items)
+        assert all(len(item.text) <= RESEARCH_PROTOCOL_BENCH_EVIDENCE_PASSAGE_MAX_CHARS for item in items)
+        assert "".join(item.text for item in items) == highlight
+
+    def test_document_headers_search_asks_and_image_lines_are_not_evidence(self, url):
+        image_line = "Image lead (pixels not read; untrusted metadata follows): <https://example.test/chart.png>"
+        body = (
+            "Document: https://example.test/report.pdf\n\n"
+            "Most relevant passages for: What was the reported total?\n\n"
+            "[truncated at 20 of 40 chars — call again with start_char=20]\n\n\n"
+            f"Before the image.\n{image_line}\nAfter the image.\n\n"
+            "The reported total was 42."
+        )
+
+        items = passages_for(
+            "read_document",
+            {"url": url},
+            ToolOutcome(content_markdown=body, method="digest_local"),
+            workspace_sources={},
+        )
+
+        assert [item.text for item in items] == [
+            "Before the image.",
+            "After the image.",
+            "The reported total was 42.",
+        ]
+
     @pytest.mark.parametrize(
         ("args", "status", "output"),
         [
@@ -73,6 +146,66 @@ class TestPassages:
         assert delivered[0].text == item.text
         assert item.text in marked
 
+    def test_output_cap_does_not_include_long_code_header(self, url):
+        code = "result = 42\n" * RESEARCH_PROTOCOL_BENCH_EVIDENCE_PASSAGE_MAX_CHARS
+        outcome = ToolOutcome(content_markdown="Computed answer: 42", method="run_python")
+        args = {"code": code, "input_files": ["data"]}
+
+        (item,) = passages_for("run_python", args, outcome, workspace_sources={"data": url})
+
+        assert code in item.text
+        assert item.text.endswith(outcome.content_markdown)
+        assert not item.clipped
+
+    def test_computed_output_is_bounded_independently_of_code(self, url):
+        output = "computed row\n" * (RESEARCH_PROTOCOL_BENCH_EVIDENCE_PASSAGE_MAX_CHARS + 1)
+        code = "print('computed row')"
+        args = {"code": code, "input_files": ["data"]}
+
+        (item,) = passages_for(
+            "run_python",
+            args,
+            ToolOutcome(content_markdown=output, method="run_python"),
+            workspace_sources={"data": url},
+        )
+
+        assert item.text.startswith(f"Code:\n{code}")
+        assert item.text.endswith(output[:RESEARCH_PROTOCOL_BENCH_EVIDENCE_PASSAGE_MAX_CHARS])
+        assert item.clipped
+
+    def test_output_can_include_the_header_separator(self, url):
+        body = "Table\nOutput:\n42"
+        items = passages_for(
+            "run_python",
+            {"code": "print(table)", "input_files": ["data"]},
+            ToolOutcome(content_markdown=body, method="run_python"),
+            workspace_sources={"data": url},
+        )
+        marked, delivered = mark_passages(body, items, first_number=4, max_markup_chars=200, tool_call_id="calc")
+        assert marked.endswith(body)
+        assert delivered[0].text.endswith(body)
+
+    def test_markup_reserve_covers_long_computation_code(self, url):
+        code = "x = 1\n" * RESEARCH_PROTOCOL_BENCH_EVIDENCE_MARKUP_RESERVE_CHARS
+        outcome = ToolOutcome(content_markdown="Computed answer: 42", method="run_python")
+        args = {"code": code, "input_files": ["data"]}
+        items = passages_for("run_python", args, outcome, workspace_sources={"data": url})
+
+        marked, delivered = mark_passages(
+            outcome.content_markdown,
+            items,
+            first_number=1,
+            max_markup_chars=RESEARCH_PROTOCOL_BENCH_EVIDENCE_MARKUP_RESERVE_CHARS,
+            tool_call_id="python",
+        )
+
+        assert delivered
+        assert len(marked) <= len(outcome.content_markdown) + RESEARCH_PROTOCOL_BENCH_EVIDENCE_MARKUP_RESERVE_CHARS
+        assert delivered[0].clipped
+        assert code[:50] in marked
+        assert outcome.content_markdown in marked
+        assert "[ev_1]" in marked
+
 
 class TestMarkPassages:
     def test_exact_fit(self, url):
@@ -85,6 +218,26 @@ class TestMarkPassages:
             body, items, first_number=1, max_markup_chars=len(marked) - len(body), tool_call_id="a"
         )
         assert [item.text for item in delivered] == ["first", "second"]
+
+    def test_truncated_tool_result_discloses_unavailable_evidence(self, url):
+        body = "Visible paragraph\n\nSecond paragraph\n\nThird paragraph"
+        passages = passages_for(
+            "fetch", {"url": url}, ToolOutcome(content_markdown=body, method="plain"), workspace_sources={}
+        )
+
+        cut = f"Visible paragraph\n[truncated at {len(body)} chars]"
+        marked, delivered = mark_passages(
+            cut,
+            passages,
+            first_number=1,
+            max_markup_chars=RESEARCH_PROTOCOL_BENCH_EVIDENCE_MARKUP_RESERVE_CHARS,
+            tool_call_id="fetch",
+        )
+
+        assert len(delivered) == 1
+        notice = marked.splitlines()[0]
+        assert notice.split()[0] == "2"
+        assert marked.endswith(cut)
 
     @pytest.mark.parametrize("budget", [180, 2000])
     def test_marks(self, url, budget):
@@ -105,6 +258,53 @@ class TestMarkPassages:
             assert str(len(items) - len(delivered)) in marked.splitlines()[0].split()
         else:
             assert len(delivered) == len(items)
+
+    def test_search_results_without_highlights_are_disclosed(self, url):
+        results = [{"url": url}, {"url": f"{url}/cited", "highlights": ["A visible highlight."]}]
+        body = _format_exa_results(results)
+        passages = passages_for(
+            "search_web",
+            {},
+            ToolOutcome(content_markdown=body, sourced_texts=_exa_sourced_texts(results), method="search"),
+            workspace_sources={},
+        )
+
+        marked, delivered = mark_passages(
+            body,
+            passages,
+            first_number=1,
+            max_markup_chars=RESEARCH_PROTOCOL_BENCH_EVIDENCE_MARKUP_RESERVE_CHARS,
+            tool_call_id="search",
+            tool_name="search_web",
+        )
+
+        assert len(delivered) == 1
+        notice = marked.splitlines()[0]
+        assert notice.startswith("1 ")
+        assert "[ev_1] A visible highlight." in marked
+
+    def test_search_result_without_url_is_disclosed(self):
+        results = [{"title": "Result with no URL", "published_date": "2026-12-18", "highlights": ["Visible text."]}]
+        body = _format_exa_results(results)
+        outcome = ToolOutcome(
+            content_markdown=body,
+            sourced_texts=_exa_sourced_texts(results),
+            method="search",
+        )
+
+        marked, delivered = mark_passages(
+            body,
+            passages_for("search_web", {}, outcome, workspace_sources={}),
+            first_number=1,
+            max_markup_chars=RESEARCH_PROTOCOL_BENCH_EVIDENCE_MARKUP_RESERVE_CHARS,
+            tool_call_id="search",
+            tool_name="search_web",
+        )
+
+        assert not delivered
+        notice = marked.splitlines()[0]
+        assert notice.startswith("1 ")
+        assert "Visible text." in marked
 
 
 class TestTiers:

@@ -4,7 +4,7 @@ import json
 import shutil
 from collections.abc import Awaitable, Callable
 from copy import deepcopy
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -50,9 +50,15 @@ class BriefingSnapshot:
     unpriced_calls: dict[str, int]
     started_utc: str
     finished_utc: str
+    metaculus_briefing_lines_dropped: int = 0
+    metaculus_briefing_dropped_text: list[str] = field(default_factory=list)
 
     def flags(self) -> dict[str, Any]:
-        return {"market_flags": self.market_flags, "nowcast": self.question_id in RESEARCH_PROTOCOL_BENCH_NOWCAST_QIDS}
+        return {
+            "market_flags": self.market_flags,
+            "nowcast": self.question_id in RESEARCH_PROTOCOL_BENCH_NOWCAST_QIDS,
+            "metaculus_briefing_lines_dropped": self.metaculus_briefing_lines_dropped,
+        }
 
 
 async def production_gather(question: MetaculusQuestion) -> Briefing:
@@ -99,11 +105,39 @@ def _markets(briefing: Briefing) -> list[dict[str, Any]]:
     return flags
 
 
+def _exclude_metaculus_lines(research: str, question: MetaculusQuestion) -> tuple[str, list[str]]:
+    protected_lines = {
+        line.strip()
+        for text in (question.question_text, question.resolution_criteria)
+        if text
+        for line in text.splitlines()
+        if line.strip()
+    }
+    kept_lines = []
+    dropped_lines = []
+    for line in research.splitlines(keepends=True):
+        if "metaculus" in line.casefold() and line.strip() not in protected_lines:
+            dropped_lines.append(line.rstrip("\r\n"))
+        else:
+            kept_lines.append(line)
+    return "".join(kept_lines), dropped_lines
+
+
+def _filter_snapshot(snapshot: BriefingSnapshot, question: MetaculusQuestion) -> BriefingSnapshot:
+    research, dropped_text = _exclude_metaculus_lines(snapshot.research, question)
+    return replace(
+        snapshot,
+        research=research,
+        metaculus_briefing_lines_dropped=snapshot.metaculus_briefing_lines_dropped + len(dropped_text),
+        metaculus_briefing_dropped_text=[*snapshot.metaculus_briefing_dropped_text, *dropped_text],
+    )
+
+
 async def gather_and_snapshot(
     question: MetaculusQuestion, directory: Path, *, gather: GatherBriefing
 ) -> BriefingSnapshot:
     if (directory / "briefing.json").exists():
-        return load_snapshot(directory)
+        return _filter_snapshot(load_snapshot(directory), question)
     qid = question.id_of_question
     if qid is None:
         raise ValueError("Missing question ID")
@@ -117,6 +151,7 @@ async def gather_and_snapshot(
         spend = spend_owner.set(owner)
         try:
             briefing = await gather(question)
+            research, dropped_text = _exclude_metaculus_lines(briefing.research, question)
             for url in briefing.resolution_source_urls:
                 materialize_cached_file(url, ws)
             images = await resolution_image_views(briefing.resolution_image_urls)
@@ -151,10 +186,12 @@ async def gather_and_snapshot(
             "asknews": sum(r.name == "asknews" for r in briefing.provider_results),
             "gemini": sum(r.details.get("counts", {}).get("url_context_reads", 0) for r in briefing.provider_results),
         },
+        "metaculus_briefing_lines_dropped": len(dropped_text),
+        "metaculus_briefing_dropped_text": dropped_text,
         "started_utc": started,
         "finished_utc": datetime.now(UTC).isoformat(),
     }
-    (directory / "briefing.md").write_text(briefing.research)
+    (directory / "briefing.md").write_text(research)
     (directory / "briefing.json").write_text(json.dumps(data, indent=2))
     return load_snapshot(directory)
 

@@ -17,6 +17,7 @@ from forecasting_tools import GeneralLlm
 from metaculus_bot.backtest.experiment import LiveExperiment
 from metaculus_bot.backtest.experiments.research_protocol import PRE_SUFFIX, protocol_for, system_prompt_for
 from metaculus_bot.backtest.live.briefing import BriefingSnapshot, GatherBriefing, arm_workspace
+from metaculus_bot.backtest.live.search import MetaculusExclusions
 from metaculus_bot.backtest.live.trace import ContinuationFailure, Trace
 from metaculus_bot.backtest.manifest import _question_type
 from metaculus_bot.backtest.models import model_by_label
@@ -178,6 +179,7 @@ async def _research(
     arm: str,
     trace: Trace,
     *,
+    exclusions: MetaculusExclusions,
     deps: LiveDeps,
     options: LiveOptions,
 ) -> tuple[LoopResult, int]:
@@ -200,7 +202,7 @@ async def _research(
         result = await run_agentic_loop(
             system_prompt_for(arm, inputs, today),
             inputs.user_brief,
-            tools,
+            [exclusions.wrap(tool) for tool in tools],
             config,
             protocol=protocol_for(arm),
             llm_call=trace.wrap(deps.llm_call_for(config)),
@@ -290,13 +292,19 @@ async def run_session(
     initial = owner_spend_usd(owner)
     label = options.experiment.model_label
     trace = Trace()
+    exclusions = MetaculusExclusions()
     async with _isolated(snapshot, owner):
-        result, paid = await _research(question, snapshot, arm, trace, deps=deps, options=options)
+        result, paid = await _research(
+            question, snapshot, arm, trace, exclusions=exclusions, deps=deps, options=options
+        )
         rows = await _extract_rows(question, snapshot, arm, trace, result=result, label=label, deps=deps)
     final = rows.final_row
     trace.spend["tools"] = owner_spend_usd(owner) - initial - trace.spend["parser"]
     final.cost_usd = sum(trace.spend.values())
-    final.key_alias = trace.key_alias()
+    final.key_alias = rows.pre_row.key_alias = trace.key_alias()
+    final.extra.update(
+        metaculus_search_results_dropped=exclusions.search_results, metaculus_reads_blocked=exclusions.reads
+    )
     final.started_utc = started.isoformat()
     final.finished_utc = datetime.now(UTC).isoformat()
     final.elapsed_s = deps.now() - start

@@ -15,6 +15,7 @@ from metaculus_bot.backtest.live.rigor.gates import (
     conclude_gate_debts,
 )
 from metaculus_bot.backtest.live.rigor.passages import mark_passages, passages_for, tier_updates
+from metaculus_bot.backtest.live.rigor.prompt import RIGOR_RUN_PYTHON_DESCRIPTION
 from metaculus_bot.backtest.live.rigor.schemas import (
     INTERNAL_TOOL_NAMES,
     RIGOR_RUN_PYTHON_PARAMETERS,
@@ -62,7 +63,12 @@ def _python_spec(tool: ToolSpec) -> ToolSpec:
             )
         return await tool.handler(code=code)
 
-    return replace(tool, parameters=RIGOR_RUN_PYTHON_PARAMETERS, handler=run_python)
+    return replace(
+        tool,
+        description=RIGOR_RUN_PYTHON_DESCRIPTION,
+        parameters=RIGOR_RUN_PYTHON_PARAMETERS,
+        handler=run_python,
+    )
 
 
 class RigorProtocol:
@@ -245,6 +251,7 @@ class RigorProtocol:
             first_number=self.state.next_evidence_number,
             max_markup_chars=RESEARCH_PROTOCOL_BENCH_EVIDENCE_MARKUP_RESERVE_CHARS,
             tool_call_id=call.id,
+            tool_name=call.name,
         )
         result.content = header + separator + marked
         self.state.delivered_evidence.update((item.ref, item) for item in delivered)
