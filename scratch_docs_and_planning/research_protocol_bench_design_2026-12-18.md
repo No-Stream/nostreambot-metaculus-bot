@@ -139,6 +139,18 @@ Approaches considered. A host blocklist (the first fix) misses mirrors and other
 
 Residual risk: a forecast stated with no title, platform or forecasting vocabulary (caught afterwards by the LLM audit, costing a pair); influence through images (gated by URL only); a provider shaped by a forecast it read but did not cite.
 
+
+## Briefing from logged production research (added 2026-12-19, operator decision)
+
+The live briefing providers (native search, Gemini grounded search) run their own web searches that the bench cannot see, so on closed questions they can read the now-visible community prediction and be shaped by it even when nothing is quoted. Instead, the bench briefing is the production briefing logged for each question in `backtests/research_archive/by_qid/<qid>.jsonl`: the same providers, gathered while the question was open and its community prediction hidden, at no cost. Choices:
+
+- Use the latest archived record with research text. Keep only the provider sections (AskNews, native search, Gemini, prediction market snapshot, resolution source snapshot); drop production's own research loop output (the "Targeted Gap-Fill (second pass)" and "Agentic Research Findings" sections) so neither arm starts from production's research.
+- Label the briefing with its gathering date; the arms research live on the run date. Saved resolution files and images were not archived; the arms fetch pages live if needed.
+- Redaction before any spend: the question-keyed leak gate runs over the briefing (logged drops), then a reviewer agent (Luna or Haiku, subscription) reads each briefing in full and records any further lines to remove in a reviewed redaction file per question. The runner refuses a question without a reviewed redaction file.
+- Market flags come from the archived snapshot (what selection screened); a same-quantity market reached live in the loop is caught by the audit.
+- The researcher model is a run option (`--model`); the full run is planned on Sonnet 5.5 at medium effort, after a Haiku smoke of this pipeline.
+- The live-gather briefing path stays available as a source option (for a possible open-window watcher later).
+
 ## Spend and approvals
 
 Nothing here authorizes a call. Sequence, each with its own approval and a quoted price:
