@@ -3,6 +3,7 @@ import re
 import pytest
 
 from metaculus_bot.backtest.live.rigor.passages import UNTIERED_METHODS, mark_passages, passages_for, tier_updates
+from metaculus_bot.backtest.live.trace import Trace
 from metaculus_bot.constants import (
     RESEARCH_PROTOCOL_BENCH_EVIDENCE_MARKUP_RESERVE_CHARS,
     RESEARCH_PROTOCOL_BENCH_EVIDENCE_PASSAGE_MAX_CHARS,
@@ -19,6 +20,15 @@ def url():
 
 
 class TestPassages:
+    def test_list_debris_stays_visible_without_references(self, url):
+        debris = "1.\n\n12)\n\nII.\n\n...\n\n- *\n\n(123)\n\n1. x\n\n___"
+        body = f"Report\n\n{debris}\n\n42"
+        outcome = ToolOutcome(content_markdown=body, method="plain")
+        items = passages_for("fetch", {"url": url}, outcome, workspace_sources={})
+        marked, delivered = mark_passages(body, items, first_number=1, max_markup_chars=200, tool_call_id="page")
+        assert [(item.ref, item.text) for item in delivered] == [("ev_1", "Report"), ("ev_2", "42")]
+        assert debris in marked
+
     @pytest.mark.parametrize(
         ("method", "status"), [("plain", "error"), ("plain", "blocked"), ("local_navigation", "ok"), ("unknown", "ok")]
     )
@@ -371,6 +381,21 @@ class TestMarkPassages:
 
 
 class TestTiers:
+    @pytest.mark.parametrize("name", ["market_snapshot", "fred_series", "yahoo_history"])
+    def test_only_distinct_successful_retrievals_count(self, name, url):
+        trace = Trace()
+        api = ToolOutcome(content_markdown="prices", links=[url, url + "/other"], method="known_api")
+        trace.observe(name, {}, api)
+        assert not tier_updates(name, {}, api)
+        assert not trace.fetched
+        trace.observe("fetch", {"url": url}, ToolOutcome(content_markdown="data", method="plain"))
+        read = ToolOutcome(content_markdown="report", method="document")
+        trace.observe("read_document", {"url": url + "#part"}, read)
+        trace.observe("read_document", {"url": url + "/other"}, read)
+        read.status = "error"
+        trace.observe("read_document", {"url": url + "/failed"}, read)
+        assert trace.fetched == {url, url + "/other"}
+
     def test_methods(self, url):
         methods = {
             *ladder_adapter._LOOP_METHOD.values(),

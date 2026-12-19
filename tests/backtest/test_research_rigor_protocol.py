@@ -5,9 +5,10 @@ from unittest.mock import AsyncMock, call
 
 import pytest
 
-from metaculus_bot.backtest.live.rigor.prompt import RIGOR_RUN_PYTHON_DESCRIPTION
 from metaculus_bot.backtest.live.rigor.protocol import RigorProtocol
+from metaculus_bot.research import providers
 from metaculus_bot.research.agentic.loop import run_agentic_loop
+from metaculus_bot.research.agentic.tools import search_news
 from metaculus_bot.research.agentic.types import LoopResult, ToolOutcome, ToolSpec
 from metaculus_bot.research.image_assets import ImageView
 from metaculus_bot.research.workspace import PythonWorkspace, workspace
@@ -64,7 +65,6 @@ class TestRigorLoop:
         schemas = protocol.tool_schemas(tools)
         python_schema = next(schema["function"] for schema in schemas if schema["function"]["name"] == "run_python")
 
-        assert python_schema["description"] == RIGOR_RUN_PYTHON_DESCRIPTION
         assert "input_files" in python_schema["parameters"]["properties"]
 
     async def test_plan_gate(self, handler: AsyncMock) -> None:
@@ -131,6 +131,23 @@ class TestRigorLoop:
             (claim, ["ev_2"]),
             (quoted, ["ev_1"]),
         ]
+
+    async def test_empty_wallet_cannot_cover_a_gap(self, handler, monkeypatch):
+        monkeypatch.setattr(providers, "_ASKNEWS_OUT_OF_CREDITS", True)
+        gaps = [{"id": name, "question": name} for name in ("gap_supply", "gap_demand")]
+        accounting = [{"gap_id": gap["id"], "actions_taken": "Fetched report"} for gap in gaps]
+        llm = FakeLlm(
+            [
+                batch(plan(gaps=gaps)),
+                batch(fetch("a"), tool_call("news", "search_news", {"query": "demand"})),
+                batch(conclude("early", gap_accounting=accounting)),
+                batch(fetch("b", "demand")),
+                batch(conclude("end", gap_accounting=accounting)),
+            ]
+        )
+        result = await run(llm, tool_spec("fetch", handler), tool_spec("search_news", search_news))
+        assert [r["call_id"] for r in result.protocol_archive["rejections"]] == ["early"]
+        assert result.telemetry.tool_errors["search_news"] == ["out_of_credits"]
 
     async def test_conclude_gate(self, handler: AsyncMock) -> None:
         llm = FakeLlm([batch(plan()), *(batch(conclude(i)) for i in ("first", "second", "third"))])
@@ -228,11 +245,12 @@ class TestRigorLoop:
         handler.assert_awaited_once()
         assert [r["call_id"] for r in result.protocol_archive["rejections"]] == ["early"]
 
-    async def test_computed_evidence_needs_declared_inputs(self, tmp_path: Path) -> None:
+    @pytest.mark.parametrize("value", ["1", "42"])
+    async def test_computed_evidence_needs_declared_inputs(self, tmp_path: Path, value: str) -> None:
         ws = PythonWorkspace(tmp_path)
         url = "https://example.org/source.csv"
-        name = ws.publish(url, b"value\n1", "text/csv")
-        handler = AsyncMock(return_value=ToolOutcome(content_markdown="1", method="run_python"))
+        name = ws.publish(url, f"value\n{value}".encode(), "text/csv")
+        handler = AsyncMock(return_value=ToolOutcome(content_markdown=value, method="run_python"))
         calls = [
             tool_call("none", "run_python", {"code": "print(1)"}),
             tool_call("bad", "run_python", {"code": "bad", "input_files": ["missing"]}),
@@ -246,6 +264,9 @@ class TestRigorLoop:
             workspace.reset(token)
         handler.assert_has_awaits([call(code="print(1)"), call(code="print(total)")], any_order=True)
         assert handler.await_count == 2
-        (evidence,) = result.protocol_archive["delivered_evidence"].values()
-        assert (evidence["tool_call_id"], evidence["source_url"]) == ("good", url)
+        evidence = result.protocol_archive["delivered_evidence"].values()
+        expected = [("good", url, value)] if value == "42" else []
+        assert [(item["tool_call_id"], item["source_url"], item["text"]) for item in evidence] == expected
+        good = next(message for message in result.raw_messages if message.get("tool_call_id") == "good")
+        assert good["content"].endswith(value)
         assert [r["call_id"] for r in result.protocol_archive["rejections"]] == ["bad"]

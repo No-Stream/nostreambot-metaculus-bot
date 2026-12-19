@@ -42,7 +42,7 @@ class TestLiveSession:
             finished_utc="finished",
         )
 
-        async def execute(script, *, arm="simple", tools=()):
+        async def execute(script, *, arm="simple", tools=(), excluded_tools=()):
             deps = LiveDeps(
                 build_tools=lambda *a, **kw: list(tools),
                 llm_call_for=lambda config: FakeLlm(script),
@@ -54,7 +54,7 @@ class TestLiveSession:
                 snapshot,
                 arm,
                 deps=deps,
-                options=LiveOptions(RESEARCH_PROTOCOL, None, "low", 100, 1),
+                options=LiveOptions(RESEARCH_PROTOCOL, None, "low", 100, 1, excluded_tools),
                 directory=tmp_path,
             )
 
@@ -75,6 +75,26 @@ class TestLiveSession:
         monkeypatch.setattr("metaculus_bot.backtest.live.session.Trace.key_alias", lambda self: "donated")
         result = await run([batch(prior_call()), response("report"), response(first_reply("binary", "final"))])
         assert result.pre_row.key_alias == result.final_row.key_alias == "donated"
+
+    @pytest.mark.parametrize("arm", ["simple", "rigor"])
+    async def test_excluded_tools_are_removed_before_both_protocols(self, run, monkeypatch, arm):
+        seen_tool_names = []
+
+        async def capture_tools(system_prompt, user_brief, tools, config, **kwargs):
+            seen_tool_names.extend(tool.name for tool in tools)
+            return LoopResult("", LoopTelemetry(), [])
+
+        monkeypatch.setattr("metaculus_bot.backtest.live.session.run_agentic_loop", capture_tools)
+        await run(
+            [],
+            arm=arm,
+            tools=[
+                tool_spec("search_news", agentic_tools.search_news),
+                tool_spec("search_web", agentic_tools.search_web),
+            ],
+            excluded_tools=("search_news",),
+        )
+        assert seen_tool_names == ["search_web"]
 
     @pytest.mark.parametrize("arm", ["simple", "rigor"])
     async def test_exclude_metaculus(self, run, monkeypatch, tmp_path, arm):

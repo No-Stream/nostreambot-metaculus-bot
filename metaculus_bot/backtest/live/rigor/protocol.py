@@ -23,6 +23,7 @@ from metaculus_bot.backtest.live.rigor.schemas import (
 )
 from metaculus_bot.backtest.live.rigor.types import ResearchPlan, RigorState
 from metaculus_bot.constants import (
+    ASKNEWS_OUT_OF_CREDITS_REASON,
     RESEARCH_PROTOCOL_BENCH_EVIDENCE_MARKUP_RESERVE_CHARS,
     RESEARCH_PROTOCOL_BENCH_MAX_CONCLUDE_REJECTIONS,
     RESEARCH_PROTOCOL_BENCH_MAX_GAPS,
@@ -76,6 +77,7 @@ class RigorProtocol:
 
     def __init__(self) -> None:
         self.state = RigorState()
+        self.external_calls = 0
 
     def tool_specs(self, tools: list[ToolSpec]) -> list[ToolSpec]:
         return [_python_spec(tool) if tool.name == "run_python" else tool for tool in tools]
@@ -217,10 +219,7 @@ class RigorProtocol:
                 and not _must_conclude(state, config, now)
                 and self.state.conclude_gate_rejections < RESEARCH_PROTOCOL_BENCH_MAX_CONCLUDE_REJECTIONS
             ):
-                external = sum(
-                    count for name, count in state.telemetry.per_tool_counts.items() if name not in INTERNAL_TOOL_NAMES
-                )
-                debts = conclude_gate_debts(self.state, arguments, external_calls=external)
+                debts = conclude_gate_debts(self.state, arguments, external_calls=self.external_calls)
                 if debts:
                     self.state.conclude_gate_rejections += 1
                     reason = (
@@ -238,6 +237,8 @@ class RigorProtocol:
             return
         if outcome.status == "error" and outcome.method == "internal":
             self._record_rejection(call, outcome.content_markdown)
+        if outcome.error_type != ASKNEWS_OUT_OF_CREDITS_REASON:
+            self.external_calls += 1
         assert result.arguments is not None
         for url, tier in tier_updates(call.name, result.arguments, outcome).items():
             if self.state.url_best_tier.get(url) != "fetched":

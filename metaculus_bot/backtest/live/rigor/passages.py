@@ -6,7 +6,10 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from metaculus_bot.backtest.live.rigor.schemas import INTERNAL_TOOL_NAMES
 from metaculus_bot.backtest.live.rigor.types import DeliveredEvidence, EvidencePassage
 from metaculus_bot.backtest.live.search import search_result_headers
-from metaculus_bot.constants import RESEARCH_PROTOCOL_BENCH_EVIDENCE_PASSAGE_MAX_CHARS
+from metaculus_bot.constants import (
+    RESEARCH_PROTOCOL_BENCH_EVIDENCE_MIN_WORD_CHARS,
+    RESEARCH_PROTOCOL_BENCH_EVIDENCE_PASSAGE_MAX_CHARS,
+)
 from metaculus_bot.research.agentic.tool_backends import _sentence_passages
 from metaculus_bot.research.agentic.types import ToolOutcome
 from metaculus_bot.research.image_leads import _IMAGE_LEAD_LINE_PREFIX
@@ -90,12 +93,10 @@ def tier_updates(tool_name: str, arguments: dict[str, Any], outcome: ToolOutcome
         return {}
     if tier == "fetched":
         requested = arguments.get("url")
-        if isinstance(requested, str):
-            return dict.fromkeys(_iter_normalized_urls(requested), tier)
-        if outcome.method == "known_api":
-            canonical_links = (normalize_url(link) for link in outcome.links)
-            return {link: tier for link in canonical_links if link is not None}
-        return {}
+        if tool_name not in {"fetch", "read_document"} or not isinstance(requested, str):
+            return {}
+        url = normalize_url(requested)
+        return {url: tier} if url else {}
     return dict.fromkeys(_surfaced_urls(arguments, outcome), tier)
 
 
@@ -181,7 +182,8 @@ def _content_segments(body: str, offset: int, *, page: bool = False) -> Iterator
     for start, segment in _paragraphs(body, search=offset != 0, page=page):
         cursor = offset + start
         for chunk in _sentence_passages(segment):
-            if chunk.strip():
+            content = re.sub(r"(?m)^[^\w\n]*(?:\d+|[a-zA-Z]|[IVXLCDM]+|[ivxlcdm]+)[.)](?=\s|$)", "", chunk)
+            if sum(map(str.isalnum, content)) >= RESEARCH_PROTOCOL_BENCH_EVIDENCE_MIN_WORD_CHARS:
                 yield cursor, chunk
             cursor += len(chunk)
 

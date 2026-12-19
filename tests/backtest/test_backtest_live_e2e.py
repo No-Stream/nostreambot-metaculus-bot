@@ -115,7 +115,9 @@ class TestLiveBench:
             qid, arm = owner.split(":")
             responses = _script(types[int(qid)], arm)
             for reply in responses:
-                cast(Any, reply).usage = Usage(prompt_tokens=100, completion_tokens=10, total_tokens=110)
+                cast(Any, reply).usage = Usage(
+                    prompt_tokens=100, completion_tokens=10, total_tokens=110, cost=0.01 / len(responses)
+                )
             return FakeLlm(responses)
 
         return (
@@ -276,8 +278,10 @@ class TestLiveBench:
 
     async def test_pairs_resume_and_score(self, bench, tmp_path, capsys):
         options, deps, calls = bench
+        options = replace(options, excluded_tools=("search_news",))
         self.review_all(tmp_path)
         assert await run_live(tmp_path, options, deps=deps) == 0
+        assert read_run_meta(tmp_path)["excluded_tools"] == ["search_news"]
         path = tmp_path / "calls.jsonl"
         rows = load_rows(path)
         assert len(path.read_text().splitlines()) == len(rows) == 15
@@ -289,7 +293,7 @@ class TestLiveBench:
             assert row.status == STATUS_FORECAST_EXTRACTED
             assert row.forecast is not None
             if row.arm in options.experiment.arms:
-                assert row.cost_usd == pytest.approx(0.1)
+                assert row.cost_usd == pytest.approx(0.1 + 0.01)
                 self.check_trace(tmp_path / "sessions" / str(row.question_id) / row.arm, row)
         assert main(["report", "--run-dir", str(tmp_path), "--experiment", options.experiment.name]) == 0
         assert json.loads((tmp_path / "report.json").read_text())["process"]["rigor"]["sessions"] == 3
@@ -304,6 +308,8 @@ class TestLiveBench:
                     options.experiment.name,
                     "--calibrate-from",
                     str(tmp_path),
+                    "--exclude-tools",
+                    "search_news",
                 ]
             )
             == 0
@@ -312,6 +318,8 @@ class TestLiveBench:
         assert await run_live(tmp_path, options, deps=deps) == 0
         assert len(calls) == 6
         assert set(calls.values()) == {1}
+        with pytest.raises(ValueError, match="excluded tools"):
+            await run_live(tmp_path, replace(options, excluded_tools=()), deps=deps)
         with pytest.raises(ValueError, match="effort"):
             await run_live(tmp_path, replace(options, effort="low"), deps=deps)
         path.write_text(
@@ -425,4 +433,4 @@ class TestLiveBench:
         assert sum(row.extra.get("personal_key_fallbacks", 0) for row in rows if row.arm == "rigor") == 1
         assert summary["personal_key_fallbacks_by_question"] == {"101": 0, "102": 1, "103": 0}
         assert await run_live(tmp_path, options, deps=deps) == 0
-        assert summary["spent_usd"] == pytest.approx(0.6)
+        assert summary["spent_usd"] == pytest.approx(6 * (0.1 + 0.01))

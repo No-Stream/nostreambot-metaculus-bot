@@ -136,10 +136,13 @@ def _reviewed_snapshot(directory: Path, qid: int, *, resumed: bool = False) -> B
 
 def _prepare(directory: Path, manifest: Manifest, options: LiveOptions, rows: list[CallRow]) -> dict[str, Any]:
     meta = read_run_meta(directory)
+    excluded_tools = sorted(set(options.excluded_tools))
     if rows and (meta["effort"] != options.effort or meta["experiment"] != options.experiment.name):
         raise ValueError("Cannot change effort or experiment after spending")
     if rows and meta["model"]["label"] != options.experiment.model_label:
         raise ValueError("Cannot change model after spending")
+    if rows and meta.get("excluded_tools", []) != excluded_tools:
+        raise ValueError("Cannot change excluded tools after spending")
     if "question_order" not in meta:
         order = [entry.question_id for entry in manifest.questions]
         random.Random(RESEARCH_PROTOCOL_BENCH_ORDER_SEED).shuffle(order)  # noqa: S311 - reproducible question order
@@ -155,6 +158,7 @@ def _prepare(directory: Path, manifest: Manifest, options: LiveOptions, rows: li
         experiment=options.experiment.name,
         effort=options.effort,
         model=model,
+        excluded_tools=excluded_tools,
     )
     write_run_meta(directory, meta)
     return meta

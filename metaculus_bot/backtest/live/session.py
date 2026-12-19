@@ -54,6 +54,7 @@ class LiveOptions:
     effort: str
     budget_usd: float
     question_concurrency: int
+    excluded_tools: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -209,7 +210,8 @@ async def _research(
 
     async with guard._get_session() as session:
         ctx = question_ladder_context(session=session)
-        tools = deps.build_tools(question.question_text, ctx=ctx)
+        excluded_tools = set(options.excluded_tools)
+        tools = [tool for tool in deps.build_tools(question.question_text, ctx=ctx) if tool.name not in excluded_tools]
         result = await run_agentic_loop(
             system_prompt_for(arm, inputs, today),
             inputs.user_brief,

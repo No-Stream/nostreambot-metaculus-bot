@@ -96,6 +96,7 @@ def _add_live_parsers(subs: argparse._SubParsersAction) -> None:
         sub.add_argument("--experiment", choices=tuple(LIVE_EXPERIMENTS), required=True)
         sub.add_argument("--effort", default=RESEARCH_PROTOCOL_BENCH_EFFORT)
         sub.add_argument("--model", choices=("haiku", "sonnet"))
+        sub.add_argument("--exclude-tools", nargs="+", default=())
         if command == "live-plan":
             sub.add_argument("--calibrate-from", type=Path)
         else:
@@ -135,6 +136,7 @@ def _live(args: argparse.Namespace) -> int:
             args.effort,
             args.budget_usd if paid else 0,
             args.question_concurrency if paid else 1,
+            tuple(sorted(set(args.exclude_tools))),
         )
         if paid:
             return asyncio.run(run_live(directory, options))

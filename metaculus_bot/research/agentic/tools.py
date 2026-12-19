@@ -21,6 +21,7 @@ from metaculus_bot.constants import (
     ASKNEWS_CLIENT_ID_ENV,
     ASKNEWS_MAX_TRIES,  # noqa: F401  # re-export: see ASKNEWS_BACKOFF_SECS above
     ASKNEWS_OUT_OF_CREDITS_CODE,
+    ASKNEWS_OUT_OF_CREDITS_REASON,
     ASKNEWS_SECRET_ENV,
     DOCUMENT_DIGEST_TOP_K,
     EXA_API_KEY_ENV,
@@ -272,6 +273,8 @@ def _asknews_disabled_outcome() -> ToolOutcome:
     return ToolOutcome(
         content_markdown="AskNews is out of credits for this month. search_news is disabled for the rest of the run; use search_web.",
         method="news",
+        status="error",
+        error_type=ASKNEWS_OUT_OF_CREDITS_REASON,
     )
 
 

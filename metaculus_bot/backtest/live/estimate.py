@@ -10,7 +10,7 @@ from metaculus_bot.backtest.live.session import LiveOptions
 from metaculus_bot.backtest.manifest import Manifest
 from metaculus_bot.backtest.models import BacktestModel, model_by_label
 from metaculus_bot.backtest.reply_scoring import read_jsonl
-from metaculus_bot.backtest.run_dir import CallRow, load_rows
+from metaculus_bot.backtest.run_dir import CallRow, load_rows, read_run_meta
 from metaculus_bot.constants import (
     ASKNEWS_MAX_TRIES,
     CONTINUATION_MAX_PYTHON_CALLS,
@@ -41,29 +41,68 @@ def _price_call(usage: dict[str, Any], model: BacktestModel) -> float:
     ) / 1_000_000
 
 
+def _calibrate_arm_cost(
+    run_dir: Path,
+    arm_rows: list[CallRow],
+    calibration_model: BacktestModel,
+    target_model: BacktestModel,
+) -> tuple[float, float]:
+    arm = arm_rows[0].arm
+    session_costs = []
+    charged_cost = 0.0
+    calibration_base_cost = 0.0
+    for row in arm_rows:
+        path = run_dir / "sessions" / str(row.question_id) / arm / "llm_calls.jsonl"
+        calls = read_jsonl(path)
+        if not calls:
+            raise ValueError(f"calibration has no calls: {path}")
+        session_costs.append(sum(_price_call(call.get("usage", {}).get("tokens", {}), target_model) for call in calls))
+        for call in calls:
+            call_charge = call["cost_usd"]
+            if call_charge is None or call_charge < 0:
+                raise ValueError(f"calibration call has invalid charged cost: {path}")
+            tokens = call.get("usage", {}).get("tokens", {})
+            charged_cost += call_charge
+            calibration_base_cost += _price_call(tokens, calibration_model)
+    if calibration_base_cost <= 0:
+        raise ValueError(f"calibration has no positive base cost for {arm}")
+    return fmean(session_costs), charged_cost / calibration_base_cost
+
+
+def _calibrated_costs(
+    options: LiveOptions, run_dir: Path, target_model: BacktestModel
+) -> tuple[dict[str, float], dict[str, Any]]:
+    calibration_model = BacktestModel(**read_run_meta(run_dir)["model"])
+    rows = load_rows(run_dir / "calls.jsonl")
+    costs = {BRIEFING_ARM: 0.0}
+    ratios: dict[str, float] = {}
+    for arm in options.experiment.arms:
+        arm_rows = [row for row in rows if row.arm == arm]
+        if not arm_rows:
+            raise ValueError(f"calibration has no rows for {arm}")
+        mean_target_cost, ratio = _calibrate_arm_cost(run_dir, arm_rows, calibration_model, target_model)
+        ratios[arm] = ratio
+        costs[arm] = mean_target_cost * ratio
+    return costs, {
+        "basis": "Recorded token usage repriced at target model rates and adjusted by measured arm ratios",
+        "calibrate_from": str(run_dir),
+        "calibration_model": calibration_model.label,
+        "target_model": target_model.label,
+        "charged_to_base_ratio_by_arm": ratios,
+        "same_token_profile_assumed": True,
+        "target_surcharge_structure_matches_calibration_assumed": True,
+        "limitations": (
+            "Target-specific long-context pricing, tool and parser charges, and surcharge structures that differ "
+            "by model are not modelled."
+        ),
+    }
+
+
 def _costs(options: LiveOptions, calibrate_from: Path | None) -> tuple[dict[str, float], dict[str, Any]]:
     model = model_by_label(options.experiment.model_label)
     config = LoopConfig(model.slug)
     if calibrate_from is not None:
-        rows = load_rows(calibrate_from / "calls.jsonl")
-        costs = {BRIEFING_ARM: 0.0}
-        for arm in options.experiment.arms:
-            arm_rows = [row for row in rows if row.arm == arm]
-            if not arm_rows:
-                raise ValueError(f"calibration has no rows for {arm}")
-            session_costs = []
-            for row in arm_rows:
-                path = calibrate_from / "sessions" / str(row.question_id) / arm / "llm_calls.jsonl"
-                calls = read_jsonl(path)
-                if not calls:
-                    raise ValueError(f"calibration has no calls: {path}")
-                session_costs.append(sum(_price_call(call.get("usage", {}).get("tokens", {}), model) for call in calls))
-            costs[arm] = fmean(session_costs)
-        return costs, {
-            "basis": "Recorded per-call token usage repriced at target model rates",
-            "calibrate_from": str(calibrate_from),
-            "limitations": "Long-context pricing and tool and parser charges are not modelled.",
-        }
+        return _calibrated_costs(options, calibrate_from, model)
     turns = config.max_steps + CONTINUATION_MAX_STEPS
     costs = {BRIEFING_ARM: 0.0}
     for arm in options.experiment.arms:
@@ -107,18 +146,22 @@ def estimate_live(
     counts = Counter(arm for arms in pending.values() for arm in arms)
     sessions = counts.total() - counts[BRIEFING_ARM]
     calls = sessions * LoopConfig(model_by_label(options.experiment.model_label).slug).max_tool_calls
+    excluded = set(options.excluded_tools)
     estimates = {qid: sum(costs[a] for a in arms) for qid, arms in pending.items() if arms}
     return {
         "effort": options.effort,
+        "excluded_tools": sorted(excluded),
         "per_question_usd": sum(costs.values()),
         "total_usd": sum(estimates.values()),
         "remaining_usd_by_question": estimates,
         "usd_by_arm": costs,
         "assumptions": assumptions,
         "unpriced_max_calls": {
-            "exa": calls * (1 + len(_EXA_RETRY_DELAYS_S)),
-            "asknews": calls * ASKNEWS_MAX_TRIES,
-            "gemini": sessions * RESOLUTION_SOURCE_URL_CONTEXT_MAX_ATTEMPTS,
+            "exa": 0 if "search_web" in excluded else calls * (1 + len(_EXA_RETRY_DELAYS_S)),
+            "asknews": 0 if "search_news" in excluded else calls * ASKNEWS_MAX_TRIES,
+            "gemini": 0
+            if {"fetch", "read_document"} <= excluded
+            else sessions * RESOLUTION_SOURCE_URL_CONTEXT_MAX_ATTEMPTS,
         },
         "model": options.experiment.model_label,
     }

@@ -1755,7 +1755,10 @@ on-disk size is the only concern, and 200 KB per record is generous headroom for
 ### RESEARCH_PROTOCOL_BENCH_EFFORT
 
 The constants in this group configure the paired simple-versus-rigor research bench. The question ordering seed,
-nowcast question id and rigor-gate values come from the 2026-12-18 bench plan and its Dec 11 protocol source.
+original nowcast question and rigor gate values come from the 2026-12-18 bench plan and its Dec 11 protocol source.
+The smoke run added question 46524 to `RESEARCH_PROTOCOL_BENCH_NOWCAST_QIDS` because the live count had reached
+2,325 against a threshold of 2,500 with 13 days left. The two-character minimum for evidence keeps short numeric
+results such as 42 citable while leaving list markers and isolated characters unnumbered.
 
 `RESEARCH_PROTOCOL_BENCH_BRIEFING_USD_ASSUMED` uses the mean per-question spend of production telemetry roles other
 than `forecaster:*` and `gap_fill_v2_driver`. The free `make cost_report` read on 2026-12-18 covered the 30-day

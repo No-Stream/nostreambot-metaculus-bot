@@ -1,5 +1,5 @@
 import json
-from dataclasses import replace
+from dataclasses import asdict, replace
 
 import pytest
 
@@ -30,15 +30,42 @@ def test_missing_usage_fails():
         _price_call({}, model_by_label("sonnet"))
 
 
-def test_estimate_calibrates_each_target_at_its_rates(tmp_path):
+@pytest.mark.parametrize("label", ["haiku", "sonnet"])
+def test_estimate_calibrates_at_the_same_models_rates(tmp_path, label):
+    model = model_by_label(label)
+    (tmp_path / "run.json").write_text(json.dumps({"model": asdict(model)}))
     usage = {"prompt": 1000, "cached": 200, "cache_write": 100, "completion": 50}
     for arm in RESEARCH_PROTOCOL.arms:
+        append_row(tmp_path / "calls.jsonl", CallRow(1, "binary", arm, label, 1, "scored", ""))
+        path = tmp_path / "sessions" / "1" / arm / "llm_calls.jsonl"
+        path.parent.mkdir(parents=True)
+        call = {"usage": {"tokens": usage}, "cost_usd": _price_call(usage, model)}
+        path.write_text(json.dumps(call) + "\n")
+    manifest = Manifest("", "", "", "", "", [_entry(2)])
+    options = LiveOptions(replace(RESEARCH_PROTOCOL, model_label=label), None, "high", 0, 1)
+    result = estimate_live(manifest, [], options, calibrate_from=tmp_path)
+    assert result["total_usd"] == pytest.approx(2 * _price_call(usage, model))
+
+
+def test_estimate_applies_each_arms_measured_ratio_to_target_model_prices(tmp_path):
+    calibration_model = model_by_label("haiku")
+    target_model = model_by_label("sonnet")
+    (tmp_path / "run.json").write_text(json.dumps({"model": asdict(calibration_model)}))
+    usage = {"prompt": 1000, "cached": 200, "cache_write": 100, "completion": 50}
+    surcharge_by_arm = {"simple": 2.0, "rigor": 5.0}
+    for arm, surcharge in surcharge_by_arm.items():
         append_row(tmp_path / "calls.jsonl", CallRow(1, "binary", arm, "haiku", 1, "scored", ""))
         path = tmp_path / "sessions" / "1" / arm / "llm_calls.jsonl"
         path.parent.mkdir(parents=True)
-        path.write_text(json.dumps({"usage": {"tokens": usage}}) + "\n")
+        charged_cost = _price_call(usage, calibration_model) * surcharge
+        call = {"usage": {"tokens": usage}, "cost_usd": charged_cost}
+        path.write_text(json.dumps(call) + "\n")
     manifest = Manifest("", "", "", "", "", [_entry(2)])
-    for label in ("haiku", "sonnet"):
-        options = LiveOptions(replace(RESEARCH_PROTOCOL, model_label=label), None, "high", 0, 1)
-        result = estimate_live(manifest, [], options, calibrate_from=tmp_path)
-        assert result["total_usd"] == pytest.approx(2 * _price_call(usage, model_by_label(label)))
+    options = LiveOptions(replace(RESEARCH_PROTOCOL, model_label=target_model.label), None, "high", 0, 1)
+    result = estimate_live(manifest, [], options, calibrate_from=tmp_path)
+    expected_by_arm = {arm: _price_call(usage, target_model) * surcharge for arm, surcharge in surcharge_by_arm.items()}
+    assert result["usd_by_arm"] == pytest.approx({"briefing": 0.0, **expected_by_arm})
+    assert result["total_usd"] == pytest.approx(sum(expected_by_arm.values()))
+    assert result["assumptions"]["charged_to_base_ratio_by_arm"] == pytest.approx(surcharge_by_arm)
+    assert result["assumptions"]["same_token_profile_assumed"] is True
+    assert result["assumptions"]["target_surcharge_structure_matches_calibration_assumed"] is True

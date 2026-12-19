@@ -24,6 +24,23 @@ class TestLiveCli:
         )
         assert args.model == "sonnet"
 
+    @pytest.mark.parametrize("command", ["live-plan", "live-run"])
+    def test_live_commands_accept_excluded_tools(self, command, tmp_path):
+        argv = [
+            command,
+            "--run-dir",
+            str(tmp_path),
+            "--experiment",
+            "research_protocol",
+            "--exclude-tools",
+            "search_news",
+            "search_web",
+        ]
+        if command == "live-run":
+            argv.extend(["--budget-usd", "1", "--i-accept-spend"])
+        args = parse_args(argv)
+        assert args.exclude_tools == ["search_news", "search_web"]
+
     def test_live_redact_accepts_optional_questions(self, tmp_path):
         args = parse_args(["live-redact", "--run-dir", str(tmp_path), "--questions", "46524", "47018"])
         assert args.questions == [46524, 47018]
@@ -55,9 +72,24 @@ class TestLiveCli:
         write_manifest(
             build_prospective_manifest([1, 2], archive_dir=tmp_path, fetch=fetch, now=now), tmp_path / "manifest.json"
         )
-        assert main(["live-plan", "--run-dir", str(tmp_path), "--experiment", "research_protocol"]) == 0
+        assert (
+            main(
+                [
+                    "live-plan",
+                    "--run-dir",
+                    str(tmp_path),
+                    "--experiment",
+                    "research_protocol",
+                    "--exclude-tools",
+                    "search_news",
+                ]
+            )
+            == 0
+        )
         result = json.loads(capsys.readouterr().out)
         assert result["total_usd"] == 2 * result["per_question_usd"] > 0
         assert result["usd_by_arm"]["briefing"] == 0
         assert result["model"] == "haiku"
+        assert result["excluded_tools"] == ["search_news"]
+        assert result["unpriced_max_calls"]["asknews"] == 0
         assert not (tmp_path / "calls.jsonl").exists()

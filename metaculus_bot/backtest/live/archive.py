@@ -108,7 +108,10 @@ def build_archive(question: MetaculusQuestion, directory: Path, archive_dir: Pat
         for flag in market_flags_from_text(section)
     ]
     filtered = _filter_sections(question, gate, record, sections)
-    text = f"Gathered on {gathered_date}. No workspace files or images were archived.\n\n"
+    text = (
+        f"Gathered on {gathered_date}. This briefing reflects what was known on that date, so treat later changes "
+        "you find as updates rather than errors in the briefing. No workspace files or images were archived.\n\n"
+    )
     return BriefingSnapshot(
         question_id=qid,
         research=text + filtered.research,
