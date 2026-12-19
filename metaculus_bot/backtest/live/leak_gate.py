@@ -4,7 +4,7 @@ import json
 import re
 import unicodedata
 from collections import deque
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -42,6 +42,28 @@ def workspace_text(path: Path, content_type: str = "") -> str | None:
     if raw.startswith((b"PK\x03\x04", b"%PDF-")) or b"\x00" in raw:
         return None
     return raw.decode("utf-8", errors="replace")
+
+
+def _market_groups(lines: list[str]) -> list[list[int]]:
+    groups: list[list[int]] = []
+    bullets = []
+    for i, line in enumerate(lines):
+        if line.startswith("- **"):
+            bullets.append(i)
+        if not line.startswith("|"):
+            continue
+        platform = line.split("|")[1].strip()
+        if platform in ("platform", "Market") or platform.startswith("---"):
+            continue
+        if platform.startswith("↳"):
+            groups[-1].append(i)
+        else:
+            groups.append([i])
+    # The renderer emits one rules bullet per parent market, in table order.
+    if bullets:
+        for group, bullet in zip(groups, bullets, strict=True):
+            group.append(bullet)
+    return groups
 
 
 class LeakGate:
@@ -130,6 +152,13 @@ class LeakGate:
         blocked: dict[str, str] = {}
         if name in {"search_web", "search_news"}:
             content = self._search(outcome, location, blocked)
+        elif name == "market_snapshot" or (
+            outcome.method == "known_api" and re.search(r"(?m)^\| *platform *\|", outcome.content_markdown)
+        ):
+            outcome = self._market_outcome(outcome, location, blocked)
+            if not self._screen_page_and_file(outcome, location, page=False):
+                return self._blocked()
+            content = outcome.content_markdown
         else:
             page = name in {"fetch", "read_document"}
             if not self._screen_page_and_file(outcome, location, page=page):
@@ -148,6 +177,42 @@ class LeakGate:
         return outcome.model_copy(
             update={"content_markdown": content, "sourced_texts": sources, "links": links, "image_views": images}
         )
+
+    def _market_outcome(self, outcome: ToolOutcome, location: str, blocked: dict[str, str]) -> ToolOutcome:
+        content, _ = self.market_rows(outcome.content_markdown, location, blocked)
+        content = self.lines(content, location)
+        ws = workspace.get(None)
+        if ws and outcome.local_file:
+            path = (ws.cwd / outcome.local_file).resolve()
+            if path.is_relative_to(ws.path.resolve()) and path.is_file():
+                before = path.stat().st_size
+                path.write_text(content)
+                ws.used += path.stat().st_size - before
+        # The known-API adapter attributes the full snapshot to its first market.
+        if len(outcome.sourced_texts) == 1 and outcome.sourced_texts[0].text == outcome.content_markdown:
+            retained = [url for url in outcome.links if url not in blocked]
+            sources = [SourcedText(source_url=retained[0], text=content)] if retained else []
+            outcome = outcome.model_copy(update={"sourced_texts": sources})
+        return outcome.model_copy(update={"content_markdown": content})
+
+    def market_rows(
+        self, section: str, location: str, blocked: dict[str, str], unprotected: Callable[[str], str] = str
+    ) -> tuple[str, list[str]]:
+        lines = section.split("\n")
+        removed = set()
+        dropped = []
+        for group in _market_groups(lines):
+            for i in group:
+                text = unprotected(lines[i])
+                if rule := self.rule(text) or self.line_rule(text):
+                    market = "\n".join(lines[j] for j in group)
+                    self.drop(rule, location, market)
+                    dropped.append(market)
+                    removed.update(group)
+                    for url in re.findall(r"<(https?://[^>]+)>", lines[group[-1]]):
+                        blocked[url] = rule
+                    break
+        return "\n".join(line for i, line in enumerate(lines) if i not in removed), dropped
 
     def _sources(self, items: list[SourcedText], location: str, blocked: dict[str, str]) -> list[SourcedText]:
         sources = []

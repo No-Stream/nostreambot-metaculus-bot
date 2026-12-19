@@ -181,9 +181,10 @@ class TestLeakAwareLiveReport:
         market = {"market": "Arena weekly leaderboard", "relation": "same_quantity_same_date"}
         snapshot = SimpleNamespace(
             question_id=42,
+            research="reviewed briefing",
             market_flags=[market],
-            spend_usd=0.25,
-            unpriced_calls={"asknews": 1},
+            spend_usd=0.0,
+            unpriced_calls={},
             started_utc="2026-12-18T00:00:00+00:00",
             finished_utc="2026-12-18T00:00:01+00:00",
             flags=lambda: {
@@ -194,27 +195,25 @@ class TestLeakAwareLiveReport:
             },
         )
 
-        async def gather(*args, **kwargs):
-            return snapshot
-
         async def unexpected_session(*args, **kwargs):
             pytest.fail("market-screened questions must not start a session")
 
         monkeypatch.setattr(runner, "live_question", lambda _: object())
-        monkeypatch.setattr(runner, "gather_and_snapshot", gather)
+        monkeypatch.setattr(runner, "_reviewed_snapshot", lambda *_, **__: snapshot)
+        (run_dir / "briefings" / "42").mkdir(parents=True)
         monkeypatch.setattr(runner, "run_session", unexpected_session)
         monkeypatch.setattr(runner, "estimate_live", lambda *args, **kwargs: {"remaining_usd_by_question": {42: 2.0}})
         monkeypatch.setattr(runner, "install_role_spend_tracker", lambda: None)
         monkeypatch.setattr(runner, "install_key_tracker", lambda: None)
-        deps = LiveDeps(Mock(), Mock(), Mock(), Mock(), time.monotonic)
-        options = LiveOptions(RESEARCH_PROTOCOL, None, "low", 10, 1, briefing_source="live")
+        deps = LiveDeps(Mock(), Mock(), Mock(), time.monotonic)
+        options = LiveOptions(RESEARCH_PROTOCOL, None, "low", 10, 1)
 
         assert await run_live(run_dir, options, deps=deps) == 0
 
         rows = load_rows(run_dir / "calls.jsonl")
         briefing = next(row for row in rows if row.arm == "briefing")
         excluded = next(row for row in rows if row.arm == "excluded")
-        assert briefing.cost_usd == 0.25
+        assert briefing.cost_usd == 0
         assert excluded.status == STATUS_MARKET_EXCLUDED
         assert excluded.extra["market_flags"] == [market]
         assert excluded.error is not None
@@ -222,6 +221,6 @@ class TestLeakAwareLiveReport:
         assert {row.arm for row in rows} == {"briefing", "excluded"}
         summary = read_run_meta(run_dir)["summary"]
         assert summary[STATUS_MARKET_EXCLUDED] == 1
-        assert summary["spent_usd"] == pytest.approx(0.25)
+        assert summary["spent_usd"] == briefing.cost_usd
         plan = estimate_live(load_manifest(run_dir / "manifest.json"), rows, options, calibrate_from=None)
         assert plan["remaining_usd_by_question"] == {}

@@ -44,7 +44,6 @@ from metaculus_bot.constants import (
 )
 from metaculus_bot.fallback_openrouter import _record_deprecation_if_matched
 from metaculus_bot.llm_retry import llm_error_fields
-from metaculus_bot.prompts import outside_venue_market_odds_scope
 from metaculus_bot.research import (
     degradation_views,
     financial_data,
@@ -103,7 +102,6 @@ class ResearchOrchestrator:
         custom_provider: ResearchCallable | None = None,
         research_cache: dict[int, str] | None = None,
         is_benchmarking: bool = False,
-        suppress_outside_venue_market_odds: bool = False,
         max_concurrent_research: int = DEFAULT_MAX_CONCURRENT_RESEARCH,
         research_sink: Callable[..., None] | None = None,
     ) -> None:
@@ -111,7 +109,6 @@ class ResearchOrchestrator:
         self._custom_provider = custom_provider
         self._research_cache = research_cache
         self._is_benchmarking = is_benchmarking
-        self.suppress_outside_venue_market_odds = suppress_outside_venue_market_odds
         self._concurrency_limiter = asyncio.Semaphore(max_concurrent_research)
         self._research_sink = research_sink
         # Withheld from the forecaster-facing text. See docs/research.md "Orchestrator implementation notes".
@@ -469,8 +466,7 @@ class ResearchOrchestrator:
                 latency_ms = int((time.monotonic() - started) * 1000)
                 return ("", self._failed_provider_result(name, e, latency_ms, qid))
 
-        with outside_venue_market_odds_scope(self.suppress_outside_venue_market_odds):
-            results = await await_providers_within_deadline(providers, _run_one, time_budget)
+        results = await await_providers_within_deadline(providers, _run_one, time_budget)
         combined, provider_results = assemble_provider_sections(results)
         return combined, provider_results, asknews_raw_holder.get("text", "")
 

@@ -10,7 +10,7 @@ from tests.backtest.backtest_fakes import _question
 
 
 class TestLiveCli:
-    def test_live_plan_accepts_model_and_briefing_source(self, tmp_path):
+    def test_live_plan_accepts_model(self, tmp_path):
         args = parse_args(
             [
                 "live-plan",
@@ -20,12 +20,9 @@ class TestLiveCli:
                 "research_protocol",
                 "--model",
                 "sonnet",
-                "--briefing-source",
-                "archive",
             ]
         )
         assert args.model == "sonnet"
-        assert args.briefing_source == "archive"
 
     def test_live_redact_accepts_optional_questions(self, tmp_path):
         args = parse_args(["live-redact", "--run-dir", str(tmp_path), "--questions", "46524", "47018"])
@@ -35,6 +32,7 @@ class TestLiveCli:
         ("command", "flags"),
         [
             ("live-run", ["--budget-usd", "1"]),
+            ("live-plan", ["--briefing-source", "live"]),
             ("live-run", ["--i-accept-spend"]),
             ("run", ["--budget-usd", "1", "--i-accept-spend"]),
             ("plan", []),
@@ -61,6 +59,5 @@ class TestLiveCli:
         result = json.loads(capsys.readouterr().out)
         assert result["total_usd"] == 2 * result["per_question_usd"] > 0
         assert result["usd_by_arm"]["briefing"] == 0
-        assert result["briefing_source"] == "archive"
         assert result["model"] == "haiku"
         assert not (tmp_path / "calls.jsonl").exists()

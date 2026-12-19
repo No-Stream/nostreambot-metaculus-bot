@@ -15,7 +15,7 @@ from typing import Any, cast
 
 from metaculus_bot.backtest.experiments.research_protocol import BRIEFING_ARM
 from metaculus_bot.backtest.live.archive import build_archive
-from metaculus_bot.backtest.live.briefing import BriefingSnapshot, gather_and_snapshot, load_snapshot, production_gather
+from metaculus_bot.backtest.live.briefing import BriefingSnapshot, load_snapshot
 from metaculus_bot.backtest.live.estimate import estimate_live
 from metaculus_bot.backtest.live.manifest import live_question
 from metaculus_bot.backtest.live.session import LiveDeps, LiveOptions, run_session
@@ -64,7 +64,7 @@ class _FallbackHandler(logging.Handler):
 def _production() -> LiveDeps:
     load_environment()
     apply_production_research_flags()
-    return LiveDeps(production_gather, build_gap_fill_tools, build_default_llm_call, build_parser_llm, time.monotonic)
+    return LiveDeps(build_gap_fill_tools, build_default_llm_call, build_parser_llm, time.monotonic)
 
 
 def redact_live(directory: Path, question_ids: Sequence[int] | None = None) -> dict[int, int]:
@@ -86,14 +86,16 @@ def redact_live(directory: Path, question_ids: Sequence[int] | None = None) -> d
             (target / "images").mkdir(exist_ok=True)
             data = asdict(snapshot)
             del data["workspace_dir"]
-            (target / "briefing.md").write_text(data.pop("research"))
+            research = data.pop("research")
+            (target / "review_input.md").write_text(research)
+            (target / "briefing.md").write_text(research)
             (target / "briefing.json").write_text(json.dumps(data, indent=2))
-            review.write_text(json.dumps({"status": "pending"}, indent=2))
+            review.write_text(json.dumps({"status": "pending", "review_input": research}, indent=2))
             counts[qid] = snapshot.briefing_leak_count
         return counts
 
 
-def _reviewed_snapshot(directory: Path, qid: int) -> BriefingSnapshot:
+def _reviewed_snapshot(directory: Path, qid: int, *, resumed: bool = False) -> BriefingSnapshot:
     path = directory / "redaction_review.json"
     if not path.exists():
         raise ValueError(f"Missing redaction review for {qid}. Run live-redact first.")
@@ -113,15 +115,22 @@ def _reviewed_snapshot(directory: Path, qid: int) -> BriefingSnapshot:
     if snapshot.question_id != qid or snapshot.gathered_date is None:
         raise ValueError(f"Expected archived briefing for {qid}")
     original = directory / "review_input.md"
-    text = original.read_text() if original.exists() else snapshot.research
-    counts = Counter(text.splitlines())
+    if not original.exists():
+        raise ValueError(f"Missing original review input for {qid}")
+    text = original.read_bytes().decode("utf-8")
+    if review.get("review_input") != text:
+        raise ValueError(f"Review input changed for {qid}")
+    lines = text.split("\n")
+    normalized = [line.removesuffix("\r") for line in lines]
     for line in removals:
-        if counts[line] != 1:
-            raise ValueError(f"Question {qid} requires exactly one match for {line!r}")
-        counts[line] = 0
-    filtered = "".join(line for line in text.splitlines(keepends=True) if line.rstrip("\r\n") not in removals)
-    if original.exists() and filtered != snapshot.research:
-        raise ValueError(f"Reviewed briefing changed on resume for {qid}")
+        if line not in normalized:
+            raise ValueError(f"Question {qid} has no match for {line!r}")
+    filtered = "\n".join(
+        line for line, normalized_line in zip(lines, normalized, strict=True) if normalized_line not in removals
+    )
+    allowed = (filtered,) if resumed else (text, filtered)
+    if snapshot.research not in allowed:
+        raise ValueError(f"Reviewed briefing changed for {qid}")
     return replace(snapshot, research=filtered)
 
 
@@ -131,8 +140,6 @@ def _prepare(directory: Path, manifest: Manifest, options: LiveOptions, rows: li
         raise ValueError("Cannot change effort or experiment after spending")
     if rows and meta["model"]["label"] != options.experiment.model_label:
         raise ValueError("Cannot change model after spending")
-    if rows and meta.get("briefing_source", "live") != options.briefing_source:
-        raise ValueError("Cannot change briefing source after spending")
     if "question_order" not in meta:
         order = [entry.question_id for entry in manifest.questions]
         random.Random(RESEARCH_PROTOCOL_BENCH_ORDER_SEED).shuffle(order)  # noqa: S311 - reproducible question order
@@ -141,12 +148,13 @@ def _prepare(directory: Path, manifest: Manifest, options: LiveOptions, rows: li
         raise ValueError("Manifest question IDs changed")
     model = asdict(model_by_label(options.experiment.model_label))
     model["reasoning"] = {"effort": options.effort}
+    if rows and meta["model"]["slug"] != model["slug"]:
+        raise ValueError("Cannot change model configuration after spending")
     meta.update(
         label=directory.name,
         experiment=options.experiment.name,
         effort=options.effort,
         model=model,
-        briefing_source=options.briefing_source,
     )
     write_run_meta(directory, meta)
     return meta
@@ -208,20 +216,12 @@ class _Run:
         qid = entry.question_id
         question = cast(SupportedQuestion, live_question(entry))
         directory = self.directory / "briefings" / str(qid)
-        existing = (directory / "briefing.json").exists()
-        if (qid, BRIEFING_ARM) in self.saved and not existing:
-            raise ValueError(f"Missing saved briefing for {qid}")
         _fallback_owner.set((qid, BRIEFING_ARM))
-        if self.options.briefing_source == "archive":
-            snapshot = self.reviewed[qid]
-            original = directory / "review_input.md"
-            if not original.exists():
-                briefing = directory / "briefing.md"
-                original.write_text(briefing.read_text())
-                briefing.write_text(snapshot.research)
-        else:
-            snapshot = await gather_and_snapshot(question, directory, gather=self.deps.gather)
+        snapshot = self.reviewed[qid]
         if (qid, BRIEFING_ARM) not in self.saved:
+            pending = directory / "briefing.md.tmp"
+            pending.write_text(snapshot.research)
+            pending.replace(directory / "briefing.md")
             row = CallRow(
                 qid,
                 entry.qtype,
@@ -241,8 +241,6 @@ class _Run:
             )
             append_row(self.path, row)
             self.saved[qid, BRIEFING_ARM] = row
-            if not existing:
-                self.charge(qid, snapshot.spend_usd)
         if snapshot.market_flags:
             markets = "; ".join(
                 str(market.get("market") or market.get("title") or market) for market in snapshot.market_flags
@@ -309,15 +307,10 @@ async def run_live(run_dir: Path, options: LiveOptions, *, deps: LiveDeps | None
         order = [qid for qid in meta["question_order"] if qid in estimates]
         if any(entries[qid].api_resolution_string is not None for qid in order):
             raise ValueError("Cannot research a resolved question")
-        if options.briefing_source == "archive":
-            run.reviewed = {qid: _reviewed_snapshot(run_dir / "briefings" / str(qid), qid) for qid in order}
-        elif options.briefing_source == "live":
-            for qid in order:
-                path = run_dir / "briefings" / str(qid) / "briefing.json"
-                if path.exists() and json.loads(path.read_text()).get("gathered_date"):
-                    raise ValueError(f"Cannot use archived briefing for {qid} with the live source")
-        else:
-            raise ValueError(f"Unknown briefing source {options.briefing_source}")
+        run.reviewed = {
+            qid: _reviewed_snapshot(run_dir / "briefings" / str(qid), qid, resumed=(qid, BRIEFING_ARM) in run.saved)
+            for qid in order
+        }
         fallback_logger = logging.getLogger("metaculus_bot.fallback_openrouter")
         handler = run.fallbacks
         fallback_logger.addHandler(handler)

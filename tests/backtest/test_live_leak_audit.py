@@ -1,4 +1,5 @@
 import json
+from dataclasses import asdict
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -9,9 +10,11 @@ from metaculus_bot.backtest import cli
 from metaculus_bot.backtest.live import leak_audit
 from metaculus_bot.backtest.live.leak_audit import audit_run
 from metaculus_bot.backtest.live.leak_gate import LeakGate
+from metaculus_bot.backtest.manifest import ManifestQuestion
 from metaculus_bot.research.agentic.types import ToolOutcome
 from metaculus_bot.research.workspace import PythonWorkspace, workspace
 from tests.agentic_fakes import tool_spec
+from tests.backtest.backtest_fakes import _question
 
 QUESTION = "What will be the lowest temperature at Summit, Greenland during December 2026?"
 EXA_FORECAST = """### What will be the lowest temperature at Summit, Gre | Forecasting Agent
@@ -24,23 +27,38 @@ Latest estimate -55.3 °C"""
 
 
 def _write_run(directory: Path) -> Path:
+    question = _question(47018, 46761, "binary", QUESTION).model_copy(
+        update={
+            "page_url": "https://www.metaculus.com/questions/46761/summit-temperature/",
+            "resolution_criteria": "Use the archived record at https://www.metaculus.com/questions/46761/summit-temperature/.",
+            "fine_print": "The detailed grading notes are at https://www.metaculus.com/questions/46761/summit-temperature/.",
+        }
+    )
+    entry = ManifestQuestion(
+        question_id=47018,
+        post_id=46761,
+        qtype="binary",
+        title=QUESTION,
+        event_key="summit-temperature",
+        archive_timestamp="2026-12-18T00:00:00Z",
+        after_release=True,
+        n_options=None,
+        resolution_raw="",
+        resolution_parsed=None,
+        api_resolution_string=None,
+        resolution_criteria=question.resolution_criteria or "",
+        fine_print=question.fine_print or "",
+        question_json=question.to_json(),
+        research_sha256="",
+        research_chars=0,
+        production_forecast={},
+        production_spot_peer_score=None,
+    )
     (directory / "briefings" / "47018" / "workspace").mkdir(parents=True)
     (directory / "sessions" / "47018" / "simple").mkdir(parents=True)
-    (directory / "manifest.json").write_text(
-        json.dumps(
-            {
-                "questions": [
-                    {
-                        "question_id": 47018,
-                        "title": QUESTION,
-                        "question_json": {"question_text": QUESTION},
-                    }
-                ]
-            }
-        )
-    )
+    (directory / "manifest.json").write_text(json.dumps({"questions": [asdict(entry)]}))
     (directory / "briefings" / "47018" / "briefing.md").write_text(
-        "## Web Research\n\nCrowd estimate: Metaculus community median was -55.3 °C.\n\n"
+        "## Web Research (Native Search)\n\nCrowd estimate: Metaculus community median was -55.3 °C.\n\n"
         "## Prediction Market Snapshot\n\n| Manifold | unrelated market | 0.42 |\n"
     )
     (directory / "sessions" / "47018" / "simple" / "messages.json").write_text(
@@ -91,6 +109,90 @@ class TestLiveLeakAudit:
         assert not any("unrelated market" in finding["text"] for finding in findings)
         assert report["summary"]["questions_with_deterministic_hits"] == 1
 
+    def test_splits_three_hash_provider_headings(self, run_dir: Path) -> None:
+        briefing = run_dir / "briefings/47018/briefing.md"
+        briefing.write_text(
+            "### News Articles (AskNews)\nNews evidence.\n\n---\n\n### Web Research (Native Search)\nSearch evidence."
+        )
+
+        units = leak_audit._briefing_units(run_dir, 47018)
+
+        assert [unit["provider"] for unit in units] == ["asknews", "native_search"]
+        assert [unit["text"].splitlines()[-1] for unit in units] == ["News evidence.", "Search evidence."]
+
+    def test_question_lines_and_urls_including_fine_print_are_protected(self, run_dir: Path) -> None:
+        question_url = "https://www.metaculus.com/questions/46761/summit-temperature/"
+        question_line = "Metaculus community estimate for the Summit question?"
+        fine_print = "The detailed grading notes are at https://www.metaculus.com/questions/46761/summit-temperature/."
+        question = _question(47018, 46761, "binary", question_line).model_copy(
+            update={
+                "page_url": question_url,
+                "resolution_criteria": f"Use the archived record at {question_url}.",
+                "fine_print": fine_print,
+            }
+        )
+        manifest_path = run_dir / "manifest.json"
+        manifest = json.loads(manifest_path.read_text())
+        manifest["questions"][0].update(
+            title=question_line,
+            resolution_criteria=question.resolution_criteria,
+            fine_print=question.fine_print,
+            question_json=question.to_json(),
+        )
+        manifest_path.write_text(json.dumps(manifest))
+        briefing = run_dir / "briefings/47018/briefing.md"
+        briefing.write_text(
+            "### News Articles (AskNews)\n"
+            f"{question_line}\n"
+            f"{question_url}\n"
+            f"{fine_print}\n"
+            "A neutral station record is available."
+        )
+
+        report = audit_run(run_dir)
+
+        assert not any(finding["unit"] == "briefing" for finding in report["deterministic_findings"])
+        assert report["provider_source_hits"] == []
+
+    def test_paid_pass_only_includes_reviewed_briefing_with_a_finished_session_row(self, run_dir: Path) -> None:
+        review = run_dir / "briefings/47018/redaction_review.json"
+        review.write_text(json.dumps({"status": "reviewed"}))
+        calls_path = run_dir / "calls.jsonl"
+
+        def locations() -> list[str]:
+            _, titles = leak_audit._inputs(run_dir)
+            _, planned = leak_audit._plan(run_dir, titles)
+            return [call.extra["location"] for call, _ in planned]
+
+        def set_row(status: str) -> None:
+            calls_path.write_text(
+                json.dumps(
+                    {
+                        "question_id": 47018,
+                        "qtype": "binary",
+                        "arm": "simple",
+                        "model": "haiku",
+                        "draw": 1,
+                        "status": status,
+                        "prompt_sha256": "",
+                    }
+                )
+                + "\n"
+            )
+
+        assert not any("briefings/47018/briefing.md" in location for location in locations())
+        assert any("messages.json" in location for location in locations())
+
+        set_row("pending")
+        assert not any("briefings/47018/briefing.md" in location for location in locations())
+
+        set_row("forecast_extracted")
+        review.write_text(json.dumps({"status": "pending"}))
+        assert not any("briefings/47018/briefing.md" in location for location in locations())
+
+        review.write_text(json.dumps({"status": "reviewed"}))
+        assert any("briefings/47018/briefing.md" in location for location in locations())
+
     def test_free_cli_reports_without_spend_flags(self, run_dir: Path, capsys: pytest.CaptureFixture[str]) -> None:
         args = cli.parse_args(["live-leak-audit", "--run-dir", str(run_dir)])
         assert args.llm_pass is False
@@ -132,6 +234,21 @@ class TestLiveLeakAudit:
             ]
         )
         path.write_text(json.dumps(messages))
+        (run_dir / "briefings/47018/redaction_review.json").write_text(json.dumps({"status": "reviewed"}))
+        (run_dir / "calls.jsonl").write_text(
+            json.dumps(
+                {
+                    "question_id": 47018,
+                    "qtype": "binary",
+                    "arm": "simple",
+                    "model": "haiku",
+                    "draw": 1,
+                    "status": "forecast_extracted",
+                    "prompt_sha256": "",
+                }
+            )
+            + "\n"
+        )
         seen = []
 
         async def fake_sync_call(model, keys, call):

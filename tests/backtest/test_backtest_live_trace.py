@@ -8,6 +8,7 @@ import pytest
 from forecasting_tools import NumericQuestion
 from forecasting_tools.data_models.numeric_report import Percentile
 from forecasting_tools.data_models.timestamped_predictions import NumericTimestampedDistribution
+from litellm import ModelResponse, Usage
 
 from metaculus_bot.backtest.live.trace import Trace
 from metaculus_bot.backtest.run_dir import CallRow
@@ -17,6 +18,20 @@ from tests.backtest.backtest_fakes import _question
 
 
 class TestLiveTrace:
+    async def test_records_cache_write_usage(self):
+        async def llm(messages, tools):
+            return ModelResponse(
+                usage=Usage(
+                    prompt_tokens=150,
+                    completion_tokens=10,
+                    prompt_tokens_details={"cached_tokens": 30, "cache_write_tokens": 20},
+                )
+            )
+
+        trace = Trace()
+        await trace.wrap(llm)([], [])
+        assert trace.calls[0]["usage"]["tokens"]["cache_write"] == 20
+
     @pytest.fixture
     def question(self):
         return _question(103, 203, "numeric", "Numeric")
@@ -33,7 +48,11 @@ class TestLiveTrace:
             "",
             forecast=[0.1, 0.5, 0.9],
             stated_percentiles=[[0.1, 20.0], [0.5, 50.0], [0.9, 80.0]],
-            extra={"metaculus_briefing_lines_dropped": 3},
+            extra={
+                "metaculus_briefing_lines_dropped": 3,
+                "provider_source_hit": True,
+                "provider_source_hits": [{"provider": "asknews", "source": "https://example.org"}],
+            },
         )
         pre = CallRow(
             103,
@@ -78,6 +97,10 @@ class TestLiveTrace:
         assert tools == {"research": research_tools, "continuation": continuation_tools}
         briefing_filter = trace_preamble.split("```json", maxsplit=1)[1]
         assert json.loads(briefing_filter.split("```", maxsplit=1)[0])["metaculus_provider_lines_dropped"] == 3
+        assert (
+            json.loads(briefing_filter.split("```", maxsplit=1)[0])["provider_source_hits"]
+            == rows[0].extra["provider_source_hits"]
+        )
         assert trace_preamble.count("search_web") == 1
         assert trace_preamble.count("Search pages") == 1
         assert trace_preamble.count("run_python") == 1

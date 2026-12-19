@@ -2247,28 +2247,25 @@ make backtest ARGS="live-plan --run-dir <dir> --experiment research_protocol --e
 question record. It refuses to replace an existing manifest. Its questions may be unresolved. `live-plan` reads the
 manifest and saved rows locally. It reports OpenRouter spend assumptions, remaining spend by question and the maximum
 counts for provider calls whose prices are not reported. Its dollar total does not price those provider calls. The
-briefing source defaults to `archive`, which uses logged production research and costs zero. Use
-`--briefing-source live` to gather a fresh briefing. `--model haiku` or `--model sonnet` selects the researcher
-model.
+bench uses only archived production research, at no briefing cost. Choose the researcher with
+`--model haiku` or `--model sonnet`. With `--calibrate-from <dir>`, the estimate prices each recorded
+session call at the selected model's rates. It requires prompt, cache read, cache write and completion
+counts. It omits long-context surcharges and tool and parser charges.
 
-Before a paid run with archived briefings, prepare and review the redacted briefings:
+Before a paid run, prepare and review the redacted briefings.
 
 ```bash
 make backtest ARGS="live-redact --run-dir <dir> --questions <question ids>"
 ```
 
 Omit `--questions` to prepare the whole manifest. The command refuses to overwrite a snapshot or review.
-It writes a pending review and logs automatic line removals in `leak_gate.jsonl`. For each question, read
-`briefings/<qid>/briefing.md` in full and edit `briefings/<qid>/redaction_review.json`. Set `status` to `reviewed`,
-identify the `reviewer`, list exact lines to delete in `remove_lines`, and record `notes`. The file has this shape:
+For each question, read `briefings/<qid>/review_input.md` in full. The pending `redaction_review.json` contains
+the same text in `review_input`. Leave that field intact. Set `status` to `reviewed`, identify the `reviewer`,
+add `notes` and list exact lines in `remove_lines`. Use an empty list when nothing needs removal.
 
-```json
-{"status": "reviewed", "reviewer": "name", "remove_lines": [], "notes": ""}
-```
-
-An empty list is valid. A run refuses any question without a reviewed file or when a listed line does not occur
-exactly once. The runner checks every selected question before starting sessions. It saves the original review
-text in `review_input.md` and writes the delivered text to `briefing.md` for the audit and resume.
+The runner checks the reviewed text against the original before sessions start. Each listed line must occur at
+least once. The runner removes every occurrence, writes the delivered text to `briefing.md` and checks it again
+on resume. Changing the reviewed evidence requires a separate run directory.
 
 After separate approval for that invocation, run the experiment with the quoted budget:
 
@@ -2279,21 +2276,20 @@ make backtest ARGS="live-run --run-dir <dir> --experiment research_protocol --ef
 The run uses production key routing and the per-invocation budget covers reported OpenRouter spend. AskNews, Exa and
 Gemini calls are counted by owner but have no price in the estimate. A later invocation needs its own approval and
 budget. The runner resumes saved briefings and completed arms from the run directory.
-The run records the selected model and refuses to change it after spending.
+The run records the selected model and refuses changes to the label, resolved model or effort after spending.
 
 #### Forecast leakage
 
-Archive briefings retain only the original providers, with their gathering date. Production loop findings,
-workspace files and images are absent. The automatic filter removes lines matching the leak rules before review.
-Fresh briefings omit the request for outside crowd odds from both web research prompts. Production keeps it.
-If the selected briefing's market snapshot lists a same-quantity market, the runner records an `excluded_market`
-row identifying the markets and skips both sessions. Only fresh briefings count toward spend.
+The runner uses the latest nonempty archive record and requires a tournament record logged before close.
+Briefings keep the gathering date and provider sections. They exclude production loop findings, workspace files
+and images. A citation to a forecasting site or a title repeating at least two distinct six-word sequences from
+the normalized question removes the entire provider section. The filter protects lines and URLs from the question,
+criteria and fine print. It checks each market with its rules and outcomes, removing matching markets individually.
+A same-quantity market in the original snapshot still excludes the pair and produces an `excluded_market` row.
 
-For eligible questions, both arms use the same filter. In fresh briefings it removes a provider section when a cited URL points to
-a forecasting site or a cited title repeats at least two distinct six-word sequences from the normalized question.
-It applies those rules to individual search results and whole pages and removes lines attributing forecasts to
-crowds or bots. The question, system prompt and briefing market snapshot are exempt. Related markets remain
-available. Each briefing and session records the rule, location and removed text in `leak_gate.jsonl`.
+Both arms apply the URL and title rules to search results, markets and pages and remove lines attributing
+forecasts to crowds or bots. Each briefing and session records removals in `leak_gate.jsonl`. The briefing
+metadata, session trace and call rows identify dropped providers and their triggering sources.
 
 Before resolution, audit the saved run locally. This command makes no model or research calls.
 
@@ -2305,7 +2301,7 @@ The command prints findings and the estimated model cost, writes `leak_audit.jso
 The audit reads saved download text in `sessions/<qid>/<arm>/workspace/` after the temporary workspace closes.
 
 The separate model pass asks Haiku at low effort whether the evidence contains a forecast, probability or market
-price for this question or an equivalent. It spends credits. Quote the estimate and get approval for each invocation.
+price for this question or an equivalent. Only reviewed briefings with a session row qualify. It spends credits. Quote the estimate and get approval for each invocation.
 
 ```bash
 make backtest ARGS="live-leak-audit --run-dir <dir> --llm-pass --budget-usd <X> --i-accept-spend"

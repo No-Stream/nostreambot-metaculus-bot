@@ -5,7 +5,9 @@ import pytest
 from metaculus_bot.backtest.live.leak_gate import LeakGate
 from metaculus_bot.research.agentic.types import SourcedText, ToolOutcome, ToolSpec
 from metaculus_bot.research.image_assets import ImageView
+from metaculus_bot.research.known_api import adapters, backends
 from metaculus_bot.research.workspace import PythonWorkspace, workspace
+from tests.test_known_api_backends_market import _match
 
 QUESTION_TITLE = "What will be the lowest temperature at Summit Greenland during December 2026?"
 
@@ -149,6 +151,57 @@ class TestLeakGateTools:
         assert "Useful observations" in result.content_markdown
         assert "Metaculus community estimate" not in result.content_markdown
         assert "second temperature observation" in result.content_markdown
+
+    @pytest.mark.parametrize("tool_name", ["market_snapshot", "fetch"])
+    async def test_market_rows_and_sources_are_filtered_together(self, gate: LeakGate, tool_name: str):
+        gate = LeakGate("Will the Long March 10A lift off before 2027?")
+        blocked_url = "https://example.org/market/temperature"
+        kept_url = "https://example.org/market/rain"
+        outcome = ToolOutcome(
+            content_markdown=(
+                "| platform|title|prob |\n|---|---|---|\n"
+                "| venue|Will the Long March 10A lift off before 2027? | 71% |\n"
+                "| ↳ Below -50 | 71% |\n"
+                "| venue|Rainfall next year | 30% |\n"
+                f"- **venue** <{blocked_url}>: settlement rules\n"
+                f"- **venue** <{kept_url}>: other rules\n"
+            ),
+            method="known_api",
+            links=[blocked_url, kept_url],
+            sourced_texts=[
+                SourcedText(source_url=blocked_url, text="71%"),
+                SourcedText(source_url=kept_url, text="30%"),
+            ],
+        )
+        result = await gate.wrap(make_tool(tool_name, outcome)).handler()
+        assert blocked_url not in result.content_markdown
+        assert "Below -50" not in result.content_markdown
+        assert kept_url in result.content_markdown
+        assert result.links == [kept_url]
+        assert [source.source_url for source in result.sourced_texts] == [kept_url]
+
+    async def test_known_api_snapshot_preserves_related_source_and_workspace(self, tmp_path):
+        title = "Will the Long March 10A lift off before 2027?"
+        gate = LeakGate(title)
+        mirror = _match(title, 0.62)
+        related = _match("Related launch", 0.31)
+        outcome = adapters.to_tool_outcome(backends._render_matches([mirror, related], "polymarket"))
+        ws = PythonWorkspace(tmp_path / "workspace")
+        token = workspace.set(ws)
+        try:
+            name = ws.save(
+                "market-snapshot://polymarket/snapshot", outcome.content_markdown.encode(), filename="markets.md"
+            )
+            assert name
+            outcome.local_file = name
+            result = await gate.wrap(make_tool("market_snapshot", outcome)).handler()
+            assert (ws.cwd / name).read_text() == result.content_markdown
+            assert result.links == [related.market_url]
+            assert result.sourced_texts == [SourcedText(source_url=related.market_url, text=result.content_markdown)]
+            assert "0.62" not in result.content_markdown
+        finally:
+            workspace.reset(token)
+            await ws.aclose()
 
     async def test_loop_market_snapshot_is_gated(self, gate: LeakGate):
         outcome = ToolOutcome(content_markdown="Metaculus community estimate is 71%.")

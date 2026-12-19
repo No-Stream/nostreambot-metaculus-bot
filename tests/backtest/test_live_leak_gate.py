@@ -6,13 +6,12 @@ import pytest
 from forecasting_tools import BinaryQuestion
 
 from metaculus_bot.backtest.experiments.research_protocol import RESEARCH_PROTOCOL
-from metaculus_bot.backtest.live.briefing import gather_and_snapshot
+from metaculus_bot.backtest.live.briefing import BriefingSnapshot
 from metaculus_bot.backtest.live.leak_gate import LeakGate
 from metaculus_bot.backtest.live.session import LiveDeps, LiveOptions, run_session
 from metaculus_bot.constants import EXA_API_KEY_ENV
 from metaculus_bot.research.agentic import tools
 from metaculus_bot.research.agentic.types import ToolOutcome
-from metaculus_bot.research.orchestrator import Briefing
 from tests.agentic_fakes import FakeLlm, response, tool_call, tool_spec
 from tests.backtest.backtest_fakes import _question, first_reply
 from tests.backtest.test_research_rigor_protocol import batch, plan
@@ -69,9 +68,23 @@ class TestModelExposure:
         title = "What will be the lowest temperature at Summit, Greenland during December 2026?"
         question = _question(1, 2, "binary", title)
         assert isinstance(question, BinaryQuestion)
+        assert question.id_of_question is not None
+        workspace = tmp_path / "briefing" / "workspace"
+        workspace.mkdir(parents=True)
+        snapshot = BriefingSnapshot(
+            question_id=question.id_of_question,
+            research="sample",
+            workspace_dir=workspace,
+            workspace_state={"sources": {}, "latest": {}, "dates": {}, "content_types": {}, "used": 0},
+            images=[],
+            provider_results=[],
+            market_flags=[],
+            spend_usd=0,
+            unpriced_calls={},
+            started_utc="started",
+            finished_utc="finished",
+        )
         leak = "The Metaculus community median was -55.3 °C"
-        gather = AsyncMock(return_value=Briefing(f"sample\n{leak}", [], None, [], []))
-        snapshot = await gather_and_snapshot(question, tmp_path / "briefing", gather=gather)
         python = AsyncMock(return_value=ToolOutcome(content_markdown=f"{leak}\nobserved-42", method="python"))
         monkeypatch.setattr("metaculus_bot.forecaster.python_tool.run_python", python)
         mirror = "https://example.org/copied"
@@ -99,15 +112,14 @@ class TestModelExposure:
         ]
         llm = FakeLlm(script)
         deps = LiveDeps(
-            gather,
-            lambda *a, **kw: [
+            build_tools=lambda *a, **kw: [
                 tool_spec("run_python", python),
                 tool_spec("fetch", AsyncMock(side_effect=ValueError(leak))),
                 tool_spec("search_web", tools.search_web),
             ],
-            lambda config: llm,
-            Mock(),
-            time.monotonic,
+            llm_call_for=lambda config: llm,
+            parser_factory=Mock(),
+            now=time.monotonic,
         )
         result = await run_session(
             question,

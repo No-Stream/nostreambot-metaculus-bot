@@ -16,7 +16,7 @@ from forecasting_tools import GeneralLlm
 
 from metaculus_bot.backtest.experiment import LiveExperiment
 from metaculus_bot.backtest.experiments.research_protocol import PRE_SUFFIX, protocol_for, system_prompt_for
-from metaculus_bot.backtest.live.briefing import BriefingSnapshot, GatherBriefing, arm_workspace
+from metaculus_bot.backtest.live.briefing import BriefingSnapshot, arm_workspace
 from metaculus_bot.backtest.live.leak_gate import LeakGate
 from metaculus_bot.backtest.live.trace import ContinuationFailure, Trace
 from metaculus_bot.backtest.manifest import _question_type
@@ -54,12 +54,10 @@ class LiveOptions:
     effort: str
     budget_usd: float
     question_concurrency: int
-    briefing_source: str = "archive"
 
 
 @dataclass(frozen=True)
 class LiveDeps:
-    gather: GatherBriefing
     build_tools: Callable[..., list[ToolSpec]]
     llm_call_for: Callable[[LoopConfig], LlmCall]
     parser_factory: Callable[[str], GeneralLlm]

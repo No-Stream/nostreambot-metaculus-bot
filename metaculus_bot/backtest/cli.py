@@ -96,7 +96,6 @@ def _add_live_parsers(subs: argparse._SubParsersAction) -> None:
         sub.add_argument("--experiment", choices=tuple(LIVE_EXPERIMENTS), required=True)
         sub.add_argument("--effort", default=RESEARCH_PROTOCOL_BENCH_EFFORT)
         sub.add_argument("--model", choices=("haiku", "sonnet"))
-        sub.add_argument("--briefing-source", choices=("archive", "live"), default="archive")
         if command == "live-plan":
             sub.add_argument("--calibrate-from", type=Path)
         else:
@@ -136,7 +135,6 @@ def _live(args: argparse.Namespace) -> int:
             args.effort,
             args.budget_usd if paid else 0,
             args.question_concurrency if paid else 1,
-            args.briefing_source,
         )
         if paid:
             return asyncio.run(run_live(directory, options))
@@ -322,8 +320,8 @@ def _plan_or_run(args: argparse.Namespace) -> int:
 
 def _report(args: argparse.Namespace) -> int:
     experiment = LIVE_EXPERIMENTS.get(args.experiment) or EXPERIMENTS[args.experiment]
+    labels: tuple[str, ...] = ()
     if isinstance(experiment, LiveExperiment):
-        labels = (experiment.model_label,)
         comparisons = [(experiment.arms[1], experiment.arms[0])]
         method = "mean"
         seed = RESEARCH_PROTOCOL_BENCH_ORDER_SEED
@@ -341,6 +339,8 @@ def _report(args: argparse.Namespace) -> int:
         )
         for path in args.run_dir
     ]
+    if isinstance(experiment, LiveExperiment):
+        labels = tuple(sorted({row.model for run in runs for row in run.rows if row.arm in experiment.arms}))
     questions = args.questions or (json.loads(args.questions_file.read_text()) if args.questions_file else None)
     output = args.report_dir or args.run_dir[0]
     output.mkdir(parents=True, exist_ok=True)

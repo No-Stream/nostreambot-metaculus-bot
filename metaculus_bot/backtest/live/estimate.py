@@ -8,13 +8,13 @@ from typing import Any
 from metaculus_bot.backtest.experiments.research_protocol import BRIEFING_ARM, RIGOR_ARM
 from metaculus_bot.backtest.live.session import LiveOptions
 from metaculus_bot.backtest.manifest import Manifest
-from metaculus_bot.backtest.models import model_by_label
+from metaculus_bot.backtest.models import BacktestModel, model_by_label
+from metaculus_bot.backtest.reply_scoring import read_jsonl
 from metaculus_bot.backtest.run_dir import CallRow, load_rows
 from metaculus_bot.constants import (
     ASKNEWS_MAX_TRIES,
     CONTINUATION_MAX_PYTHON_CALLS,
     CONTINUATION_MAX_STEPS,
-    RESEARCH_PROTOCOL_BENCH_BRIEFING_USD_ASSUMED,
     RESEARCH_PROTOCOL_BENCH_EVIDENCE_MARKUP_RESERVE_CHARS,
     RESOLUTION_SOURCE_URL_CONTEXT_MAX_ATTEMPTS,
     STATUS_MARKET_EXCLUDED,
@@ -23,21 +23,49 @@ from metaculus_bot.research.agentic.tool_backends import _EXA_RETRY_DELAYS_S
 from metaculus_bot.research.agentic.types import LoopConfig
 
 
+def _price_call(usage: dict[str, Any], model: BacktestModel) -> float:
+    keys = ("prompt", "cached", "cache_write", "completion")
+    if any(key not in usage or usage[key] is None for key in keys):
+        raise ValueError("calibration call is missing token usage")
+    prompt, cached, cache_write, completion = (usage[key] for key in keys)
+    if min(prompt, cached, cache_write, completion, prompt - cached - cache_write) < 0:
+        raise ValueError("invalid calibration token usage")
+    write_rate = model.cache_write_usd_per_m
+    if write_rate is None:
+        raise ValueError(f"No cache write rate for {model.label}")
+    return (
+        (prompt - cached - cache_write) * model.input_usd_per_m
+        + cached * model.cache_read_usd_per_m
+        + cache_write * write_rate
+        + completion * model.output_usd_per_m
+    ) / 1_000_000
+
+
 def _costs(options: LiveOptions, calibrate_from: Path | None) -> tuple[dict[str, float], dict[str, Any]]:
     model = model_by_label(options.experiment.model_label)
     config = LoopConfig(model.slug)
     if calibrate_from is not None:
         rows = load_rows(calibrate_from / "calls.jsonl")
-        costs = {
-            arm: fmean(row.cost_usd for row in rows if row.arm == arm and row.cost_usd is not None)
-            for arm in (BRIEFING_ARM, *options.experiment.arms)
+        costs = {BRIEFING_ARM: 0.0}
+        for arm in options.experiment.arms:
+            arm_rows = [row for row in rows if row.arm == arm]
+            if not arm_rows:
+                raise ValueError(f"calibration has no rows for {arm}")
+            session_costs = []
+            for row in arm_rows:
+                path = calibrate_from / "sessions" / str(row.question_id) / arm / "llm_calls.jsonl"
+                calls = read_jsonl(path)
+                if not calls:
+                    raise ValueError(f"calibration has no calls: {path}")
+                session_costs.append(sum(_price_call(call.get("usage", {}).get("tokens", {}), model) for call in calls))
+            costs[arm] = fmean(session_costs)
+        return costs, {
+            "basis": "Recorded per-call token usage repriced at target model rates",
+            "calibrate_from": str(calibrate_from),
+            "limitations": "Long-context pricing and tool and parser charges are not modelled.",
         }
-        if options.briefing_source == "archive":
-            costs[BRIEFING_ARM] = 0.0
-        return costs, {"basis": "Measured mean by arm and briefing", "calibrate_from": str(calibrate_from)}
     turns = config.max_steps + CONTINUATION_MAX_STEPS
-    briefing_cost = RESEARCH_PROTOCOL_BENCH_BRIEFING_USD_ASSUMED if options.briefing_source == "live" else 0.0
-    costs = {BRIEFING_ARM: briefing_cost}
+    costs = {BRIEFING_ARM: 0.0}
     for arm in options.experiment.arms:
         size = config.max_result_chars + (
             RESEARCH_PROTOCOL_BENCH_EVIDENCE_MARKUP_RESERVE_CHARS if arm == RIGOR_ARM else 0
@@ -49,8 +77,7 @@ def _costs(options: LiveOptions, calibrate_from: Path | None) -> tuple[dict[str,
         )
         costs[arm] = (inputs * model.input_usd_per_m + turns * model.max_tokens * model.output_usd_per_m) / 1_000_000
     return costs, {
-        "basis": "Session upper bound under these assumptions, plus the selected briefing source. Tool and parser model charges are measured at run time only.",
-        "briefing_source": options.briefing_source,
+        "basis": "Session upper bound under these assumptions. Archived briefings are free. Tool and parser model charges are measured at run time only.",
         "uncached_input_usd_per_m": model.input_usd_per_m,
         "output_usd_per_m": model.output_usd_per_m,
         "assumed_non_tool_prompt_tokens_per_turn": model.max_tokens,
@@ -90,11 +117,8 @@ def estimate_live(
         "assumptions": assumptions,
         "unpriced_max_calls": {
             "exa": calls * (1 + len(_EXA_RETRY_DELAYS_S)),
-            "asknews": calls * ASKNEWS_MAX_TRIES
-            + (counts[BRIEFING_ARM] * (ASKNEWS_MAX_TRIES + 1) if options.briefing_source == "live" else 0),
-            "gemini": (counts.total() if options.briefing_source == "live" else sessions)
-            * RESOLUTION_SOURCE_URL_CONTEXT_MAX_ATTEMPTS,
+            "asknews": calls * ASKNEWS_MAX_TRIES,
+            "gemini": sessions * RESOLUTION_SOURCE_URL_CONTEXT_MAX_ATTEMPTS,
         },
         "model": options.experiment.model_label,
-        "briefing_source": options.briefing_source,
     }

@@ -28,7 +28,7 @@ from metaculus_bot.credit_telemetry import (
 )
 from metaculus_bot.research.agentic.dispatch import parse_arguments
 from metaculus_bot.research.agentic.llm import DefaultLlmCall, LlmCall
-from metaculus_bot.research.agentic.loop_state import _get_field, replay_response_message
+from metaculus_bot.research.agentic.loop_state import _get_field, cache_token_usage, replay_response_message
 from metaculus_bot.research.agentic.peer_transcript import render_peer_transcript
 from metaculus_bot.research.agentic.types import LoopResult, ToolOutcome
 from metaculus_bot.structured_output_schema import NumericStructured, parse_structured_block
@@ -88,7 +88,17 @@ class Trace:
                 _current_call.reset(token)
             usage = _openrouter_call_usage(response)
             cost = charged_usd(usage)
-            event.update(wall_s=time.monotonic() - start, usage=asdict(usage), cost_usd=cost)
+            recorded = asdict(usage)
+            raw_usage = _get_field(response, "usage")
+            if raw_usage is not None:
+                cached, written = cache_token_usage(response)
+                recorded["tokens"].update(
+                    cached=cached,
+                    cache_write=written,
+                    prompt=raw_usage.prompt_tokens,
+                    completion=raw_usage.completion_tokens,
+                )
+            event.update(wall_s=time.monotonic() - start, usage=recorded, cost_usd=cost)
             self.calls.append(event)
             self.spend[self.phase] += cost or 0.0
             if self.phase == "continuation":
@@ -148,7 +158,12 @@ class Trace:
             _render_tools(self.tools_by_phase),
         ]
         dropped_lines = summary.get("metaculus_briefing_lines_dropped", 0)
-        briefing_filter = {"metaculus_provider_lines_dropped": dropped_lines}
+        briefing_filter = {
+            "metaculus_provider_lines_dropped": dropped_lines,
+            "provider_source_hit": summary.get("provider_source_hit", False),
+            "provider_source_hits": summary.get("provider_source_hits", []),
+            "market_rows_dropped": summary.get("market_rows_dropped", []),
+        }
         sections.append("## Briefing filter\n\n```json\n" + json.dumps(briefing_filter, indent=2) + "\n```")
         is_rigor = final.arm == RIGOR_ARM
         sections.extend(_render(message, is_rigor=is_rigor) for message in messages)

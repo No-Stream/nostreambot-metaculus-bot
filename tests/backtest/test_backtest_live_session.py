@@ -9,13 +9,12 @@ from forecasting_tools import BinaryQuestion
 from litellm import ModelResponse, Usage
 
 from metaculus_bot.backtest.experiments.research_protocol import RESEARCH_PROTOCOL
-from metaculus_bot.backtest.live.briefing import gather_and_snapshot
+from metaculus_bot.backtest.live.briefing import BriefingSnapshot
 from metaculus_bot.backtest.live.session import LiveDeps, LiveOptions, run_session
 from metaculus_bot.backtest.reply_scoring import STATUS_FORECAST_EXTRACTED, STATUS_SESSION_FAILED
 from metaculus_bot.constants import CONTINUATION_MAX_STEPS, EXA_API_KEY_ENV
 from metaculus_bot.research.agentic import tools as agentic_tools
 from metaculus_bot.research.agentic.types import LoopResult, LoopTelemetry, ToolOutcome
-from metaculus_bot.research.orchestrator import Briefing
 from tests.agentic_fakes import FakeLlm, prior_call, response, tool_call, tool_spec
 from tests.backtest.backtest_fakes import _question, first_reply
 from tests.backtest.test_research_rigor_protocol import batch, plan
@@ -26,12 +25,29 @@ class TestLiveSession:
     async def run(self, tmp_path: Path):
         question = _question(1, 2, "binary", "Title")
         assert isinstance(question, BinaryQuestion)
-        gather = AsyncMock(return_value=Briefing("data", [], None, [], []))
-        snapshot = await gather_and_snapshot(question, tmp_path / "brief", gather=gather)
+        assert question.id_of_question is not None
+        workspace = tmp_path / "brief" / "workspace"
+        workspace.mkdir(parents=True)
+        snapshot = BriefingSnapshot(
+            question_id=question.id_of_question,
+            research="data",
+            workspace_dir=workspace,
+            workspace_state={"sources": {}, "latest": {}, "dates": {}, "content_types": {}, "used": 0},
+            images=[],
+            provider_results=[],
+            market_flags=[],
+            spend_usd=0,
+            unpriced_calls={},
+            started_utc="started",
+            finished_utc="finished",
+        )
 
         async def execute(script, *, arm="simple", tools=()):
             deps = LiveDeps(
-                gather, lambda *a, **kw: list(tools), lambda config: FakeLlm(script), Mock(), time.monotonic
+                build_tools=lambda *a, **kw: list(tools),
+                llm_call_for=lambda config: FakeLlm(script),
+                parser_factory=Mock(),
+                now=time.monotonic,
             )
             return await run_session(
                 question,

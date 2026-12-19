@@ -4,10 +4,12 @@ from collections import Counter
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any, cast
 from unittest.mock import Mock
 
 import pytest
 from forecasting_tools.data_models.questions import QuestionState
+from litellm import Usage
 
 from metaculus_bot.backtest.cli import main
 from metaculus_bot.backtest.experiments.research_protocol import RESEARCH_PROTOCOL
@@ -22,7 +24,6 @@ from metaculus_bot.credit_telemetry import record_llm_call_spend, spend_owner
 from metaculus_bot.fallback_openrouter import record_donated_key_fallback
 from metaculus_bot.research.agentic.types import ToolOutcome
 from metaculus_bot.research.fetch_ladder import run_cache
-from metaculus_bot.research.orchestrator import Briefing
 from metaculus_bot.research.workspace import workspace
 from tests.agentic_fakes import FakeLlm, response, tool_call, tool_spec
 from tests.backtest.backtest_fakes import _question, first_reply
@@ -72,24 +73,25 @@ class TestLiveBench:
             q = _question(qid, post, types[qid], str(qid))
             q.resolution_string = None
             q.state = QuestionState.CLOSED
-            q.close_time = now - timedelta(days=1)
+            q.close_time = now + timedelta(days=1)
             return q
 
         for qid in types:
-            (tmp_path / f"{qid}.jsonl").write_text(json.dumps({"post_id": qid + 100, "timestamp": now.isoformat()}))
+            (tmp_path / f"{qid}.jsonl").write_text(
+                json.dumps(
+                    {
+                        "post_id": qid + 100,
+                        "timestamp": now.isoformat(),
+                        "run_mode": "tournament",
+                        "research_text": "### News Articles (AskNews)\nRetained evidence",
+                    }
+                )
+            )
         write_manifest(
             build_prospective_manifest(list(types), archive_dir=tmp_path, fetch=question, now=now),
             tmp_path / "manifest.json",
         )
         calls = Counter()
-        url = "https://example.org/report"
-
-        async def gather(q):
-            calls[spend_owner.get()] += 1
-            workspace.get().publish(url, b"base", "text/plain")
-            run_cache.put(url, run_cache.TextRead(url, "cached", 200, "text/plain"), route="direct")
-            record_llm_call_spend("provider", "personal", cost_usd=0.2, byok_upstream_usd=None)
-            return Briefing("data", [], None, [url], [])
 
         async def page(url):
             assert not run_cache.source_read_for(url)
@@ -98,7 +100,7 @@ class TestLiveBench:
 
         async def python(code):
             ws = workspace.get()
-            assert (ws.cwd / ws.latest[url]).read_bytes() == b"base"
+            assert not ws.sources
             assert not (ws.cwd / "private").exists()
             (ws.cwd / "private").write_text(code)
             return ToolOutcome(content_markdown=code, method="python")
@@ -111,13 +113,24 @@ class TestLiveBench:
             assert owner
             calls[owner] += 1
             qid, arm = owner.split(":")
-            return FakeLlm(_script(types[int(qid)], arm))
+            responses = _script(types[int(qid)], arm)
+            for reply in responses:
+                cast(Any, reply).usage = Usage(prompt_tokens=100, completion_tokens=10, total_tokens=110)
+            return FakeLlm(responses)
 
         return (
-            LiveOptions(RESEARCH_PROTOCOL, None, "high", 1000, 2, briefing_source="live"),
-            LiveDeps(gather, tools, llm, Mock(), time.monotonic),
+            LiveOptions(RESEARCH_PROTOCOL, None, "high", 1000, 2),
+            LiveDeps(tools, llm, Mock(), time.monotonic),
             calls,
         )
+
+    def review_all(self, tmp_path):
+        assert main(["live-redact", "--run-dir", str(tmp_path)]) == 0
+        for qid in (101, 102, 103):
+            path = tmp_path / "briefings" / str(qid) / "redaction_review.json"
+            review = json.loads(path.read_text())
+            review.update(status="reviewed", reviewer="tester", notes="", remove_lines=[])
+            path.write_text(json.dumps(review))
 
     def test_archive_review_before_sessions(self, bench, tmp_path, monkeypatch):
         _, deps, calls = bench
@@ -129,12 +142,17 @@ class TestLiveBench:
                 qid=qid,
                 providers_used=["asknews"],
                 provider_results=[],
-                research_text="### News Articles (AskNews)\nRetained evidence\nCommunity forecast 55%\nRemove manually\nRepeated\nRepeated",
+                research_text="### News Articles (AskNews)\nRetained evidence\nCommunity forecast 55%\nRemove manually\nRepeated\nRepeated\n### Web Research (Native Search)\nhttps://www.metaculus.com/questions/1/",
             )
             path.write_text(json.dumps(record))
         flags = ["--run-dir", str(tmp_path), "--questions", "101", "102"]
         assert main(["live-redact", *flags]) == 0
-        assert json.loads((directory / "leak_gate.jsonl").read_text())["text"] == "Community forecast 55%"
+        drops = [json.loads(line) for line in (directory / "leak_gate.jsonl").read_text().splitlines()]
+        assert drops[0]["text"] == "Community forecast 55%"
+        hits = json.loads((directory / "briefing.json").read_text())["provider_source_hits"]
+        assert hits == [
+            {"provider": "native_search", "rule": "url", "source": "https://www.metaculus.com/questions/1/"}
+        ]
         review = directory / "redaction_review.json"
         assert json.loads(review.read_text())["status"] == "pending"
         models = []
@@ -164,33 +182,63 @@ class TestLiveBench:
             "--model",
             "sonnet",
         ]
-        reviewed = {"status": "reviewed", "reviewer": "tester", "notes": "", "remove_lines": ["Remove manually"]}
+        reviewed = {
+            **json.loads(review.read_text()),
+            "status": "reviewed",
+            "reviewer": "tester",
+            "notes": "",
+            "remove_lines": ["Remove manually"],
+        }
         review.rename(directory / "pending.json")
-        with pytest.raises(ValueError, match="archive"):
-            main([*run, "--questions", "101", "--briefing-source", "live"])
         review.write_text(json.dumps(reviewed))
         with pytest.raises(ValueError, match="102"):
             main(run)
-        (directory.parent / "102" / review.name).write_text(json.dumps(reviewed))
-        for line in ("absent", "Repeated"):
-            review.write_text(json.dumps(dict(reviewed, remove_lines=[line])))
-            with pytest.raises(ValueError, match="101"):
-                main(run)
+        other_review = directory.parent / "102" / review.name
+        other_review.write_text(
+            json.dumps(
+                {
+                    **json.loads(other_review.read_text()),
+                    "status": "reviewed",
+                    "reviewer": "tester",
+                    "notes": "",
+                    "remove_lines": ["Remove manually"],
+                }
+            )
+        )
+        review.write_text(json.dumps(dict(reviewed, remove_lines=["absent"])))
+        with pytest.raises(ValueError, match="101"):
+            main(run)
         assert not calls
         review.write_text(json.dumps(reviewed))
+        briefing = directory / "briefing.md"
+        original_briefing = briefing.read_text()
+        briefing.write_text(original_briefing + "edited")
+        with pytest.raises(ValueError, match="briefing changed"):
+            main(run)
+        assert not calls
+        briefing.write_text(original_briefing)
         assert main(run) == 0
         assert models == [model_by_label("sonnet").slug] * 4
         assert read_run_meta(tmp_path)["model"]["label"] == "sonnet"
+        meta_path = tmp_path / "run.json"
+        meta = json.loads(meta_path.read_text())
+        slug = meta["model"]["slug"]
+        meta["model"]["slug"] = "different-model"
+        meta_path.write_text(json.dumps(meta))
+        with pytest.raises(ValueError, match="model"):
+            main(run)
+        assert json.loads(meta_path.read_text())["model"]["slug"] == "different-model"
+        meta["model"]["slug"] = slug
+        meta_path.write_text(json.dumps(meta))
         ledger = tmp_path / "calls.jsonl"
         rows = load_rows(ledger)
+        for row in rows:
+            if row.arm in (*RESEARCH_PROTOCOL.arms, "briefing"):
+                assert row.extra["provider_source_hit"]
+                assert row.extra["provider_source_hits"] == hits
         assert [row.cost_usd for row in rows if row.arm == "briefing"] == [0, 0]
         assert sum(row.status == STATUS_FORECAST_EXTRACTED and row.arm in RESEARCH_PROTOCOL.arms for row in rows) == 4
         assert calls.total() == 4
-        for arm in RESEARCH_PROTOCOL.arms:
-            messages = json.loads((tmp_path / "sessions" / "101" / arm / "messages.json").read_text())
-            assert "Retained evidence" in messages[1]["content"]
-            assert "Remove manually" not in messages[1]["content"]
-        assert "Remove manually" not in (directory / "briefing.md").read_text().splitlines()
         ledger.write_text(
             "".join(
                 line
@@ -198,6 +246,28 @@ class TestLiveBench:
                 if not (json.loads(line)["question_id"] == 101 and json.loads(line)["arm"].startswith("rigor"))
             )
         )
+        review.write_text(json.dumps(dict(reviewed, remove_lines=["Repeated"])))
+        with pytest.raises(ValueError, match="101"):
+            main(run)
+        assert calls.total() == 4
+        review.write_text(json.dumps(reviewed))
+        original = directory / "review_input.md"
+        original_text = original.read_text()
+        original.unlink()
+        with pytest.raises(ValueError, match="Missing original"):
+            main(run)
+        original.write_text(original_text)
+        delivered = directory / "briefing.md"
+        delivered_text = delivered.read_text()
+        delivered.write_text(delivered_text + "edited")
+        with pytest.raises(ValueError, match="briefing changed"):
+            main(run)
+        delivered.write_text(delivered_text)
+        for arm in RESEARCH_PROTOCOL.arms:
+            messages = json.loads((tmp_path / "sessions" / "101" / arm / "messages.json").read_text())
+            assert "Retained evidence" in messages[1]["content"]
+            assert "Remove manually" not in messages[1]["content"]
+        assert "Remove manually" not in (directory / "briefing.md").read_text().splitlines()
         assert main(run) == 0
         assert calls.total() == 5
         assert calls["101:rigor"] == 2
@@ -206,6 +276,7 @@ class TestLiveBench:
 
     async def test_pairs_resume_and_score(self, bench, tmp_path, capsys):
         options, deps, calls = bench
+        self.review_all(tmp_path)
         assert await run_live(tmp_path, options, deps=deps) == 0
         path = tmp_path / "calls.jsonl"
         rows = load_rows(path)
@@ -213,7 +284,7 @@ class TestLiveBench:
         for row in rows:
             if row.arm == "briefing":
                 assert row.status == STATUS_BRIEFING_DONE
-                assert row.cost_usd == pytest.approx(0.2)
+                assert row.cost_usd == 0
                 continue
             assert row.status == STATUS_FORECAST_EXTRACTED
             assert row.forecast is not None
@@ -237,9 +308,9 @@ class TestLiveBench:
             )
             == 0
         )
-        assert json.loads(capsys.readouterr().out)["per_question_usd"] == pytest.approx(0.2)
+        assert json.loads(capsys.readouterr().out)["per_question_usd"] > 0
         assert await run_live(tmp_path, options, deps=deps) == 0
-        assert len(calls) == 9
+        assert len(calls) == 6
         assert set(calls.values()) == {1}
         with pytest.raises(ValueError, match="effort"):
             await run_live(tmp_path, replace(options, effort="low"), deps=deps)
@@ -251,7 +322,7 @@ class TestLiveBench:
             )
         )
         assert await run_live(tmp_path, options, deps=deps) == 0
-        assert calls.total() == 10
+        assert calls.total() == 7
         assert calls["101:rigor"] == 2
         assert all(
             row.extra["resumed"]
@@ -295,11 +366,14 @@ class TestLiveBench:
 
     async def test_budget(self, bench, tmp_path):
         options, deps, calls = bench
+        self.review_all(tmp_path)
         assert await run_live(tmp_path, replace(options, budget_usd=0.001), deps=deps) == 1
         assert not calls
 
     async def test_failed_sessions(self, bench, tmp_path):
         options, deps, _ = bench
+
+        self.review_all(tmp_path)
 
         async def fail(url):
             raise AssertionError("broken tool")
@@ -325,15 +399,9 @@ class TestLiveBench:
 
     async def test_personal_fallback_is_attributed_and_fails_after_all_questions(self, bench, tmp_path, monkeypatch):
         options, deps, _ = bench
-        original_gather = deps.gather
+        self.review_all(tmp_path)
         monkeypatch.setattr("metaculus_bot.fallback_openrouter._generic_key_fallback_count", 7)
         monkeypatch.setattr("metaculus_bot.fallback_openrouter.is_suppressible_credit_error", lambda exc: False)
-
-        async def gather(question):
-            if question.id_of_question == 101:
-                for _ in range(4):
-                    await record_donated_key_fallback("test", ValueError("failure"))
-            return await original_gather(question)
 
         def llm(config):
             base = deps.llm_call_for(config)
@@ -348,13 +416,13 @@ class TestLiveBench:
 
             return call
 
-        assert await run_live(tmp_path, options, deps=replace(deps, gather=gather, llm_call_for=llm)) == 1
+        assert await run_live(tmp_path, options, deps=replace(deps, llm_call_for=llm)) == 1
         rows = load_rows(tmp_path / "calls.jsonl")
         briefings = [row for row in rows if row.arm == "briefing"]
-        assert {row.question_id: row.extra["personal_key_fallbacks"] for row in briefings} == {101: 4, 102: 0, 103: 0}
+        assert {row.question_id: row.extra["personal_key_fallbacks"] for row in briefings} == {101: 0, 102: 0, 103: 0}
         summary = read_run_meta(tmp_path)["summary"]
-        assert summary["personal_key_fallbacks"] == 5
+        assert summary["personal_key_fallbacks"] == 1
         assert sum(row.extra.get("personal_key_fallbacks", 0) for row in rows if row.arm == "rigor") == 1
-        assert summary["personal_key_fallbacks_by_question"] == {"101": 4, "102": 1, "103": 0}
+        assert summary["personal_key_fallbacks_by_question"] == {"101": 0, "102": 1, "103": 0}
         assert await run_live(tmp_path, options, deps=deps) == 0
-        assert summary["spent_usd"] == pytest.approx(1.2)
+        assert summary["spent_usd"] == pytest.approx(0.6)

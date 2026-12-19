@@ -10,10 +10,20 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
-from metaculus_bot.backtest.live.briefing import _provider_sections, _source_references
+from forecasting_tools.data_models.questions import MetaculusQuestion
+
+from metaculus_bot.backtest.experiments.research_protocol import RESEARCH_PROTOCOL
+from metaculus_bot.backtest.live.briefing import (
+    _protected_urls,
+    _provider_sections,
+    _source_references,
+    _unprotected_text,
+)
 from metaculus_bot.backtest.live.leak_gate import LeakGate, confirmed_leaks, workspace_text
+from metaculus_bot.backtest.manifest import ManifestQuestion, rebuild_question
 from metaculus_bot.backtest.model_call import CallKey, PlannedCall, load_keys, sync_call
 from metaculus_bot.backtest.models import BacktestModel, model_by_label
+from metaculus_bot.backtest.run_dir import load_rows
 from metaculus_bot.backtest.spend import InvocationBudget
 from metaculus_bot.constants import (
     RESEARCH_LEAK_AUDIT_CHUNK_CHARS,
@@ -119,10 +129,25 @@ def _arm_messages(run_dir: Path, qid: int) -> Iterator[tuple[Path, list[dict[str
         yield path, json.loads(path.read_text(encoding="utf-8"))
 
 
+def _approved_session_questions(run_dir: Path, question_ids: set[int]) -> set[int]:
+    reviewed = {
+        qid
+        for qid in question_ids
+        if (review := run_dir / "briefings" / str(qid) / "redaction_review.json").exists()
+        and json.loads(review.read_text(encoding="utf-8")).get("status") == "reviewed"
+    }
+    return {
+        row.question_id
+        for row in load_rows(run_dir / "calls.jsonl")
+        if row.question_id in reviewed and row.status != "pending" and row.arm in RESEARCH_PROTOCOL.arms
+    }
+
+
 def _llm_units(run_dir: Path, titles: dict[int, str]) -> Iterator[dict[str, Any]]:
+    approved_session_questions = _approved_session_questions(run_dir, set(titles))
     for qid in titles:
         briefing = run_dir / "briefings" / str(qid) / "briefing.md"
-        if briefing.exists():
+        if briefing.exists() and qid in approved_session_questions:
             yield {
                 "question_id": qid,
                 "location": briefing.relative_to(run_dir).as_posix(),
@@ -170,14 +195,13 @@ def _deterministic_units(run_dir: Path, entries: list[dict[str, Any]]) -> list[d
     return units
 
 
-def _findings_for_unit(gate: LeakGate, unit: dict[str, Any], protected_lines: set[str]) -> list[dict[str, Any]]:
+def _findings_for_unit(gate: LeakGate, unit: dict[str, Any], question: MetaculusQuestion) -> list[dict[str, Any]]:
     text = unit["text"]
     kind = unit["kind"]
     matches = []
     for line in text.splitlines():
-        if kind == "briefing" and line.strip() in protected_lines:
-            continue
-        if rule := gate.line_rule(line):
+        checked = _unprotected_text(line, question) if kind == "briefing" else line
+        if rule := gate.line_rule(checked):
             matches.append((rule, line))
     if unit["unit_rule"] and (rule := gate.rule(text)):
         matches = [(rule, text)]
@@ -288,21 +312,15 @@ def audit_run(run_dir: Path) -> dict[str, Any]:
     entries, titles = _inputs(run_dir)
     units = _deterministic_units(run_dir, entries)
     gates = {qid: LeakGate(title) for qid, title in titles.items()}
-    protected = {
-        qid: {
-            line.strip()
-            for text in (titles[qid], entry.get("resolution_criteria"))
-            if text
-            for line in text.splitlines()
-            if line.strip()
-        }
-        for entry in entries
-        for qid in (int(entry["question_id"]),)
-    }
+    questions = {int(entry["question_id"]): rebuild_question(ManifestQuestion(**entry)) for entry in entries}
+    for unit in units:
+        if unit["kind"] == "briefing":
+            protected = _protected_urls(questions[unit["question_id"]])
+            unit["source_references"] = [source for source in unit["source_references"] if source not in protected]
     findings = [
         finding
         for unit in units
-        for finding in _findings_for_unit(gates[unit["question_id"]], unit, protected[unit["question_id"]])
+        for finding in _findings_for_unit(gates[unit["question_id"]], unit, questions[unit["question_id"]])
     ]
     provider_source_hits = _source_hits(run_dir, units, gates)
     confirmed = confirmed_leaks(run_dir, set(titles))
