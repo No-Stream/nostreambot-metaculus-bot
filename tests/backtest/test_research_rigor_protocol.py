@@ -195,6 +195,26 @@ class TestRigorLoop:
         assert not result.protocol_archive["rejections"]
         assert result.telemetry.stop_reason == "concluded"
 
+    async def test_conclude_reports_all_banked_findings(self, handler: AsyncMock) -> None:
+        findings = [{"claim": f"Report item {index} is recorded.", "evidence_refs": ["ev_1"]} for index in range(4)]
+        accounting = [{"gap_id": "gap_supply", "actions_taken": "Read report"}]
+        llm = FakeLlm(
+            [
+                batch(plan()),
+                batch(fetch("a"), fetch("b", "data")),
+                batch(tool_call("bank", "record_findings", {"findings": findings})),
+                batch(conclude("end", gap_accounting=accounting)),
+                response("done"),
+            ]
+        )
+
+        result = await run(llm, tool_spec("fetch", handler))
+        conclusion = next(message["content"] for message in result.raw_messages if message.get("tool_call_id") == "end")
+
+        assert len(result.protocol_archive["findings"]) == 4
+        assert "4 total finding(s)" in conclusion
+        assert "0 added by this conclude call" in conclusion
+
     @pytest.mark.parametrize(("method", "accepted"), [("plain", True), ("blocked", False)])
     async def test_fetch_citation_needs_one_success(self, handler: AsyncMock, method: str, accepted: bool) -> None:
         handler.return_value = ToolOutcome(content_markdown="page", method=method)
@@ -302,6 +322,25 @@ class TestRigorLoop:
         ]
         assert not result.protocol_archive["rejections"]
         assert result.protocol_archive["plan_nudges"] == 0
+
+    @pytest.mark.parametrize(
+        "malformed_forecast",
+        ['{"question_type":"numeric","posterior_prob":0.6', "forecast text instead of an object"],
+    )
+    async def test_unparseable_forecast_is_reported_without_rejecting_plan(self, malformed_forecast: str) -> None:
+        llm = FakeLlm([batch(plan(dry_run_forecast=malformed_forecast)), response("done"), response("stop")])
+
+        result = await run(llm)
+        plan_result = next(
+            message["content"] for message in result.raw_messages if message.get("tool_call_id") == "plan"
+        )
+
+        assert result.protocol_archive["plan"] is not None
+        assert result.pre_research_forecast is None
+        assert not result.protocol_archive["rejections"]
+        assert "dry_run_forecast" in plan_result
+        assert "could not be parsed" in plan_result
+        assert "string" in plan_result
 
     @pytest.mark.parametrize("value", ["1", "42"])
     async def test_computed_evidence_needs_declared_inputs(self, tmp_path: Path, value: str) -> None:

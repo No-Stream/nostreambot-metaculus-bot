@@ -164,6 +164,13 @@ class RigorProtocol:
         else:
             state.telemetry.pre_forecast = "missing" if raw is None else "invalid"
         lines = [f"Research plan set: {len(gaps)} gap(s), {len(assumptions)} sensitive assumption(s)."]
+        if raw is not None and forecast is None:
+            if not isinstance(raw, dict):
+                received = "a string" if isinstance(raw, str) else type(raw).__name__
+                issue = f"expected a JSON object, received {received}"
+            else:
+                issue = "the object did not match a supported structured forecast"
+            lines.append(f"dry_run_forecast could not be parsed: {issue}.")
         if issues:
             lines.append("Notes:")
             lines.extend(f"- {issue}" for issue in issues)
@@ -188,7 +195,10 @@ class RigorProtocol:
             self.state.pending_leads = leads
             self.state.explicit_conclude = True
             rejected.extend(errors)
-            lines = [f"Concluded with {banked} final finding(s) and {len(leads)} pending lead(s)."]
+            lines = [
+                f"Concluded with {len(self.state.findings)} total finding(s), including {banked} added by this "
+                f"conclude call and {len(leads)} pending lead(s)."
+            ]
         else:
             lines = [f"Recorded {banked} finding(s)."]
         if banked:
