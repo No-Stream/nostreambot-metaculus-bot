@@ -141,9 +141,11 @@ def _materialize_text_proposal(raw: dict[str, Any], state: RigorState) -> tuple[
     source_url = raw.get("source_url")
     if source_url is not None:
         normalized_source_url = _normalize_citation_url(source_url) if isinstance(source_url, str) else None
-        normalized_evidence_url = _normalize_citation_url(evidence[0].source_url)
-        if normalized_source_url is None or normalized_source_url != normalized_evidence_url:
-            return None, "source_url disagrees with cited evidence_ref source"
+        cited_sources = {
+            _normalize_citation_url(url) for item in evidence for url in (item.source_url, *item.input_sources.values())
+        }
+        if normalized_source_url not in cited_sources:
+            return None, "source_url disagrees with every cited evidence_ref source"
     return {
         **raw,
         "source_url": evidence[0].source_url,

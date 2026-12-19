@@ -147,6 +147,18 @@ class TestMaterialize:
         assert "input_files" not in result.rejected[0]
         assert self.validate(state, evidence_kind="run_python", evidence_refs=["ev_2"]).accepted
 
+    def test_computed_source_may_be_any_declared_input(self, state):
+        state.delivered_evidence["ev_2"] = state.delivered_evidence["ev_2"].model_copy(
+            update={
+                "retrieval_method": "run_python",
+                "source_url": "https://example.test/a",
+                "input_sources": {"a": "https://example.test/a", "b": "https://example.test/b"},
+            }
+        )
+        computed = {"evidence_kind": "run_python", "evidence_refs": ["ev_2"]}
+        assert self.validate(state, source_url="https://example.test/b", **computed).accepted
+        assert not self.validate(state, source_url="https://example.test/c", **computed).accepted
+
     def test_computed_ref_without_declared_inputs(self, state):
         state.delivered_evidence["ev_1"] = state.delivered_evidence["ev_1"].model_copy(
             update={"retrieval_method": "run_python"}
