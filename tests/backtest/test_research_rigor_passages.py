@@ -140,11 +140,10 @@ class TestPassages:
         (item,) = items
         assert item.source_url == url
         assert item.content_origin == "structured_data"
-        assert args["code"] in item.text
-        assert item.text.endswith(outcome.content_markdown)
+        assert item.text == outcome.content_markdown
         marked, delivered = mark_passages("42", items, first_number=1, max_markup_chars=200, tool_call_id="python")
         assert delivered[0].text == item.text
-        assert item.text in marked
+        assert marked.index(args["code"]) < marked.index("[ev_1] 42")
 
     def test_output_cap_does_not_include_long_code_header(self, url):
         code = "result = 42\n" * RESEARCH_PROTOCOL_BENCH_EVIDENCE_PASSAGE_MAX_CHARS
@@ -153,25 +152,31 @@ class TestPassages:
 
         (item,) = passages_for("run_python", args, outcome, workspace_sources={"data": url})
 
-        assert code in item.text
-        assert item.text.endswith(outcome.content_markdown)
+        assert item.text == outcome.content_markdown
         assert not item.clipped
 
     def test_computed_output_is_bounded_independently_of_code(self, url):
-        output = "computed row\n" * (RESEARCH_PROTOCOL_BENCH_EVIDENCE_PASSAGE_MAX_CHARS + 1)
-        code = "print('computed row')"
-        args = {"code": code, "input_files": ["data"]}
-
-        (item,) = passages_for(
+        output = "".join(f"{i:05}" for i in range(1000))
+        code = "print(table)"
+        sources = {"data": url, "other": url + "/other"}
+        items = passages_for(
             "run_python",
-            args,
+            {"code": code, "input_files": list(sources)},
             ToolOutcome(content_markdown=output, method="run_python"),
-            workspace_sources={"data": url},
+            workspace_sources=sources,
         )
+        marked, delivered = mark_passages(output, items, first_number=7, max_markup_chars=200, tool_call_id="calc")
 
-        assert item.text.startswith(f"Code:\n{code}")
-        assert item.text.endswith(output[:RESEARCH_PROTOCOL_BENCH_EVIDENCE_PASSAGE_MAX_CHARS])
-        assert item.clipped
+        assert len(delivered) > 1
+        assert "".join(item.text for item in delivered) == output
+        assert marked.count(code) == 1
+        for number, item in enumerate(delivered, 7):
+            assert item.ref == f"ev_{number}"
+            assert f"[{item.ref}] {item.text}" in marked
+            assert len(item.text) <= RESEARCH_PROTOCOL_BENCH_EVIDENCE_PASSAGE_MAX_CHARS
+            assert item.retrieval_method == "run_python"
+            assert item.input_sources == sources
+            assert not item.clipped
 
     def test_output_can_include_the_header_separator(self, url):
         body = "Table\nOutput:\n42"
@@ -208,6 +213,22 @@ class TestPassages:
 
 
 class TestMarkPassages:
+    def test_crlf_readme(self, url):
+        # NOAA README excerpt from smoke2 question 47018, rigor message 9.
+        paragraphs = [
+            "---------------------------------------------------------------------\n"
+            "Meteorology Measurements from the NOAA/OAR/GML Baseline Observatories",
+            "National Oceanic and Atmospheric Administration\nOceanic and Atmospheric Research\nGlobal Monitoring Laboratory",
+            "---------------------------------------------------------------------\n1. DATA SOURCE AND CONTACTS",
+        ]
+        body = "\n\n".join(paragraphs).replace("\n", "\r\n")
+        items = passages_for(
+            "fetch", {"url": url}, ToolOutcome(content_markdown=body, method="plain"), workspace_sources={}
+        )
+        marked, delivered = mark_passages(body, items, first_number=107, max_markup_chars=200, tool_call_id="readme")
+        assert [item.text for item in delivered] == paragraphs
+        assert marked.endswith("\n\n".join(f"[ev_{i}] {text}" for i, text in enumerate(paragraphs, 107)))
+
     def test_exact_fit(self, url):
         body = "first\n\nsecond"
         items = passages_for(

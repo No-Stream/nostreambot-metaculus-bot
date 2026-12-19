@@ -123,6 +123,15 @@ class TestLiveLeakAudit:
     async def test_paid_pass_prices_all_units_and_uses_mocked_low_effort_calls(
         self, run_dir: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        path = run_dir / "sessions/47018/simple/messages.json"
+        messages = json.loads(path.read_text())
+        messages.extend(
+            [
+                {"role": "tool", "name": "private_forecast", "content": "Recorded"},
+                {"role": "tool", "name": "run_python", "content": "Continuation measurement"},
+            ]
+        )
+        path.write_text(json.dumps(messages))
         seen = []
 
         async def fake_sync_call(model, keys, call):
@@ -140,14 +149,16 @@ class TestLiveLeakAudit:
         monkeypatch.setattr(leak_audit, "sync_call", fake_sync_call)
         result = await leak_audit.run_llm_audit(run_dir, budget_usd=1)
 
-        assert result["calls"] == len(seen) == 4
+        assert result["calls"] == len(seen) == 7
         assert result["findings"][0]["question_id"] == 47018
-        assert result["spent_usd"] == pytest.approx(0.004)
+        assert result["spent_usd"] == pytest.approx(0.007)
         assert all(model.reasoning == {"effort": "low"} for model, _, _ in seen)
         locations = [call.extra["location"].split("#chunk-")[0] for _, _, call in seen]
         assert {path for path in locations if "messages.json" in path} == {
-            f"sessions/47018/simple/messages.json#{i}" for i in (0, 1, 2)
+            f"sessions/47018/simple/messages.json#{i}" for i in (0, 1, 2, 4, 6, 7)
         }
+        briefing = (run_dir / "briefings/47018/briefing.md").read_text()
+        assert any(briefing in call.messages[0]["content"] for _, _, call in seen)
         assert audit_run(run_dir)["llm_pass_estimated_calls"] == len(seen)
 
     @pytest.mark.asyncio
@@ -164,8 +175,22 @@ class TestLiveLeakAudit:
 
 
 class TestAuditWorkspace:
+    def test_workspace_is_scanned_only_by_deterministic_audit(self, tmp_path):
+        run_dir = _write_run(tmp_path / "run")
+        before = audit_run(run_dir)
+        for directory in ("briefings/47018", "sessions/47018/simple"):
+            workspace_dir = run_dir / directory / "workspace"
+            workspace_dir.mkdir(exist_ok=True)
+            (workspace_dir / "data.txt").write_text("1 2 3 4 5\n" * 10000 + EXA_FORECAST)
+        after = audit_run(run_dir)
+        assert after["llm_pass_estimate_usd"] == before["llm_pass_estimate_usd"]
+        assert after["llm_pass_estimated_calls"] == before["llm_pass_estimated_calls"]
+        hits = {hit["location"] for hit in after["deterministic_findings"] if hit["unit"] == "workspace_text"}
+        assert len(hits) == 2
+
     async def test_later_page_of_download_survives_session_cleanup(self, tmp_path):
         run_dir = _write_run(tmp_path / "run")
+        before = audit_run(run_dir)
         gate = LeakGate(QUESTION, run_dir / "sessions/47018/simple")
         ws = PythonWorkspace(tmp_path / "arm")
         token = workspace.set(ws)
@@ -178,7 +203,7 @@ class TestAuditWorkspace:
             workspace.reset(token)
             await ws.aclose()
         report = audit_run(run_dir)
-        assert report["llm_pass_estimated_calls"] == 5
+        assert report["scanned_units"] == before["scanned_units"] + 1
         files = list((run_dir / "sessions/47018/simple/workspace").rglob("*.txt"))
         assert [path.read_text() for path in files] == ["First measurement.\nLater measurement."]
 

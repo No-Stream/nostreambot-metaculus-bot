@@ -11,6 +11,8 @@ class EvidencePassage(BaseModel):
     text: str
     retrieval_method: str
     content_origin: Literal["source_text", "structured_data", "provider_summary", "generated_answer"]
+    input_sources: dict[str, str] = Field(default_factory=dict)
+    code: str = Field(default="", exclude=True)
     clipped: bool = False
     source_start_char: int | None = None
     source_end_char: int | None = None

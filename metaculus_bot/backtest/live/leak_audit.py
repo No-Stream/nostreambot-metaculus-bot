@@ -114,22 +114,43 @@ def _workspace_units(run_dir: Path, qid: int, directory: Path) -> list[dict[str,
     return units
 
 
-def _delivered_units(run_dir: Path, entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _arm_messages(run_dir: Path, qid: int) -> Iterator[tuple[Path, list[dict[str, Any]]]]:
+    for path in sorted((run_dir / "sessions" / str(qid)).glob("*/messages.json")):
+        yield path, json.loads(path.read_text(encoding="utf-8"))
+
+
+def _llm_units(run_dir: Path, titles: dict[int, str]) -> Iterator[dict[str, Any]]:
+    for qid in titles:
+        briefing = run_dir / "briefings" / str(qid) / "briefing.md"
+        if briefing.exists():
+            yield {
+                "question_id": qid,
+                "location": briefing.relative_to(run_dir).as_posix(),
+                "text": briefing.read_text(encoding="utf-8"),
+            }
+        for path, messages in _arm_messages(run_dir, qid):
+            for index, message in enumerate(messages):
+                if message.get("role") == "tool" and (text := _message_text(message)).strip():
+                    yield {
+                        "question_id": qid,
+                        "location": f"{path.relative_to(run_dir).as_posix()}#{index}",
+                        "text": text,
+                    }
+
+
+def _deterministic_units(run_dir: Path, entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
     units = []
     for entry in entries:
         qid = int(entry["question_id"])
         units.extend(_briefing_units(run_dir, qid))
         for arm_dir in sorted((run_dir / "sessions" / str(qid)).glob("*")):
             units.extend(_workspace_units(run_dir, qid, arm_dir))
-            messages_path = arm_dir / "messages.json"
-            if not messages_path.exists():
-                continue
-            messages = json.loads(messages_path.read_text(encoding="utf-8"))
+        for messages_path, messages in _arm_messages(run_dir, qid):
             tool_names = _tool_names(messages)
-            blocked_tool_ids = _blocked_tool_ids(arm_dir)
+            blocked_tool_ids = _blocked_tool_ids(messages_path.parent)
             for index, message in enumerate(messages):
                 role = message.get("role")
-                tool_name = message.get("name") or tool_names.get(message.get("tool_call_id"))
+                tool_name = message.get("name") or tool_names.get(message.get("tool_call_id", ""))
                 if role not in ("assistant", "tool") or tool_name in RESEARCH_LEAK_INTERNAL_TOOLS:
                     continue
                 if role == "tool" and message.get("tool_call_id") in blocked_tool_ids:
@@ -205,12 +226,10 @@ def _llm_prompt(unit: dict[str, Any], title: str) -> str:
     )
 
 
-def _plan(units: list[dict[str, Any]], titles: dict[int, str]) -> tuple[BacktestModel, list[tuple[PlannedCall, float]]]:
+def _plan(run_dir: Path, titles: dict[int, str]) -> tuple[BacktestModel, list[tuple[PlannedCall, float]]]:
     model = replace(model_by_label("haiku"), reasoning={"effort": "low"}, max_tokens=RESEARCH_LEAK_AUDIT_OUTPUT_TOKENS)
     calls = []
-    for item in units:
-        if item["kind"] == "researcher_text":
-            continue
+    for item in _llm_units(run_dir, titles):
         for unit in _llm_chunks(item):
             qid = unit["question_id"]
             prompt = _llm_prompt(unit, titles[qid])
@@ -229,14 +248,14 @@ def _plan(units: list[dict[str, Any]], titles: dict[int, str]) -> tuple[Backtest
     return model, calls
 
 
-def _inputs(run_dir: Path) -> tuple[list[dict[str, Any]], dict[int, str], list[dict[str, Any]]]:
+def _inputs(run_dir: Path) -> tuple[list[dict[str, Any]], dict[int, str]]:
     manifest = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
     entries = manifest["questions"]
     titles = {
         int(entry["question_id"]): entry.get("question_json", {}).get("question_text") or entry["title"]
         for entry in entries
     }
-    return entries, titles, _delivered_units(run_dir, entries)
+    return entries, titles
 
 
 def _source_hits(run_dir: Path, units: list[dict[str, Any]], gates: dict[int, LeakGate]) -> list[dict[str, Any]]:
@@ -266,7 +285,8 @@ def _source_hits(run_dir: Path, units: list[dict[str, Any]], gates: dict[int, Le
 
 def audit_run(run_dir: Path) -> dict[str, Any]:
     """Report deterministic matches in text the live sessions received or produced."""
-    entries, titles, units = _inputs(run_dir)
+    entries, titles = _inputs(run_dir)
+    units = _deterministic_units(run_dir, entries)
     gates = {qid: LeakGate(title) for qid, title in titles.items()}
     protected = {
         qid: {
@@ -286,7 +306,7 @@ def audit_run(run_dir: Path) -> dict[str, Any]:
     ]
     provider_source_hits = _source_hits(run_dir, units, gates)
     confirmed = confirmed_leaks(run_dir, set(titles))
-    _, calls = _plan(units, titles)
+    _, calls = _plan(run_dir, titles)
     finding_qids = {finding["question_id"] for finding in findings}
     return {
         "run_dir": str(run_dir),
@@ -317,8 +337,8 @@ async def run_llm_audit(run_dir: Path, budget_usd: float) -> dict[str, Any]:
     """Run a priced Haiku low-effort review over every delivered text unit."""
     if not math.isfinite(budget_usd) or budget_usd <= 0:
         raise ValueError("LLM audit budget must be a positive finite number")
-    _, titles, units = _inputs(run_dir)
-    model, planned = _plan(units, titles)
+    _, titles = _inputs(run_dir)
+    model, planned = _plan(run_dir, titles)
     upper_bound_usd = sum(cost for _, cost in planned)
     if upper_bound_usd > budget_usd:
         raise ValueError(f"LLM audit upper-bound estimate ${upper_bound_usd:.4f} exceeds budget ${budget_usd:.4f}")

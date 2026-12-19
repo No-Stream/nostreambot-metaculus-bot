@@ -6,7 +6,6 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from metaculus_bot.backtest.live.rigor.schemas import INTERNAL_TOOL_NAMES
 from metaculus_bot.backtest.live.rigor.types import DeliveredEvidence, EvidencePassage
 from metaculus_bot.backtest.live.search import search_result_headers
-from metaculus_bot.constants import RESEARCH_PROTOCOL_BENCH_EVIDENCE_PASSAGE_MAX_CHARS
 from metaculus_bot.research.agentic.tool_backends import _bounded_passages
 from metaculus_bot.research.agentic.types import ToolOutcome
 from metaculus_bot.research.image_leads import _IMAGE_LEAD_LINE_PREFIX
@@ -99,14 +98,17 @@ def tier_updates(tool_name: str, arguments: dict[str, Any], outcome: ToolOutcome
     return dict.fromkeys(_surfaced_urls(arguments, outcome), tier)
 
 
+def _normalize_lines(text: str) -> str:
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
 def passages_for(
     tool_name: str, arguments: dict[str, Any], outcome: ToolOutcome, *, workspace_sources: dict[str, str]
 ) -> list[EvidencePassage]:
     method = outcome.method
     if outcome.status != "ok" or method in UNTIERED_METHODS or not method_to_tier(method):
         return []
-    body = outcome.content_markdown
-    cap = RESEARCH_PROTOCOL_BENCH_EVIDENCE_PASSAGE_MAX_CHARS
+    body = _normalize_lines(outcome.content_markdown)
     if outcome.sourced_texts:
         return [
             EvidencePassage(
@@ -116,23 +118,25 @@ def passages_for(
                 content_origin="structured_data" if method == "known_api" else "provider_summary",
             )
             for item in outcome.sourced_texts
-            for text in _bounded_passages(item.text)
+            for text in _bounded_passages(_normalize_lines(item.text))
             if text.strip() and text in body
         ]
     if tool_name == "run_python":
         inputs = arguments.get("input_files")
         if not inputs or not body.strip() or any(name not in workspace_sources for name in inputs):
             return []
-        header = f"Code:\n{arguments['code']}\nInput files: {', '.join(inputs)}\nOutput:\n"
-        text = header + body[:cap]
+        sources = {name: workspace_sources[name] for name in inputs}
         return [
             EvidencePassage(
-                source_url=workspace_sources[inputs[0]],
+                source_url=sources[inputs[0]],
+                input_sources=sources,
+                code=arguments["code"],
                 text=text,
                 retrieval_method=method,
                 content_origin="structured_data",
-                clipped=outcome.truncated or len(body) > cap,
+                clipped=outcome.truncated,
             )
+            for text in _bounded_passages(body)
         ]
     url = arguments.get("url")
     if not url:
@@ -185,24 +189,20 @@ def _origin(passage: EvidencePassage) -> str:
     }[passage.content_origin]
 
 
-def _fit_computed_passage(passage: EvidencePassage, body: str, available: int) -> tuple[str, EvidencePassage]:
-    output = body[:RESEARCH_PROTOCOL_BENCH_EVIDENCE_PASSAGE_MAX_CHARS]
-    if not passage.text.endswith(output):
-        raise ValueError("Computed evidence differs from the tool output")
-    prefix = passage.text.removesuffix(output)
+def _computed_header(passage: EvidencePassage, available: int) -> tuple[str, bool]:
+    code = passage.code
+    suffix = f"\nInput files: {', '.join(passage.input_sources)}\nOutput:\n"
+    prefix = f"Code:\n{code}{suffix}"
     if len(prefix) <= available:
-        return prefix, passage
+        return prefix, False
 
-    code, separator, files = prefix.rpartition("\nInput files: ")
-    code = code.removeprefix("Code:\n")
-    suffix = separator + files
     marker = f"\n[code truncated at {len(code)} of {len(code)} chars]"
     shown = available - len("Code:\n") - len(marker) - len(suffix)
     if shown < 0:
         prefix = "[code and input list omitted]\nOutput:\n"
     else:
         prefix = f"Code:\n{code[:shown]}\n[code truncated at {shown} of {len(code)} chars]{suffix}"
-    return prefix, passage.model_copy(update={"text": prefix + output, "clipped": True})
+    return prefix, True
 
 
 def _marker_positions(text: str, passages: list[EvidencePassage], first_number: int) -> list[tuple[int, int, str]]:
@@ -254,44 +254,47 @@ def mark_passages(
     tool_call_id: str,
     tool_name: str = "",
 ) -> tuple[str, list[DeliveredEvidence]]:
+    body = _normalize_lines(body)
     if not passages:
         notice = _search_result_notice(body, [], []) if tool_name == "search_web" else ""
         return notice[:max_markup_chars] + body, []
     legend = "Evidence: " + ", ".join(dict.fromkeys(map(_origin, passages))) + "\n"
-    prefix = ""
-    if passages[0].retrieval_method == "run_python":
-        available = max_markup_chars - len(legend) - len(f"[ev_{first_number}] ")
-        prefix, computed = _fit_computed_passage(passages[0], body, available)
-        passages = [computed]
-    text = prefix + body
-    candidates = _marker_positions(text, passages, first_number)
+    candidates = _marker_positions(body, passages, first_number)
     positions = candidates.copy()
-    used = len(legend) + len(prefix) + sum(len(marker) for _, _, marker in positions)
+    used = len(legend) + sum(len(marker) for _, _, marker in positions)
+    prefix = ""
+    code_clipped = False
     while True:
         if tool_name == "search_web":
             notice = _search_result_notice(body, candidates, positions)
         else:
             missing = len(candidates) - len(positions)
             notice = f"{missing} uncitable passages (evidence markup limit)\n" if missing else ""
-            if truncated := len(passages) - len(candidates):
-                notice += f"{truncated} uncitable passages (tool result truncation)\n"
+            if unmatched := len(passages) - len(candidates):
+                notice += f"{unmatched} uncitable passages (no matching text in delivered result)\n"
         if not positions:
             return notice[:max_markup_chars] + body, []
-        if used + len(notice) <= max_markup_chars:
+        available = max_markup_chars - used - len(notice)
+        if passages[0].retrieval_method == "run_python":
+            prefix, code_clipped = _computed_header(passages[0], available)
+        if len(prefix) <= available:
             break
         used -= len(positions.pop()[2])
 
-    chunks = [notice, legend]
+    chunks = [notice, legend, prefix]
     delivered = []
     cursor = 0
     for passage_index, start, marker in positions:
-        chunks.extend([text[cursor:start], marker])
+        chunks.extend([body[cursor:start], marker])
         cursor = start
+        passage = passages[passage_index]
+        if code_clipped:
+            passage = passage.model_copy(update={"clipped": True})
         delivered.append(
             DeliveredEvidence(
-                **passages[passage_index].model_dump(),
+                **passage.model_dump(),
                 ref=f"ev_{first_number + len(delivered)}",
                 tool_call_id=tool_call_id,
             )
         )
-    return "".join(chunks) + text[cursor:], delivered
+    return "".join(chunks) + body[cursor:], delivered
