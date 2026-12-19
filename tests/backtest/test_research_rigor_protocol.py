@@ -96,7 +96,15 @@ class TestRigorLoop:
         assert "private_forecast" not in {s["function"]["name"] for s in llm.calls[0]["tools"]}
 
         handler.reset_mock()
-        llm = FakeLlm([batch(fetch("a"), fetch("b")), batch(fetch("c")), batch(fetch("d")), batch(conclude("end"))])
+        llm = FakeLlm(
+            [
+                batch(fetch("a"), fetch("b")),
+                batch(fetch("c")),
+                batch(fetch("d")),
+                batch(conclude("end")),
+                response("done"),
+            ]
+        )
         result = await run(llm, tool)
         handler.assert_awaited_once()
         assert result.protocol_archive["plan_skipped"]
@@ -160,6 +168,7 @@ class TestRigorLoop:
                 batch(conclude("early", gap_accounting=accounting)),
                 batch(fetch("b", "demand")),
                 batch(conclude("end", gap_accounting=accounting)),
+                response("done"),
             ]
         )
         result = await run(llm, tool_spec("fetch", handler), tool_spec("search_news", search_news))
@@ -167,15 +176,20 @@ class TestRigorLoop:
         assert result.telemetry.tool_errors["search_news"] == ["out_of_credits"]
 
     async def test_conclude_gate(self, handler: AsyncMock) -> None:
-        llm = FakeLlm([batch(plan()), *(batch(conclude(i)) for i in ("first", "second", "third"))])
+        llm = FakeLlm([batch(plan()), *(batch(conclude(i)) for i in ("first", "second", "third")), response("done")])
         result = await run(llm)
         assert result.telemetry.stop_reason == "concluded"
         assert result.protocol_archive["conclude_gate_rejections"] == 2
-        for turn in llm.calls[2:]:
+        for turn in llm.calls[2:-1]:
             assert "gap_supply" in turn["messages"][-1]["content"].partition("\n\n")[2]
         accounting = [{"gap_id": "gap_supply"}]
         llm = FakeLlm(
-            [batch(plan()), batch(fetch("a"), fetch("b", "data")), batch(conclude("end", gap_accounting=accounting))]
+            [
+                batch(plan()),
+                batch(fetch("a"), fetch("b", "data")),
+                batch(conclude("end", gap_accounting=accounting)),
+                response("done"),
+            ]
         )
         result = await run(llm, tool_spec("fetch", handler))
         assert not result.protocol_archive["rejections"]
@@ -202,7 +216,12 @@ class TestRigorLoop:
             "bank", "record_findings", {"findings": [{"claim": "Supply rose.", "evidence_refs": ["ev_1"]}]}
         )
         llm = FakeLlm(
-            [batch(plan()), batch(fetch("page")), batch(fetch("late"), bank, conclude("end", pending_leads=["price"]))]
+            [
+                batch(plan()),
+                batch(fetch("page")),
+                batch(fetch("late"), bank, conclude("end", pending_leads=["price"])),
+                response("done"),
+            ]
         )
         result = await run(
             llm, tool_spec("fetch", handler), max_tool_calls=2, now=lambda: 0.95 if len(llm.calls) >= 3 else 0.0
@@ -227,11 +246,26 @@ class TestRigorLoop:
         url = "https://example.org/report"
         image = ImageView("chart", url, url, "source", 1, 1, 1, 1, None, b"chart")
         handler.return_value = ToolOutcome(content_markdown="Chart", method="plain", image_views=[image])
-        llm = FakeLlm([response("done"), batch(plan()), batch(fetch("page"), conclude("end"))])
+        llm = FakeLlm([response("done"), batch(plan()), batch(fetch("page"), conclude("end")), response("done")])
         result = await run(llm, tool_spec("fetch", handler), max_steps=4)
         assert result.continuation_context is not None
-        assert result.raw_messages[-1]["content"][-1]["image_id"] == image.image_id
+        assert result.raw_messages[-2]["content"][-1]["image_id"] == image.image_id
         assert result.continuation_context.messages == result.raw_messages
+
+    async def test_conclude_on_last_step_respects_cap(self) -> None:
+        result = await run(FakeLlm([batch(conclude("end"))]), max_steps=1)
+        assert result.telemetry.stop_reason == "concluded"
+        assert result.raw_messages[-1]["tool_call_id"] == "end"
+
+    async def test_closing_calls_are_recorded_without_execution(self, handler: AsyncMock) -> None:
+        end = conclude("end", gap_accounting=[{"gap_id": "gap_supply", "actions_taken": "Fetched report"}])
+        llm = FakeLlm([batch(plan()), batch(fetch("page")), batch(end), batch(fetch("extra"), conclude("again"))])
+        result = await run(llm, tool_spec("fetch", handler))
+        handler.assert_awaited_once()
+        assert result.telemetry.stop_reason == "concluded"
+        assert result.telemetry.per_tool_counts == {"set_research_plan": 1, "fetch": 1, "conclude": 1}
+        assert [item["call_id"] for item in result.protocol_archive["rejections"]] == ["extra", "again"]
+        assert [message["tool_call_id"] for message in result.raw_messages[-2:]] == ["extra", "again"]
 
     async def test_clean_conclude_has_no_interruption_note(self, handler: AsyncMock) -> None:
         end = conclude(
@@ -239,10 +273,13 @@ class TestRigorLoop:
             gap_accounting=[{"gap_id": "gap_supply", "actions_taken": "read report"}],
             final_findings=[{"claim": "Supply rose.", "evidence_refs": ["ev_1"]}],
         )
-        result = await run(FakeLlm([batch(plan()), batch(fetch("page")), batch(end)]), tool_spec("fetch", handler))
+        result = await run(
+            FakeLlm([batch(plan()), batch(fetch("page")), batch(end), response("done")]), tool_spec("fetch", handler)
+        )
         assert result.continuation_context is not None
         assert result.continuation_context.messages == result.raw_messages
-        assert result.raw_messages[-1]["tool_call_id"] == "end"
+        assert result.raw_messages[-2]["tool_call_id"] == "end"
+        assert result.raw_messages[-1]["content"] == "done"
         assert len(result.protocol_archive["findings"]) == 1
 
     @pytest.mark.parametrize("forecast", [{"question_type": "binary", "posterior_prob": 0.375}, {"invalid": True}])

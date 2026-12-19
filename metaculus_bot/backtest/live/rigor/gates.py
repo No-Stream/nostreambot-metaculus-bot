@@ -84,15 +84,17 @@ def conclude_gate_debts(state: RigorState, arguments: dict[str, Any], *, externa
 
     fetches_reads = sum(1 for tier in state.url_best_tier.values() if tier == "fetched")
     entry_by_id = {entry.gap_id: entry for entry in entries}
-    top_gaps = gaps[:2]
-    top_cite_fetch = bool(top_gaps) and all(
-        gap.id in entry_by_id and _FETCH_ACTION_RE.search(entry_by_id[gap.id].actions_taken) for gap in top_gaps
-    )
-    if not ((top_cite_fetch and fetches_reads >= 1) or fetches_reads >= RESEARCH_PROTOCOL_BENCH_FETCH_FLOOR):
+    uncited = [
+        gap.id
+        for gap in gaps[:2]
+        if gap.id not in entry_by_id or not _FETCH_ACTION_RE.search(entry_by_id[gap.id].actions_taken)
+    ]
+    if fetches_reads < RESEARCH_PROTOCOL_BENCH_FETCH_FLOOR and (uncited or not fetches_reads):
+        missing = f" Missing fetch/read citations for: {', '.join(uncited)}." if uncited else ""
         debts.append(
-            "fetch floor unmet: a top-ranked gap's fetch/read_document citation now counts only "
-            f"alongside at least one successful fetched-tier retrieval (the run made {fetches_reads}); "
-            f"otherwise make {RESEARCH_PROTOCOL_BENCH_FETCH_FLOOR}+ fetches/reads — fetch a primary source before "
-            "concluding on the load-bearing gaps"
+            f"Successful fetch/read_document URLs: {fetches_reads}.{missing} "
+            f"Retrieve at least {RESEARCH_PROTOCOL_BENCH_FETCH_FLOOR} distinct URLs successfully, "
+            "or retrieve at least one and describe the fetch or read in actions_taken for each of "
+            "the first two planned gaps (the first gap alone if only one was planned)."
         )
     return debts

@@ -7,6 +7,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from typing import Any
 
+from metaculus_bot.backtest.live.rigor.constants import CLOSING_INSTRUCTION
 from metaculus_bot.backtest.live.rigor.findings import bank_findings, render_findings, validate_findings
 from metaculus_bot.backtest.live.rigor.gates import (
     PLAN_REQUIRED_NUDGE,
@@ -270,6 +271,11 @@ class RigorProtocol:
         observe: ToolObserver | None,
     ) -> None:
         limit = config.max_result_chars + RESEARCH_PROTOCOL_BENCH_EVIDENCE_MARKUP_RESERVE_CHARS
+        if self.state.explicit_conclude:
+            rejected = {call.id: self._reject(call, "Research already concluded.", limit) for call in tool_calls}
+            _append_tool_messages(tool_calls, rejected, state=state, config=config, budget_line="")
+            state.telemetry.stop_reason = "concluded"
+            return
         results: dict[str, _ToolExecutionResult] = {}
         plans = [call for call in tool_calls if call.name == "set_research_plan"]
         remaining = [call for call in tool_calls if call.name != "set_research_plan"]
@@ -295,6 +301,8 @@ class RigorProtocol:
                     results[call.id] = self._reject(call, "Call interrupted before completion.", limit)
                 elif call.name not in INTERNAL_TOOL_NAMES:
                     self._deliver(call, results[call.id], config)
+            if self.state.explicit_conclude and state.telemetry.steps == config.max_steps:
+                state.telemetry.stop_reason = "concluded"
             _append_tool_messages(
                 tool_calls,
                 results,
@@ -310,15 +318,17 @@ class RigorProtocol:
             )
 
     def on_text_turn(self, state: _LoopState, text: str) -> str | None:
-        if self.state.nudged_for_no_action:
+        if self.state.explicit_conclude or self.state.nudged_for_no_action:
             return None
         self.state.nudged_for_no_action = True
         return "call conclude or use tools"
 
     def should_stop(self, state: _LoopState) -> bool:
-        return self.state.explicit_conclude
+        return state.telemetry.stop_reason == "concluded"
 
     def budget_line(self, state: _LoopState, config: LoopConfig, now: Callable[[], float]) -> str:
+        if self.state.explicit_conclude:
+            return "" if self.should_stop(state) else f"\n{CLOSING_INSTRUCTION}"
         remaining = int(_remaining_s(state, now))
         plan = self.state.research_plan
         gaps = f" plan_gaps=[{', '.join(gap.id for gap in plan.gaps)}]" if plan else ""

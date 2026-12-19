@@ -37,6 +37,17 @@ class TestGates:
         state.url_best_tier.clear()
         assert conclude_gate_debts(state, args, external_calls=2)
 
+    @pytest.mark.parametrize("cited", [set(), {"supply"}, {"demand"}, {"supply", "demand"}])
+    def test_fetch_debt_identifies_uncited_top_gaps(self, state, cited):
+        gap_ids = {"supply", "demand"}
+        entries = [
+            {"gap_id": gap, "actions_taken": "fetched records" if gap in cited else "searched news"} for gap in gap_ids
+        ]
+        if cited != gap_ids:
+            state.url_best_tier = {"https://example.test": "fetched"}
+        (debt,) = conclude_gate_debts(state, {"gap_accounting": entries}, external_calls=2)
+        assert {gap for gap in gap_ids if gap in debt} == gap_ids - cited
+
     def test_plan_skip(self):
         state = RigorState()
         assert conclude_gate_debts(state, {}, external_calls=0)

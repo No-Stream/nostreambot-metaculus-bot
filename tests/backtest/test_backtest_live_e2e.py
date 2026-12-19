@@ -62,6 +62,7 @@ def _script(qtype, arm):
         finding("second", 'A source said "likely"'),
         batch(conclude("early_end")),
         batch(conclude("end", gap_accounting=[{"gap_id": "gap_supply", "actions_taken": "Fetched report"}])),
+        response("Supply rose."),
         response(reply),
     ]
 
@@ -383,6 +384,27 @@ class TestLiveBench:
             archive = json.loads((path / "protocol_archive.json").read_text())
             for rejection in archive["rejections"]:
                 assert rejection["reason"] in results[rejection["call_id"]]
+
+    async def test_forecast_starts_after_assistant_report(self, bench, tmp_path):
+        options, deps, _ = bench
+        self.review_all(tmp_path)
+        sessions = {}
+
+        def capture(config):
+            sessions[spend_owner.get()] = llm = deps.llm_call_for(config)
+            return llm
+
+        options = replace(options, question_ids=(101,))
+        assert await run_live(tmp_path, options, deps=replace(deps, llm_call_for=capture)) == 0
+        for arm in ("simple", "rigor"):
+            request = sessions[f"101:{arm}"].calls[-1]["messages"]
+            report, prompt = request[-2:]
+            assert (report["role"], prompt["role"]) == ("assistant", "user")
+            assert report["content"]
+            assert not report.get("tool_calls")
+            directory = tmp_path / "sessions" / "101" / arm
+            assert json.loads((directory / "messages.json").read_text())[-3] == report
+        assert json.loads((tmp_path / "sessions/101/rigor/summary.json").read_text())["stop_reason"] == "concluded"
 
     async def test_budget(self, bench, tmp_path):
         options, deps, calls = bench
