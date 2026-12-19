@@ -10,14 +10,19 @@ from typing import Any, cast
 import numpy as np
 
 from metaculus_bot.backtest.live.leak_gate import confirmed_leaks as read_confirmed_leaks
+from metaculus_bot.backtest.live.usage import session_usage
 from metaculus_bot.backtest.manifest import ManifestQuestion
 from metaculus_bot.backtest.metrics import _peer_value, forecast_distance
-from metaculus_bot.backtest.reply_scoring import STATUS_FORECAST_EXTRACTED, STATUS_SCORED
+from metaculus_bot.backtest.reply_scoring import STATUS_FORECAST_EXTRACTED, STATUS_SCORED, read_jsonl
 from metaculus_bot.backtest.report import ReportInputs, RunData, _selected_runs
 from metaculus_bot.backtest.report_formatting import display, markdown_table
 from metaculus_bot.backtest.run_dir import CallRow
 from metaculus_bot.bootstrap import bootstrap_means
-from metaculus_bot.constants import BACKTEST_REPORT_BOOTSTRAP_RESAMPLES, STATUS_MARKET_EXCLUDED
+from metaculus_bot.constants import (
+    BACKTEST_REPORT_BOOTSTRAP_RESAMPLES,
+    RESEARCH_PROTOCOL_BENCH_NOWCAST_QIDS,
+    STATUS_MARKET_EXCLUDED,
+)
 from metaculus_bot.performance_analysis.paired_comparison import PairedScoreRow, compare_paired
 from metaculus_bot.scoring_common import brier_score
 
@@ -47,6 +52,12 @@ def _process(rows: list[CallRow]) -> dict[str, Any]:
         "rungs": Counter(row.rung for row in rows if row.rung),
         "unpriced_calls": _unpriced(rows),
         "cost_usd": _summary([row.cost_usd for row in rows if row.cost_usd is not None]),
+        **{
+            f"{phase}_reasoning_tokens": _summary(
+                [row.usage[phase]["reasoning_tokens"] for row in rows if row.usage is not None]
+            )
+            for phase in ("research", "continuation")
+        },
         "distinct_fetches": _summary([len(row.extra["distinct_fetch_urls"]) for row in rows]),
         **{
             key: _summary([row.extra[key] for row in rows])
@@ -394,15 +405,20 @@ def _markdown(report: dict[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _run_directory(inputs: ReportInputs, run: RunData) -> Path | None:
+    directory = run.metadata.get("run_dir")
+    if directory is not None:
+        return Path(directory)
+    return inputs.output_dir if len(inputs.runs) == 1 else None
+
+
 def _exclusions(inputs: ReportInputs, selected_runs: list[RunData]) -> tuple[set[int], set[int]]:
     confirmed: set[int] = set()
     for source_run, selected_run in zip(inputs.runs, selected_runs, strict=True):
-        run_dir = source_run.metadata.get("run_dir")
-        if run_dir is None and len(selected_runs) == 1:
-            run_dir = inputs.output_dir
+        run_dir = _run_directory(inputs, source_run)
         if run_dir is None:
             continue
-        payload = read_confirmed_leaks(Path(run_dir), {entry.question_id for entry in source_run.manifest.questions})
+        payload = read_confirmed_leaks(run_dir, {entry.question_id for entry in source_run.manifest.questions})
         selected_qids = {entry.question_id for entry in selected_run.manifest.questions}
         confirmed.update(payload & selected_qids)
     unknown = confirmed - {row.question_id for run in selected_runs for row in run.rows}
@@ -422,14 +438,26 @@ def leak_free_inputs(inputs: ReportInputs) -> ReportInputs:
     return replace(inputs, question_ids=tuple(sorted(ids)))
 
 
-def write_live_report(inputs: ReportInputs) -> None:
-    runs = _selected_runs(inputs)
+def _report_rows(inputs: ReportInputs, runs: list[RunData]) -> dict[int, dict[str, CallRow]]:
     rows: dict[int, dict[str, CallRow]] = defaultdict(dict)
     for run in runs:
+        directory = _run_directory(inputs, run)
         for row in run.rows:
-            if row.arm in rows[row.question_id]:
+            batch = rows[row.question_id]
+            if row.arm in batch:
                 raise ValueError(f"duplicate arm {row.arm} for question {row.question_id}")
-            rows[row.question_id][row.arm] = row
+            batch[row.arm] = row
+            if row.usage is None and row.arm in ("simple", "rigor") and directory is not None:
+                calls = directory / "sessions" / str(row.question_id) / row.arm / "llm_calls.jsonl"
+                if calls.is_file():
+                    usage, _ = session_usage(read_jsonl(calls))
+                    batch[row.arm] = replace(row, usage=usage)
+    return rows
+
+
+def write_live_report(inputs: ReportInputs) -> None:
+    runs = _selected_runs(inputs)
+    rows = _report_rows(inputs, runs)
     resolved = [
         q for run in runs for q in run.manifest.questions if q.resolution_parsed is not None and q.question_id in rows
     ]
@@ -446,7 +474,8 @@ def write_live_report(inputs: ReportInputs) -> None:
     flagged = {
         qid
         for qid, batch in rows.items()
-        if any(r.extra.get("market_flags", []) or r.extra.get("nowcast", False) for r in batch.values())
+        if qid in RESEARCH_PROTOCOL_BENCH_NOWCAST_QIDS
+        or any(r.extra.get("market_flags", []) or r.extra.get("nowcast", False) for r in batch.values())
     }
     provider_source_hits = {
         qid for qid, batch in rows.items() if any(r.extra.get("provider_source_hit", False) for r in batch.values())

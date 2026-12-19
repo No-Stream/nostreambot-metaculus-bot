@@ -19,6 +19,7 @@ from metaculus_bot.backtest.experiments.research_protocol import PRE_SUFFIX, pro
 from metaculus_bot.backtest.live.briefing import BriefingSnapshot, arm_workspace
 from metaculus_bot.backtest.live.leak_gate import LeakGate
 from metaculus_bot.backtest.live.trace import ContinuationFailure, QuestionSpendCap, Trace, question_spend
+from metaculus_bot.backtest.live.usage import session_usage
 from metaculus_bot.backtest.manifest import _question_type
 from metaculus_bot.backtest.models import model_by_label
 from metaculus_bot.backtest.prompting import render_prompt
@@ -318,6 +319,12 @@ async def run_session(
         result, paid = await _research(question, snapshot, arm, trace, gate=gate, deps=deps, options=options)
         rows = await _extract_rows(question, snapshot, arm, trace, gate=gate, result=result, label=label, deps=deps)
     final = rows.final_row
+    final.usage, token_totals = session_usage(trace.calls)
+    final.prompt_tokens = token_totals["prompt_tokens"]
+    final.completion_tokens = token_totals["completion_tokens"]
+    final.reasoning_tokens = token_totals["reasoning_tokens"]
+    final.cached_tokens = token_totals["cached_tokens"]
+    final.cache_write_tokens = token_totals["cache_write_tokens"]
     trace.spend["tools"] = owner_spend_usd(owner) - initial - trace.spend["parser"]
     final.cost_usd = sum(trace.spend.values())
     final.key_alias = rows.pre_row.key_alias = trace.key_alias()

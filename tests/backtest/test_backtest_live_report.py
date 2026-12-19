@@ -147,6 +147,25 @@ class TestLiveReport:
         assert report["accuracy"]["difference"]["n"] == 3
         assert [q["question_id"] for q in report["sensitivity"]["exclude_flagged"]["questions"]] == [2]
 
+    def test_new_nowcast_applies_to_archived_rows(self, inputs: ReportInputs) -> None:
+        with patch("metaculus_bot.backtest.live.report.RESEARCH_PROTOCOL_BENCH_NOWCAST_QIDS", {2}):
+            report = _read(inputs)
+        assert [q["question_id"] for q in report["sensitivity"]["exclude_flagged"]["questions"]] == [1, 3]
+
+    def test_archived_session_uses_saved_calls(self, inputs: ReportInputs, tmp_path: Path) -> None:
+        inputs.runs[0].metadata["run_dir"] = str(tmp_path / "original")
+        directory = tmp_path / "original/sessions/1/simple"
+        directory.mkdir(parents=True)
+        calls = [
+            {"phase": phase, "usage": {"tokens": {"reasoning": count}}, "cost_usd": 0.01}
+            for phase, count in [("research", 17), ("research", 3), ("continuation", 4)]
+        ]
+        (directory / "llm_calls.jsonl").write_text("".join(json.dumps(call) + "\n" for call in calls))
+        process = _read(inputs)["process"]
+        assert process["simple"]["research_reasoning_tokens"]["mean"] == 20
+        assert process["simple"]["continuation_reasoning_tokens"]["mean"] == 4
+        assert process["rigor"]["research_reasoning_tokens"]["mean"] is None
+
     def test_before_resolution(self, inputs: ReportInputs) -> None:
         run = inputs.runs[0]
         run.manifest.questions = [
@@ -155,8 +174,11 @@ class TestLiveReport:
         ]
         for row in run.rows:
             row.status, row.score = STATUS_FORECAST_EXTRACTED, None
+            row.usage = {"research": {"reasoning_tokens": 7}, "continuation": {"reasoning_tokens": 3}}
         report = _read(inputs)
         assert report["accuracy"]["status"] == "pending"
+        assert report["process"]["simple"]["research_reasoning_tokens"]["mean"] == 7
+        assert report["process"]["simple"]["continuation_reasoning_tokens"]["mean"] == 3
         simple = report["process"]["simple"]
         assert simple["sessions"] == simple["completions"] == 3
         assert simple["cost_usd"] == pytest.approx({"mean": 0.2, "median": 0.2})

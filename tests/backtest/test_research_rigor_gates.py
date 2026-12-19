@@ -32,6 +32,8 @@ class TestGates:
         state.url_best_tier["https://demand.test"] = "fetched"
         assert not conclude_gate_debts(state, args, external_calls=2)
         del state.url_best_tier["https://demand.test"]
+        entries[1]["actions_taken"] = "Search + fetch of the supply report"
+        assert not conclude_gate_debts(state, args, external_calls=2)
         entries[1]["actions_taken"] = "read PDF"
         assert not conclude_gate_debts(state, args, external_calls=2)
         state.url_best_tier.clear()

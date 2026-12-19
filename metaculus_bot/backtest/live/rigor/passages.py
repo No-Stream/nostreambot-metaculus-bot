@@ -10,6 +10,7 @@ from metaculus_bot.constants import (
     RESEARCH_PROTOCOL_BENCH_EVIDENCE_MIN_WORD_CHARS,
     RESEARCH_PROTOCOL_BENCH_EVIDENCE_PASSAGE_MAX_CHARS,
     RESEARCH_PROTOCOL_BENCH_EVIDENCE_SHORT_LABEL_WORD_CHARS,
+    RESEARCH_PROTOCOL_BENCH_FETCH_MIN_CHARS,
 )
 from metaculus_bot.research.agentic.tool_backends import _sentence_passages
 from metaculus_bot.research.agentic.types import ToolOutcome
@@ -22,6 +23,7 @@ _TRACKER_PARAM_PREFIXES = ("utm_",)
 _TRACKER_PARAM_NAMES = frozenset({"gclid", "fbclid", "mc_cid", "mc_eid", "ref", "ref_src", "igshid", "spm"})
 _METHOD_TO_TIER: dict[str, str] = {
     "document": "fetched",
+    "download": "fetched",
     "rendered": "fetched",
     "plain": "fetched",
     "impersonate": "fetched",
@@ -86,6 +88,38 @@ def _surfaced_urls(arguments: dict[str, Any], outcome: ToolOutcome) -> list[str]
     return urls
 
 
+_LOADING_SECTION = re.compile(
+    r"^(?:[^\n.\d]{1,80}\.?\n)?(?:Cargando|Loading)(?:…|\.\.\.)$", re.MULTILINE | re.IGNORECASE
+)
+_NAVIGATION_LINE = re.compile(
+    r"(?:[^\W\d_]{1,30}(?:\s+[^\W\d_]{1,30}){0,3}|"
+    r"(?:An official website of the United States|Federal government websites often end|"
+    r"The https:// ensures|A \.gov website belongs|A lock .* or https:// means).*|"
+    r"[-* ]*\[.*?\]\(.*?\))",
+    re.IGNORECASE,
+)
+
+
+def _substantive_fetch(url: str, outcome: ToolOutcome) -> bool:
+    if outcome.method == "download":
+        return bool(outcome.local_file)
+    body = outcome.content_markdown
+    if outcome.method == "derived_api":
+        # A route-specific payload can come from a different page loaded during rendering.
+        lead, _, data = body.partition("\n\n")
+        for endpoint in _iter_normalized_urls(lead):
+            path = urlsplit(endpoint).path
+            if path.endswith("/_payload.json") and path.removesuffix("/_payload.json") != urlsplit(url).path:
+                return False
+        if data:
+            body = data
+    body = _LOADING_SECTION.sub("", body)
+    chars = sum(
+        len("".join(line.split())) for line in body.splitlines() if not _NAVIGATION_LINE.fullmatch(line.strip())
+    )
+    return chars >= RESEARCH_PROTOCOL_BENCH_FETCH_MIN_CHARS
+
+
 def tier_updates(tool_name: str, arguments: dict[str, Any], outcome: ToolOutcome) -> dict[str, str]:
     if tool_name in INTERNAL_TOOL_NAMES or outcome.status != "ok":
         return {}
@@ -97,7 +131,7 @@ def tier_updates(tool_name: str, arguments: dict[str, Any], outcome: ToolOutcome
         if tool_name not in {"fetch", "read_document"} or not isinstance(requested, str):
             return {}
         url = normalize_url(requested)
-        return {url: tier} if url else {}
+        return {url: tier} if url and _substantive_fetch(url, outcome) else {}
     return dict.fromkeys(_surfaced_urls(arguments, outcome), tier)
 
 

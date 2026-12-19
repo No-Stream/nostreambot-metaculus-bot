@@ -114,9 +114,8 @@ def internal_tool_schemas() -> list[dict[str, Any]]:
             "dry_run_forecast": {
                 "type": "object",
                 "description": (
-                    "Your private dry-run forecast in the STRUCTURED FORECAST block "
-                    "(same shape as the template: question_type + posterior_prob / option_probs / "
-                    "declared_percentiles). The dry-run forecast is logged and removed before other forecasters read the transcript."
+                    "Use the question_type and forecast fields in the brief's Private tool fields section. "
+                    "The forecast is logged and removed before other forecasters read the transcript."
                 ),
                 "additionalProperties": True,
             },

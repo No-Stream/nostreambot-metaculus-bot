@@ -12,6 +12,7 @@ from metaculus_bot.research.agentic import ladder_adapter, local_document
 from metaculus_bot.research.agentic.tool_backends import _exa_sourced_texts, _format_exa_results, _sentence_passages
 from metaculus_bot.research.agentic.types import SourcedText, ToolOutcome
 from metaculus_bot.research.known_api.adapters import KNOWN_API_METHOD
+from tests.backtest.test_research_rigor_protocol import SUPPLY_REPORT
 
 
 @pytest.fixture
@@ -392,6 +393,52 @@ class TestMarkPassages:
 
 
 class TestTiers:
+    def test_download_counts_once(self, url):
+        trace = Trace()
+        result = ToolOutcome(
+            method="download",
+            local_file="../inputs/data.csv",
+            content_markdown="Downloaded 24175558 bytes. Preview exceeds 5242880 bytes. Inspect with run_python.",
+        )
+        trace.observe("fetch", {"url": url}, result)
+        trace.observe("fetch", {"url": url + "#table"}, result)
+        assert trace.fetched == {url}
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            "  \n" * 300,
+            "Panama Canal Authority. Administration Building. Balboa, Ancon. Republic of Panama.\n"
+            + "Web Cameras\nVisit the Panama Canal\nEl Faro Magazine\n" * 6,
+            "The requested URL was rejected. Please consult with your administrator.\n"
+            "Your support ID is: <896585582047032685>\n[Go Back]",
+            "An official website of the United States government\nHere's how you know\nThe .gov means it's official.\n"
+            "Federal government websites often end in .gov or .mil. Before sharing sensitive information, "
+            "make sure you're on a federal government site.\nThe site is secure.\n"
+            "The https:// ensures that you are connecting to the official website and that any information "
+            "you provide is encrypted and transmitted securely.\nLoading actions...",
+            "Pronóstico de Caudales en Estaciones del Río Paraguay.\nCargando…\nCargando…\n"
+            "Pronóstico de Caudales en Estaciones del Río Paraná.\nCargando…\nCargando…\n"
+            "Este producto presenta el pronóstico de caudales del modelo MGB-IP, generado a través del proyecto: "
+            "Sistema Soporte para la Toma de Decisiones en la Cuenca del Plata SSTd.",
+        ],
+        ids=["blank", "menu", "firewall", "loading-actions", "loading-stations"],
+    )
+    @pytest.mark.parametrize("name", ["fetch", "read_document"])
+    def test_uninformative_content(self, name, body, url):
+        assert not tier_updates(name, {"url": url}, ToolOutcome(method="plain", content_markdown=body))
+
+    def test_report_before_loading_widget_counts(self, url):
+        result = ToolOutcome(method="rendered", content_markdown=SUPPLY_REPORT + "\nLoading...")
+        assert tier_updates("fetch", {"url": url}, result) == {url: "fetched"}
+
+    def test_page_payload_must_belong_to_requested_page(self, url):
+        result = ToolOutcome(
+            method="derived_api", content_markdown=f"[Data feed ({url}/_payload.json?v=2)]\n\n" + SUPPLY_REPORT
+        )
+        assert not tier_updates("fetch", {"url": url + "/other"}, result)
+        assert tier_updates("fetch", {"url": url}, result) == {url: "fetched"}
+
     @pytest.mark.parametrize("name", ["market_snapshot", "fred_series", "yahoo_history"])
     def test_only_distinct_successful_retrievals_count(self, name, url):
         trace = Trace()
@@ -399,8 +446,8 @@ class TestTiers:
         trace.observe(name, {}, api)
         assert not tier_updates(name, {}, api)
         assert not trace.fetched
-        trace.observe("fetch", {"url": url}, ToolOutcome(content_markdown="data", method="plain"))
-        read = ToolOutcome(content_markdown="report", method="document")
+        trace.observe("fetch", {"url": url}, ToolOutcome(content_markdown=SUPPLY_REPORT, method="plain"))
+        read = ToolOutcome(content_markdown=SUPPLY_REPORT, method="document")
         trace.observe("read_document", {"url": url + "#part"}, read)
         trace.observe("read_document", {"url": url + "/other"}, read)
         read.status = "error"
@@ -420,11 +467,13 @@ class TestTiers:
             "news",
         }
         for method in methods:
-            outcome = ToolOutcome(content_markdown="data", method=method)
+            outcome = ToolOutcome(content_markdown=SUPPLY_REPORT, method=method)
             assert method in UNTIERED_METHODS or url in tier_updates("fetch", {"url": url}, outcome)
 
     def test_requested_only(self, url):
-        outcome = ToolOutcome(content_markdown="https://other.test", links=["https://another.test"], method="plain")
+        outcome = ToolOutcome(
+            content_markdown=SUPPLY_REPORT + " https://other.test", links=["https://another.test"], method="plain"
+        )
         args = {"url": url + "/?utm_source=search#part", "ask": "https://ask.test"}
         assert tier_updates("fetch", args, outcome) == {url: "fetched"}
         outcome.status = "blocked"

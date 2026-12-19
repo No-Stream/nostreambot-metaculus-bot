@@ -54,10 +54,10 @@ efficiently:
 
 STEP 1 — PRIVATE DRY RUN, THEN set_research_plan. Read the question, its
 resolution criteria and fine print, and the briefing (research bundle) below.
-Privately walk through how you would forecast it using the forecasting
-template (provided). This reasoning stays PRIVATE — do not emit it as
-findings. Then call set_research_plan to register three things: (1) your
-dry-run forecast as the template's STRUCTURED FORECAST block (logged to
+Privately work out your forecast from the briefing alone. Keep this reasoning
+out of your findings. Then call set_research_plan to register three things:
+(1) your estimate in dry_run_forecast, a JSON object with the fields listed
+under "Private tool fields" for this question (logged to
 measure what research changed, and removed before the other forecasters
 read), (2) the 3-5 sensitive assumptions that would most
 move that forecast if wrong, and (3) a ranked list of research gaps. Build the
@@ -189,10 +189,10 @@ Most questions need little; a few need a lot. Spend accordingly.
     - a plan gap is missing from the accounting;
     - you made fewer external tool calls than you have plan gaps (research each
       gap at least once);
-    - the fetch floor is unmet — neither did your top-ranked gaps' accounting
-      cite a fetch/read_document action, nor did the run reach at least two
-      fetches/reads total. Snippet-only research does not clear this floor;
-      pull a primary source on the load-bearing gaps.
+    - you have not retrieved substantive content with fetch or read_document
+      from two distinct URLs. One successful URL suffices if actions_taken
+      for each of your first two gaps (or your only gap) cites a fetch or
+      read_document action. Downloads count. Search snippets do not.
   A forced deadline conclusion is exempt from the floor — but do not coast to
   the deadline to dodge it; the floor is what "done" looks like, not a toll.
   If the briefing already covers a gap and your dry run surfaced no unverified

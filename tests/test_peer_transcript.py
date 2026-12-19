@@ -308,3 +308,55 @@ def test_conditional_magnitude_does_not_hide_a_personal_tail_assignment():
     peer = render_peer_transcript([{"role": "assistant", "content": text}])
     assert "2.31%" not in peer
     assert "a few percent" not in peer
+
+
+@pytest.mark.parametrize(
+    ("answer", "private_value"),
+    [
+        ("My forecast, as given earlier, is ≤9: 0.80, 10 or 11: 0.07, 12 or 13: 0.07.", "0.80"),
+        ("My current prediction, after checking the filings, is 0.71.", "0.71"),
+        ("I put the chance of Yes at roughly one in seven.", "one in seven"),
+        ("After checking the live page and recent events, I am at about 8%.", "8%"),
+        ("I'm at about 8%.", "8%"),
+        ("My odds are roughly 1:11.", "1:11"),
+        ("That is odds of roughly 1:11.", "1:11"),
+        ("Odds of one in seven.", "one in seven"),
+        ("Roughly 8 out of 100 times, this setup ends with the dataset at 2,500 or more by Jan 10.", "8 out of 100"),
+        ("My starting base rate was roughly 40%.", "40%"),
+        ("My prior base rate was about 70\u201375%, given November's tempo.", "70\u201375%"),
+        ("My base rate for a first flight in a 12-day window with no announced date is about 1%.", "1%"),
+        ("After the research I am moving to about 80%, because the vote passed.", "80%"),
+        ("**Calibration:** My base rate from the run-rate was about 10%.", "10%"),
+        ("I put the median near 196, with a 5\u201395% range of about 168 to 224.", "196"),
+        (
+            "My estimate is a central minimum near \u221253 °C, with a lower tail reaching the low \u221260s.",
+            "\u221253",
+        ),
+        ("My rough estimate is about a 10\u201315% chance of an update before resolution.", "10\u201315%"),
+        ("I estimate a 6% probability that the ACP reduces combined daily slots with effect before 2027.", "6%"),
+        ("My forecast is that neither city has service on December 31.", "neither city"),
+    ],
+)
+def test_personal_prose_forecasts_are_withheld(answer, private_value):
+    observed = 'Its "Dead and missing by year" chart shows 2026 = 2,325 (the 3 November snapshot had 2,045).'
+    peer = render_peer_transcript([{"role": "assistant", "content": f"{answer} {observed}"}])
+    assert private_value not in peer
+    assert observed in peer
+
+
+@pytest.mark.parametrize(
+    "evidence",
+    [
+        "The poll shows 40%.",
+        "8 out of 100 patients recovered.",
+        "The event occurred 8 out of 100 times in the trial.",
+        "The bookmaker quoted odds of roughly 1:11.",
+        "My estimate is based on a poll showing 40% support.",
+        "I am looking at a poll showing 40% support.",
+        'The analyst wrote: "I put the chance of Yes at roughly one in seven."',
+        "Adding only the three Mediterranean routes gives **2,034**, or **81.4% of 2,500**.",
+        "The combined allocation is 34 slots.",
+    ],
+)
+def test_observed_numbers_remain_visible(evidence):
+    assert evidence in render_peer_transcript([{"role": "assistant", "content": evidence}])

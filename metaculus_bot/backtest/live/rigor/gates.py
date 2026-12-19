@@ -44,7 +44,7 @@ def coerce_planned_gaps(raw: Any, *, max_gaps: int) -> tuple[list[PlannedGap], l
     return gaps, issues
 
 
-_FETCH_ACTION_RE = re.compile(r"\b(?:fetch(?:ed|es|ing)|read(?:s|ing|_document)?)\b", re.IGNORECASE)
+_FETCH_ACTION_RE = re.compile(r"(?<!not )\b(?:fetch(?:ed|es|ing)?|read(?:s|ing|_document)?)\b", re.IGNORECASE)
 
 
 def _coerce_gap_accounting(raw_accounting: Any) -> list[GapAccountingEntry]:

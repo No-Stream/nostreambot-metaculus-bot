@@ -14,6 +14,12 @@ from metaculus_bot.research.image_assets import ImageView
 from metaculus_bot.research.workspace import PythonWorkspace, workspace
 from tests.agentic_fakes import FakeLlm, FakeResponse, FakeToolCall, loop_config, response, tool_call, tool_spec
 
+SUPPLY_REPORT = (
+    "Supply rose. Manufacturers shipped 320 units during November, compared with 275 in October. "
+    "The monthly production survey covers all factories in the region and excludes imports. "
+    "Two factories resumed operations after maintenance and accounted for the full increase."
+)
+
 
 def batch(*calls: FakeToolCall) -> FakeResponse:
     return response(tool_calls=list(calls))
@@ -57,7 +63,7 @@ async def run(
 class TestRigorLoop:
     @pytest.fixture
     def handler(self) -> AsyncMock:
-        return AsyncMock(return_value=ToolOutcome(content_markdown="Supply rose.", method="plain"))
+        return AsyncMock(return_value=ToolOutcome(content_markdown=SUPPLY_REPORT, method="plain"))
 
     async def test_run_python_schema_explains_citable_inputs(self, handler: AsyncMock) -> None:
         protocol = RigorProtocol()
@@ -217,7 +223,7 @@ class TestRigorLoop:
 
     @pytest.mark.parametrize(("method", "accepted"), [("plain", True), ("blocked", False)])
     async def test_fetch_citation_needs_one_success(self, handler: AsyncMock, method: str, accepted: bool) -> None:
-        handler.return_value = ToolOutcome(content_markdown="page", method=method)
+        handler.return_value = ToolOutcome(content_markdown=SUPPLY_REPORT, method=method)
         accounting = [{"gap_id": "gap_supply", "actions_taken": "Fetched report"}]
         llm = FakeLlm(
             [

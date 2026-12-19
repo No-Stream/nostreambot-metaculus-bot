@@ -1762,6 +1762,20 @@ The smoke run added question 46524 to `RESEARCH_PROTOCOL_BENCH_NOWCAST_QIDS` bec
 2,325 against a threshold of 2,500 with 13 days left. The two-character minimum for evidence keeps short numeric
 results such as 42 citable while leaving list markers and isolated characters unnumbered.
 
+The 2026-12-19 trace reviews added six questions to the nowcast sensitivity analysis.
+
+- 46433. Argentina's Senate passed the amended bill during the December 17–18 session.
+- 46891. Lavrov arrived in Miami on December 13, meeting the Florida visit criterion.
+- 47016. The Paraguay River reached 8.07 m on December 19, far above the displayed upper bound of 4.205 m.
+- 47022. Kuwait attributed the December 14 attacks to Iran that day and repeated the accusation on December 16.
+- 47025. The CDC listed a new chikungunya notice for Cuba dated December 10.
+- 47087. The FDA issued its complete response letter on December 18.
+
+Both arms use `RESEARCH_PROTOCOL_BENCH_FETCH_MIN_CHARS` for distinct fetches. After removing navigation and
+whitespace, the December 19 firewall page had 106 characters and the Panama Canal menu had 74. The threshold
+of 200 kept the Summit weather observations (230 characters). Successful file downloads count even when
+the tool cannot preview them. A page-specific JSON payload for another route does not count.
+
 `RESEARCH_PROTOCOL_BENCH_BRIEFING_USD_ASSUMED` uses the mean per-question spend of production telemetry roles other
 than `forecaster:*` and `gap_fill_v2_driver`. The free `make cost_report` read on 2026-12-18 covered the 30-day
 window from 2026-11-18 through 2026-12-18 and 243 questions. Those roles totaled $61.6147, giving $0.253558436214

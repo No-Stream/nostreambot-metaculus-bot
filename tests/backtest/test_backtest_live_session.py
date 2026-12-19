@@ -1,6 +1,7 @@
 import json
 import time
 from pathlib import Path
+from typing import Any, cast
 from unittest.mock import AsyncMock, Mock
 
 import openai
@@ -71,6 +72,79 @@ class TestLiveSession:
         for file in ("tool_events.jsonl", "summary.json", "peer_inputs.json", "trace.md"):
             assert (tmp_path / file).is_file()
 
+    async def test_session_usage_totals_are_split_by_phase(self, run):
+        def paid(content, *, prompt, completion, reasoning, cached, cache_write, cost, tool_calls=None):
+            result = response(content, tool_calls)
+            cast(Any, result).usage = Usage(
+                cost=cost,
+                prompt_tokens=prompt,
+                completion_tokens=completion,
+                prompt_tokens_details={"cached_tokens": cached, "cache_write_tokens": cache_write},
+                completion_tokens_details={"reasoning_tokens": reasoning},
+            )
+            return result
+
+        result = await run(
+            [
+                paid(
+                    "",
+                    tool_calls=[prior_call()],
+                    prompt=10,
+                    completion=5,
+                    reasoning=2,
+                    cached=1,
+                    cache_write=3,
+                    cost=0.1,
+                ),
+                paid(
+                    "report",
+                    prompt=8,
+                    completion=8,
+                    reasoning=3,
+                    cached=2,
+                    cache_write=4,
+                    cost=0.2,
+                ),
+                paid(
+                    first_reply("binary", "final"),
+                    prompt=20,
+                    completion=10,
+                    reasoning=4,
+                    cached=3,
+                    cache_write=5,
+                    cost=0.3,
+                ),
+            ]
+        )
+
+        assert result.final_row.prompt_tokens == 38
+        assert result.final_row.completion_tokens == 23
+        assert result.final_row.reasoning_tokens == 9
+        assert result.final_row.cached_tokens == 6
+        assert result.final_row.cache_write_tokens == 12
+        assert result.final_row.usage == {
+            "research": {
+                "calls": 2,
+                "prompt_tokens": 18,
+                "completion_tokens": 13,
+                "reasoning_tokens": 5,
+                "cached_tokens": 3,
+                "cache_write_tokens": 7,
+                "cost_usd": pytest.approx(0.3),
+            },
+            "continuation": {
+                "calls": 1,
+                "prompt_tokens": 20,
+                "completion_tokens": 10,
+                "reasoning_tokens": 4,
+                "cached_tokens": 3,
+                "cache_write_tokens": 5,
+                "cost_usd": pytest.approx(0.3),
+            },
+        }
+        assert result.pre_row.reasoning_tokens == 0
+        assert result.pre_row.usage is None
+
     async def test_pre_key(self, run, monkeypatch):
         monkeypatch.setattr("metaculus_bot.backtest.live.session.Trace.key_alias", lambda self: "donated")
         result = await run([batch(prior_call()), response("report"), response(first_reply("binary", "final"))])
@@ -108,7 +182,18 @@ class TestLiveSession:
         ]
         monkeypatch.setenv(EXA_API_KEY_ENV, "test")
         monkeypatch.setattr(agentic_tools, "_call_exa_search", AsyncMock(return_value=results))
-        read = AsyncMock(return_value=ToolOutcome(content_markdown="local", method="plain"))
+        read = AsyncMock(
+            return_value=ToolOutcome(
+                content_markdown=(
+                    "The archive records three measurements from separate collection dates. "
+                    "Each entry includes the station identifier, observation time, and the measured value. "
+                    "The report compares those values with the prior quarter and notes where the collection "
+                    "method changed. The source also documents the instrument used and the quality checks "
+                    "applied before publication. These details let readers interpret the measurements in context."
+                ),
+                method="plain",
+            )
+        )
         tools = [
             tool_spec("search_web", agentic_tools.search_web),
             tool_spec("fetch", read),

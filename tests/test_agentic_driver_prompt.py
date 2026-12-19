@@ -1,17 +1,20 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from unittest.mock import patch
 
 import pytest
+from forecasting_tools.data_models.questions import DateQuestion
 
-from metaculus_bot.numeric.utils import bound_messages
+from metaculus_bot.numeric.date_axis import as_epoch_question
+from metaculus_bot.numeric.utils import bound_messages, pmf_bound_messages
+from metaculus_bot.prompts import date_prompt, numeric_prompt, pmf_prompt
 from metaculus_bot.research.agentic.driver_prompt import build_user_brief
 from metaculus_bot.research.agentic.loop import _parse_dry_run_forecast, _summarize_dry_run
 from metaculus_bot.structured_output_schema import (
     DateStructured,
     NumericStructured,
     PmfStructured,
+    extract_json_block_candidates,
     parse_structured_block,
 )
 from tests.pipeline_test_helpers import (
@@ -19,69 +22,63 @@ from tests.pipeline_test_helpers import (
     make_real_date_question,
     make_real_numeric_question,
     metaculus_url,
-    on_mantic,
 )
 
 
-class TestDryRunTemplateSchema:
+class TestResearchBrief:
     @pytest.mark.parametrize(
-        ("question_factory", "args"),
-        [(make_count_question, (12,)), (make_real_date_question, ())],
-        ids=["discrete", "date"],
-    )
-    def test_mantic_per_bin_question_brief_contains_final_pmf_schema(self, question_factory, args) -> None:
-        question = question_factory(*args)
-        if question_factory is make_real_date_question:
-            question = on_mantic(question)
-        else:
-            question = question.model_copy(
+        "question",
+        [
+            make_count_question(12).model_copy(
                 update={
                     "open_time": datetime(2026, 1, 1, tzinfo=UTC),
-                    "close_time": datetime(2026, 12, 31, tzinfo=UTC),
                     "scheduled_resolution_time": datetime(2026, 12, 31, tzinfo=UTC),
                 }
-            )
+            ),
+            make_real_date_question(),
+        ],
+        ids=["discrete", "date"],
+    )
+    def test_private_bin_labels_match_the_final_forecast_grid(self, question) -> None:
         brief = build_user_brief(question, "research")
-
-        block = parse_structured_block(brief, "pmf")
+        view = as_epoch_question(question) if isinstance(question, DateQuestion) else question
+        upper, lower = pmf_bound_messages(view)
+        block = parse_structured_block(pmf_prompt(view, "research", lower, upper), "pmf")
 
         assert isinstance(block, PmfStructured)
         assert block.bin_probs
+        assert all(key in brief for key in block.bin_probs)
+        assert not extract_json_block_candidates(brief)
 
     @pytest.mark.parametrize(
-        ("question", "qtype", "structured_type"),
+        ("question", "prompt", "qtype"),
         [
+            (make_real_numeric_question(open_lower_bound=True, open_upper_bound=True), numeric_prompt, "numeric"),
             (
-                make_real_numeric_question(open_lower_bound=True, open_upper_bound=True),
-                "numeric",
-                NumericStructured,
-            ),
-            (
-                make_real_date_question(
-                    lower_bound=datetime(2026, 9, 8, tzinfo=UTC),
-                    upper_bound=datetime(2026, 9, 20, tzinfo=UTC),
-                    open_lower_bound=True,
-                    open_upper_bound=True,
-                ).model_copy(update={"page_url": metaculus_url(4001)}),
+                make_real_date_question(open_lower_bound=True, open_upper_bound=True).model_copy(
+                    update={"page_url": metaculus_url(4001)}
+                ),
+                date_prompt,
                 "date",
-                DateStructured,
             ),
         ],
         ids=["numeric", "date"],
     )
-    def test_open_bound_metaculus_brief_contains_final_tail_fields(self, question, qtype, structured_type) -> None:
-        with patch(
-            "metaculus_bot.research.agentic.driver_prompt.bound_messages", wraps=bound_messages
-        ) as bound_messages_spy:
-            brief = build_user_brief(question, "research")
+    def test_private_tail_fields_match_the_open_bounds_of_the_final_forecast(self, question, prompt, qtype) -> None:
+        brief = build_user_brief(question, "research")
+        view = as_epoch_question(question) if isinstance(question, DateQuestion) else question
+        upper, lower = bound_messages(view, stated_tail_fields=True)
+        block = parse_structured_block(prompt(view, "research", lower, upper), qtype)
 
-        block = parse_structured_block(brief, qtype)
-
-        assert bound_messages_spy.call_args.kwargs["stated_tail_fields"] is True
-        assert isinstance(block, structured_type)
         assert isinstance(block, (NumericStructured, DateStructured))
         assert block.prob_below_lower_bound is not None
         assert block.prob_above_upper_bound is not None
+        closed = question.model_copy(update={"open_lower_bound": False, "open_upper_bound": False})
+        closed_brief = build_user_brief(closed, "research")
+        for field in ("prob_below_lower_bound", "prob_above_upper_bound"):
+            assert field in brief
+            assert field not in closed_brief
+        assert not extract_json_block_candidates(brief)
 
 
 class TestPmfDryRunParsing:

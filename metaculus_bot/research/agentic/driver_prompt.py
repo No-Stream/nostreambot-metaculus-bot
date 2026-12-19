@@ -1,35 +1,37 @@
+from textwrap import dedent
+
 from forecasting_tools import BinaryQuestion, MultipleChoiceQuestion, NumericQuestion
 from forecasting_tools.data_models.questions import DateQuestion
 
 from metaculus_bot.numeric.config import elicit_per_bin
-from metaculus_bot.numeric.date_axis import as_epoch_question, format_epoch
-from metaculus_bot.numeric.utils import bound_messages, nominal_bounds, pmf_bound_messages
+from metaculus_bot.numeric.date_axis import as_epoch_question
+from metaculus_bot.numeric.pmf_grid import pmf_grid
+from metaculus_bot.numeric.utils import _displayed_bounds
 from metaculus_bot.prompts import (
+    _COUNT_IN_PERIOD_REFERENCE_CLASS,
+    _MARKET_READING_RULES,
+    _NULL_RESULT_READING,
+    _SOURCE_PROVENANCE_LADDER,
+    _STANDARD_PERCENTILES_DECIMAL_CSV,
     MARKET_SNAPSHOT_SECTION_HEADER,
     _forecasting_window_str,
-    binary_prompt,
-    date_prompt,
-    multiple_choice_prompt,
-    numeric_prompt,
-    pmf_prompt,
+    _pmf_grid_clause,
+    _resolution_metric_echo_bullets,
+    _scoring_grid_clause,
 )
 
 SupportedQuestion = BinaryQuestion | MultipleChoiceQuestion | NumericQuestion | DateQuestion
 
-# Carries the market header so the skeleton keeps the market clause; why not the anchor header: docs/agentic_gap_fill.md.
-_TEMPLATE_RESEARCH_PLACEHOLDER = (
-    "[research placeholder — the actual briefing is in the 'Current briefing' section of this message]"
-    f"\n\n{MARKET_SNAPSHOT_SECTION_HEADER}\n"
-    "[snapshot placeholder — the real snapshot, if this question has one, is in that same section]"
+_PRIVATE_OPENING_RULE = (
+    "On your first turn, submit your initial estimate from the briefing alone through private_forecast. "
+    "You can make your first research calls in the same turn. Organize the investigation however you find useful."
 )
 
 
 def build_system_prompt(today: str) -> str:
     return f"""Today is {today} UTC. Research this question to help yourself and your colleagues make the best possible forecasts.
 
-First, use the forecasting template to make a private forecast from the briefing alone. Submit it through
-private_forecast on your first turn. You can make your first research calls in the same turn. You will use
-the same template again when asked for your final forecast. Organize the investigation however you find useful.
+{_PRIVATE_OPENING_RULE}
 
 Follow the resolution rules. Investigate what could change your answer. Check the original source when the
 rule or current reading is uncertain. Challenge the briefing and weigh imperfect evidence according to how
@@ -55,69 +57,72 @@ def _question_header(question: SupportedQuestion) -> str:
     if isinstance(question, MultipleChoiceQuestion):
         options = ", ".join(question.options)
         return f"{question.question_text}\n\nType: multiple choice\nOptions: {options}"
-    lower_kind = "open" if question.open_lower_bound else "closed"
-    upper_kind = "open" if question.open_upper_bound else "closed"
     if isinstance(question, DateQuestion):
         view = as_epoch_question(question)
-        nom_upper, nom_lower = nominal_bounds(view)
-        return (
-            f"{question.question_text}\n\n"
-            f"Type: date (UTC)\n"
-            f"Displayed range: [{format_epoch(nom_lower, view.date_granularity)}, "
-            f"{format_epoch(nom_upper, view.date_granularity)}] "
-            f"(lower bound {lower_kind}, upper bound {upper_kind})"
-        )
-    nom_upper, nom_lower = nominal_bounds(question)
-    unit = question.unit_of_measure or "unspecified (assume unitless)"
+        kind = "date (UTC)"
+    else:
+        view = question
+        kind = f"numeric\nUnits: {question.unit_of_measure or 'unspecified (assume unitless)'}"
+    upper, lower = _displayed_bounds(view)
+    lower_kind = "open" if question.open_lower_bound else "closed"
+    upper_kind = "open" if question.open_upper_bound else "closed"
     return (
-        f"{question.question_text}\n\n"
-        f"Type: numeric\n"
-        f"Units: {unit}\n"
-        f"Displayed range: [{nom_lower}, {nom_upper}] "
-        f"(lower bound {lower_kind}, upper bound {upper_kind})"
+        f"{question.question_text}\n\nType: {kind}\n"
+        f"Displayed range: [{lower}, {upper}]\n"
+        f"The lower bound is {lower_kind}. The upper bound is {upper_kind}. "
+        f"Only a closed bound limits the outcome."
     )
 
 
-def _template_skeleton(question: SupportedQuestion) -> str:
-    """The forecasters' real per-qtype prompt with only the research slot placeholdered.
-
-    Numeric/MC skeletons carry real units, bounds, bound-open/closed notes, and
-    options — required for a meaningful dry run.
-    """
+def _private_tool_fields(question: SupportedQuestion) -> str:
+    """Identify the private tool's question-specific keys without giving a sample answer."""
     if isinstance(question, BinaryQuestion):
-        return binary_prompt(question, _TEMPLATE_RESEARCH_PLACEHOLDER)
+        return "question_type=binary, posterior_prob (probability of YES)"
     if isinstance(question, MultipleChoiceQuestion):
-        return multiple_choice_prompt(question, _TEMPLATE_RESEARCH_PLACEHOLDER)
-    if isinstance(question, DateQuestion):
-        view = as_epoch_question(question)
-        if elicit_per_bin(view):
-            upper_bound_message, lower_bound_message = pmf_bound_messages(view)
-            return pmf_prompt(view, _TEMPLATE_RESEARCH_PLACEHOLDER, lower_bound_message, upper_bound_message)
-        upper_bound_message, lower_bound_message = bound_messages(view, stated_tail_fields=True)
-        return date_prompt(view, _TEMPLATE_RESEARCH_PLACEHOLDER, lower_bound_message, upper_bound_message)
-    if elicit_per_bin(question):
-        upper_bound_message, lower_bound_message = pmf_bound_messages(question)
-        return pmf_prompt(question, _TEMPLATE_RESEARCH_PLACEHOLDER, lower_bound_message, upper_bound_message)
-    upper_bound_message, lower_bound_message = bound_messages(question, stated_tail_fields=True)
-    return numeric_prompt(question, _TEMPLATE_RESEARCH_PLACEHOLDER, lower_bound_message, upper_bound_message)
+        return "question_type=multiple_choice, option_probs keyed by the exact options above"
+    view = as_epoch_question(question) if isinstance(question, DateQuestion) else question
+    if elicit_per_bin(view):
+        grid = pmf_grid(view)
+        return f"{_pmf_grid_clause(view, grid)}\nquestion_type=pmf, bin_probs keyed by {', '.join(grid.keys)}"
+    kind = "date" if isinstance(question, DateQuestion) else "numeric"
+    fields = [f"question_type={kind}", f"declared_percentiles keyed by {_STANDARD_PERCENTILES_DECIMAL_CSV}"]
+    if question.open_lower_bound:
+        fields.append("prob_below_lower_bound")
+    if question.open_upper_bound:
+        fields.append("prob_above_upper_bound")
+    return f"{_scoring_grid_clause(view)}\n{'; '.join(fields)}".lstrip()
 
 
-def build_user_brief(question: SupportedQuestion, bundle_markdown: str) -> str:
-    """Assemble the frozen-prefix user brief (prompts doc §2 ordering)."""
+def _template_skeleton(question: SupportedQuestion) -> str:
+    """Render the question and evidence guidance shared with the forecasters."""
+    guidance = [_SOURCE_PROVENANCE_LADDER, _NULL_RESULT_READING, _COUNT_IN_PERIOD_REFERENCE_CLASS]
+    if isinstance(question, BinaryQuestion):
+        guidance.append(_resolution_metric_echo_bullets("binary"))
+    elif isinstance(question, NumericQuestion):
+        guidance.append(_resolution_metric_echo_bullets("numeric"))
+    evidence_rules = "\n".join(dedent(rule).strip() for rule in guidance)
     return (
         f"## Question\n"
         f"{_question_header(question)}\n\n"
+        f"## Background\n"
+        f"{question.background_info or '(none provided)'}\n\n"
         f"## Resolution criteria\n"
         f"{question.resolution_criteria or '(none provided)'}\n\n"
         f"## Fine print\n"
         f"{question.fine_print or '(none provided)'}\n\n"
         f"## Forecasting window\n"
         f"{_forecasting_window_str(question)}\n\n"
-        f"## The forecasting template (for your private dry run now; you receive it again to forecast after research)\n"
-        f"{_template_skeleton(question)}\n\n"
-        f"## Current briefing (research bundle)\n"
-        f"{bundle_markdown}"
+        f"## Private tool fields\n"
+        f"{_private_tool_fields(question)}\n\n"
+        f"## Evaluating evidence\n"
+        f"{evidence_rules}\n\n"
+        f"If the briefing includes `{MARKET_SNAPSHOT_SECTION_HEADER}`:\n{_MARKET_READING_RULES}"
     )
+
+
+def build_user_brief(question: SupportedQuestion, bundle_markdown: str) -> str:
+    """Keep the full forecast instructions for the private continuation."""
+    return f"{_template_skeleton(question)}\n\n## Current briefing (research bundle)\n{bundle_markdown}"
 
 
 __all__ = [

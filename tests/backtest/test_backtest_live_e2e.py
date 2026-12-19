@@ -30,7 +30,7 @@ from metaculus_bot.research.fetch_ladder import run_cache
 from metaculus_bot.research.workspace import workspace
 from tests.agentic_fakes import FakeLlm, response, tool_call, tool_spec
 from tests.backtest.backtest_fakes import _question, first_reply
-from tests.backtest.test_research_rigor_protocol import batch, conclude, fetch, plan
+from tests.backtest.test_research_rigor_protocol import SUPPLY_REPORT, batch, conclude, fetch, plan
 
 
 def _script(qtype, arm):
@@ -102,7 +102,7 @@ class TestLiveBench:
         async def page(url):
             assert not run_cache.source_read_for(url)
             record_llm_call_spend("digest", "personal", cost_usd=0.1, byok_upstream_usd=None)
-            return ToolOutcome(content_markdown="Supply rose.", method="plain")
+            return ToolOutcome(content_markdown=SUPPLY_REPORT, method="plain")
 
         async def python(code):
             ws = workspace.get()
