@@ -11,6 +11,7 @@ from metaculus_bot.backtest.live.leak_gate import LeakGate
 from metaculus_bot.backtest.live.session import LiveDeps, LiveOptions, run_session
 from metaculus_bot.constants import EXA_API_KEY_ENV
 from metaculus_bot.research.agentic import tools
+from metaculus_bot.research.agentic.tool_backends import _format_exa_results
 from metaculus_bot.research.agentic.types import ToolOutcome
 from tests.agentic_fakes import FakeLlm, response, tool_call, tool_spec
 from tests.backtest.backtest_fakes import _question, first_reply
@@ -160,3 +161,25 @@ class TestNewsAndImages:
         read = AsyncMock(return_value=ToolOutcome(content_markdown="chart"))
         await gate.wrap(tool_spec("view_image", read)).handler(images=[blocked, weather])
         read.assert_awaited_once_with(images=[weather])
+
+
+def test_blank_line_title_first_result_is_checked_as_a_whole():
+    title = "What will be the lowest temperature at Summit Greenland during December 2026?"
+    gate = LeakGate(title)
+    body = _format_exa_results(
+        [
+            {
+                "title": "What will be the lowest temperature at Summit Greenland\n\nduring December 2026?",
+                "url": "https://example.org/forecast",
+                "highlights": ["Forecast value 55"],
+            },
+            {
+                "title": "Station observations",
+                "url": "https://example.org/station",
+                "highlights": ["Measured value 42"],
+            },
+        ]
+    )
+    filtered = gate._search(ToolOutcome(content_markdown=body), "search", {})
+    assert "Forecast value 55" not in filtered
+    assert "Measured value 42" in filtered

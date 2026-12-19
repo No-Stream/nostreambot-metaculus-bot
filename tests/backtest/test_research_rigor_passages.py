@@ -429,3 +429,21 @@ class TestTiers:
         assert tier_updates("fetch", args, outcome) == {url: "fetched"}
         outcome.status = "blocked"
         assert not tier_updates("fetch", args, outcome)
+
+
+def test_search_blank_line_title_binds_each_passage():
+    results = [
+        {"title": "Earlier report", "url": "https://example.org/earlier", "highlights": ["Earlier observations."]},
+        {
+            "title": 'WastewaterSCAN: "📊 WWSCAN Weekly Data: \n\nRotavirus: Rotavirus is in the \u2018High\u2019 category nationally" — deer.social',
+            "url": "https://deer.social/post/weekly",
+            "highlights": ["Weekly rotavirus observations."],
+        },
+    ]
+    body = _format_exa_results(results)
+    outcome = ToolOutcome(content_markdown=body, sourced_texts=_exa_sourced_texts(results), method="search")
+    passages = passages_for("search_web", {}, outcome, workspace_sources={})
+    assert [(p.text, p.source_url) for p in passages] == [
+        ("Earlier observations.", "https://example.org/earlier"),
+        ("Weekly rotavirus observations.", "https://deer.social/post/weekly"),
+    ]

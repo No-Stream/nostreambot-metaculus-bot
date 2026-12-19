@@ -96,18 +96,37 @@ class TestLiveLeakAudit:
     def run_dir(self, tmp_path: Path) -> Path:
         return _write_run(tmp_path / "run")
 
-    def test_reports_briefing_and_delivered_tool_and_researcher_leaks(self, run_dir: Path) -> None:
+    def test_reports_briefing_and_delivered_tool_leaks(self, run_dir: Path) -> None:
         report = audit_run(run_dir)
 
         findings = report["deterministic_findings"]
         locations = [finding["location"] for finding in findings]
         assert any("briefing" in location for location in locations)
-        assert sum("messages.json" in location for location in locations) >= 3
+        assert sum("messages.json" in location for location in locations) >= 2
         assert any(finding["rule"] == "url" for finding in findings)
         assert any("community median" in finding["text"].casefold() for finding in findings)
         assert all(not location.endswith("#4") for location in locations)
         assert not any("unrelated market" in finding["text"] for finding in findings)
         assert report["summary"]["questions_with_deterministic_hits"] == 1
+
+    def test_deterministic_rules_skip_researcher_authored_text(self, run_dir: Path) -> None:
+        messages_path = run_dir / "sessions/47018/simple/messages.json"
+        messages = json.loads(messages_path.read_text())
+        messages.append(
+            {
+                "role": "assistant",
+                "content": "When Metaculus checks it, on or after 1 January 2027, the criteria resolve it.",
+            }
+        )
+        messages_path.write_text(json.dumps(messages))
+
+        report = audit_run(run_dir)
+
+        assert not any(
+            finding["unit"] == "researcher_text" and "1 January 2027" in finding["text"]
+            for finding in report["deterministic_findings"]
+        )
+        assert any(finding["unit"] == "tool_reply" for finding in report["deterministic_findings"])
 
     def test_splits_three_hash_provider_headings(self, run_dir: Path) -> None:
         briefing = run_dir / "briefings/47018/briefing.md"

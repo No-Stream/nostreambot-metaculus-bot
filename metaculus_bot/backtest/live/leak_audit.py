@@ -176,7 +176,7 @@ def _deterministic_units(run_dir: Path, entries: list[dict[str, Any]]) -> list[d
             for index, message in enumerate(messages):
                 role = message.get("role")
                 tool_name = message.get("name") or tool_names.get(message.get("tool_call_id", ""))
-                if role not in ("assistant", "tool") or tool_name in RESEARCH_LEAK_INTERNAL_TOOLS:
+                if role != "tool" or tool_name in RESEARCH_LEAK_INTERNAL_TOOLS:
                     continue
                 if role == "tool" and message.get("tool_call_id") in blocked_tool_ids:
                     continue
@@ -187,8 +187,8 @@ def _deterministic_units(run_dir: Path, entries: list[dict[str, Any]]) -> list[d
                             "question_id": qid,
                             "location": f"{messages_path.relative_to(run_dir).as_posix()}#{index}",
                             "text": text,
-                            "kind": "tool_reply" if role == "tool" else "researcher_text",
-                            "unit_rule": role == "tool",
+                            "kind": "tool_reply",
+                            "unit_rule": True,
                         }
                     )
         units.extend(_workspace_units(run_dir, qid, run_dir / "briefings" / str(qid)))
