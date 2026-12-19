@@ -14,7 +14,7 @@ import re
 import threading
 from collections import Counter
 from pathlib import Path
-from typing import Literal, TypedDict
+from typing import Literal, NotRequired, TypedDict
 
 from requests import Timeout as RequestsTimeout
 
@@ -36,6 +36,8 @@ class RunCause(TypedDict):
     attempted: int | None
     error_type: str
     http_status: int | None
+    question_id: NotRequired[int | None]
+    tool_errors: NotRequired[dict[str, list[str]]]
 
 
 class ModelCounts(TypedDict):
@@ -115,6 +117,9 @@ STATUS_ERROR_TYPES: frozenset[str] = frozenset(
         "timeout",
         "connection_error",
         "authentication_error",
+        "gap_fill_degraded",
+        "gap_fill_aborted",
+        "gap_fill_tool_failure",
         "provider_failure",
         "forecast_drop",
         "publish_failure",
@@ -128,6 +133,37 @@ STATUS_ERROR_TYPES: frozenset[str] = frozenset(
         "unknown",
     }
 )
+GAP_FILL_TOOLS = {
+    "run_python",
+    "search_news",
+    "search_web",
+    "fetch",
+    "read_document",
+    "view_image",
+    "fred_series",
+    "yahoo_history",
+    "market_snapshot",
+}
+GAP_FILL_ERRORS = {
+    "sqlite_cache_locked",
+    "timeout",
+    "error",
+    "TimeoutError",
+    "ReadTimeout",
+    "ConnectTimeout",
+    "ReadError",
+    "ConnectError",
+    "ConnectionError",
+    "ConnectionResetError",
+    "OperationalError",
+    "OSError",
+    "FileNotFoundError",
+    "RuntimeError",
+    "ValueError",
+    "TypeError",
+    "KeyError",
+    "HTTPStatusError",
+}
 STATUS_DROP_CAUSES: frozenset[str] = frozenset(
     {
         "timeout_wall_clock",
@@ -228,6 +264,7 @@ class RunStatus:
             self._attempted_by_component: Counter[tuple[str, CountUnit]] = Counter()
             self._expected: Counter[tuple[str, CountUnit, str, int | None]] = Counter()
             self._failures: Counter[tuple[str, CountUnit, str, int | None]] = Counter()
+            self._gap_fill: list[RunCause] = []
             self._models_attempted = 0
             self._models_succeeded = 0
             self._drop_causes: Counter[str] = Counter()
@@ -410,6 +447,42 @@ class RunStatus:
         with self._lock:
             self._failures[signature] += affected
 
+    def record_gap_fill(self, question_id: int | None, telemetry: dict, *, completed: bool, errors: int) -> None:
+        """Keep one cause per question, including non-alerting tool failures."""
+        failures = telemetry.get("tool_errors", {})
+        if not failures and not errors:
+            return
+        # Before tool-level telemetry, the loop stored the exception repr and admitted tool counts.
+        if (
+            "tool_errors" not in telemetry
+            and telemetry.get("error")
+            in ("OperationalError('database is locked')", "OperationalError('database table is locked')")
+            and telemetry.get("per_tool_counts", {}).get("yahoo_history")
+        ):
+            failures = {"yahoo_history": ["sqlite_cache_locked"]}
+        tool_errors: dict[str, list[str]] = {}
+        for tool, reasons in failures.items():
+            safe_tool = tool if tool in GAP_FILL_TOOLS else "unknown"
+            for reason in reasons:
+                safe_reason = reason if reason in GAP_FILL_ERRORS else "unknown"
+                tool_errors.setdefault(safe_tool, []).append(safe_reason)
+        error_type = "gap_fill_degraded" if completed else "gap_fill_aborted"
+        if completed and failures:
+            error_type = "gap_fill_tool_failure"
+        with self._lock:
+            self._gap_fill.append(
+                {
+                    "component": "gap_fill_v2",
+                    "unit": "alerts" if errors else "provider_calls",
+                    "affected": errors or 1,
+                    "attempted": None if errors else 1,
+                    "error_type": error_type,
+                    "http_status": None,
+                    "question_id": question_id,
+                    "tool_errors": tool_errors,
+                }
+            )
+
     def record_degradation_snapshot(self, snapshot: DegradationSnapshot) -> None:
         """Fill status gaps from the existing end-of-run counters without duplicating detail."""
         self._record_snapshot_cause(
@@ -417,11 +490,12 @@ class RunStatus:
             component="aggregation",
             error_type="aggregation_failure",
         )
-        self._record_snapshot_cause(
-            snapshot.gap_fill_v2_errors,
-            component="gap_fill_v2",
-            error_type="provider_failure",
-        )
+        with self._lock:
+            recorded = sum(item["affected"] for item in self._gap_fill if item["unit"] == "alerts")
+        if snapshot.gap_fill_v2_errors > recorded:
+            self._record_snapshot_cause(
+                snapshot.gap_fill_v2_errors - recorded, component="gap_fill_v2", error_type="gap_fill_degraded"
+            )
         self._record_snapshot_cause(
             snapshot.provider_degradation,
             component="provider_health",
@@ -542,6 +616,7 @@ class RunStatus:
                 )
                 if affected
             ]
+            causes.extend(self._gap_fill)
             expected: list[RunCause] = [
                 {
                     "component": component,

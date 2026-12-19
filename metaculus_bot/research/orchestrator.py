@@ -507,6 +507,14 @@ class ResearchOrchestrator:
             resolution_source_urls=resolution_source_urls,
         )
         self.gap_fill_v2_error_count += outcome.v2_errors
+        telemetry = (outcome.v2_payload or {}).get("telemetry") or {}
+        RUN_STATUS.record_gap_fill(
+            question.id_of_question,
+            telemetry,
+            completed=telemetry.get("stop_reason") in {"report", "briefing_only"}
+            and (outcome.v2_result is None or bool(outcome.v2_result.findings)),
+            errors=outcome.v2_errors,
+        )
         if outcome.budget_cut:
             self._record_research_budget_cut(question, fast_path=fast_path)
         return outcome.research, outcome.v2_payload, outcome.v2_result

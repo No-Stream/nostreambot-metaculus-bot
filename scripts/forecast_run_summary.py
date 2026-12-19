@@ -66,6 +66,9 @@ ERROR_LABELS = {
     "stale_data": "stale archive capture",
     "not_found": "not found",
     "http_error": "HTTP error",
+    "gap_fill_aborted": "aborted",
+    "gap_fill_degraded": "degraded",
+    "gap_fill_tool_failure": "report completed with a failed tool",
     "provider_failure": "provider failure",
     "publish_failure": "publication failure",
     "summary_error": "summary error",
@@ -73,6 +76,37 @@ ERROR_LABELS = {
     "time_budget": "limited time budget",
     "timeout": "timeout",
     "unknown": "unknown error",
+}
+GAP_FILL_TOOLS = {
+    "run_python",
+    "search_news",
+    "search_web",
+    "fetch",
+    "read_document",
+    "view_image",
+    "fred_series",
+    "yahoo_history",
+    "market_snapshot",
+}
+GAP_FILL_ERRORS = {
+    "sqlite_cache_locked",
+    "timeout",
+    "error",
+    "TimeoutError",
+    "ReadTimeout",
+    "ConnectTimeout",
+    "ReadError",
+    "ConnectError",
+    "ConnectionError",
+    "ConnectionResetError",
+    "OperationalError",
+    "OSError",
+    "FileNotFoundError",
+    "RuntimeError",
+    "ValueError",
+    "TypeError",
+    "KeyError",
+    "HTTPStatusError",
 }
 DROP_CAUSES = {
     "continuation_fallback",
@@ -105,6 +139,8 @@ class Cause:
     attempted: int | None
     error_type: str | None
     http_status: int | None
+    question_id: int | None = None
+    tool_errors: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -191,7 +227,16 @@ def _cause(value: object, index: int) -> Cause:
     )
     if affected is not None and attempted is not None and affected > attempted:
         _fail(f"{name}.affected exceeds attempted")
-    return Cause(component, unit, affected, attempted, error_type, http_status)
+    question_id = _count(entry.get("question_id"), f"{name}.question_id")
+    tool_errors = []
+    for tool, errors in _mapping(entry.get("tool_errors", {}), f"{name}.tool_errors").items():
+        if not isinstance(errors, list):
+            _fail(f"{name}.tool_errors values must be arrays")
+        for error in errors:
+            tool_errors.append(
+                (_safe_enum(tool, GAP_FILL_TOOLS, "unknown"), _safe_enum(error, GAP_FILL_ERRORS, "unknown"))
+            )
+    return Cause(component, unit, affected, attempted, error_type, http_status, question_id, tuple(tool_errors))
 
 
 def _models(value: object) -> Models:
@@ -320,7 +365,31 @@ def _cause_reason(cause: Cause) -> str:
     return f"{error_label or 'cause unknown'} (HTTP {cause.http_status})"
 
 
+def _cause_title(cause: Cause) -> str:
+    if cause.component != "gap_fill_v2":
+        return f"{COMPONENT_LABELS[cause.component]} {_cause_reason(cause)}"
+    if cause.error_type == "provider_failure":
+        return "gap-fill degraded"
+    title = f"gap-fill {_cause_reason(cause)}"
+    if cause.tool_errors:
+        tool, error = cause.tool_errors[0]
+        detail = (
+            "Yahoo Finance SQLite cache lock"
+            if (tool, error) == ("yahoo_history", "sqlite_cache_locked")
+            else f"{tool} {error}"
+        )
+        title += f" ({detail})"
+    return title
+
+
 def _cause_description(cause: Cause) -> str:
+    if cause.component == "gap_fill_v2":
+        if cause.question_id is not None or cause.tool_errors:
+            details = ", ".join(f"{tool} ({error})" for tool, error in cause.tool_errors)
+            label = f"question {_number(cause.question_id)}, gap-fill {_cause_reason(cause)}"
+            return f"{label}, {details}" if details else label
+        if cause.error_type == "provider_failure":
+            cause = replace(cause, error_type="gap_fill_degraded")
     component = COMPONENT_LABELS[cause.component]
     reason = _cause_reason(cause)
 
@@ -427,8 +496,16 @@ def _clean_title(status: RunStatus) -> str:
         title = "Published OK" if _publication_succeeded(status) else "Forecast run clean"
     if status.causes:
         cause = status.causes[0]
-        return f"{title}; {COMPONENT_LABELS[cause.component]} {_cause_reason(cause)}"
+        return f"{title}; {_cause_title(cause)}"
     return title
+
+
+def _primary_cause(status: RunStatus) -> Cause | None:
+    if status.outcome == "degraded":
+        for cause in status.causes:
+            if cause.error_type == "gap_fill_aborted":
+                return cause
+    return status.causes[0] if status.causes else None
 
 
 def _title(status: RunStatus) -> str:
@@ -439,19 +516,15 @@ def _title(status: RunStatus) -> str:
     publication_issue = _publication_issue(status)
     if publication_issue:
         return publication_issue
+    prefix = "Published OK" if _publication_succeeded(status) else "Degraded"
+    if status.outcome == "hard_failure":
+        prefix = "Failed"
+    cause = _primary_cause(status)
     model_issue = _model_issue(status)
-    if model_issue and (not status.causes or status.causes[0].component == "models"):
-        prefix = "Published OK" if _publication_succeeded(status) else "Degraded"
-        if status.outcome == "hard_failure":
-            prefix = "Failed"
+    if model_issue and (cause is None or cause.component == "models"):
         return f"{prefix}; {model_issue}"
-    if status.causes:
-        cause = status.causes[0]
-        if status.outcome == "degraded" and _publication_succeeded(status):
-            prefix = "Published OK"
-        else:
-            prefix = "Failed" if status.outcome == "hard_failure" else "Degraded"
-        return f"{prefix}; {COMPONENT_LABELS[cause.component]} {_cause_reason(cause)}"
+    if cause:
+        return f"{prefix}; {_cause_title(cause)}"
     if _publication_unknown(status):
         return "Degraded; publication status unknown"
     return "Forecast run failed" if status.outcome == "hard_failure" else "Run degraded"
@@ -466,10 +539,25 @@ def _summary(status: RunStatus | None, fallback: str | None) -> str:
     if status.outcome == "clean" and status.causes:
         outcome_title = "Clean under existing alert policy"
     lines = [f"### Forecast run: {outcome_title}"]
-    if status.causes:
-        lines.extend(f"- Cause: {_cause_description(cause)}." for cause in status.causes)
-    else:
+    publication = _publication_issue(status) or ("Published OK" if _publication_succeeded(status) else "Unconfirmed")
+    lines.append(f"- Publication: {publication}.")
+    if not status.causes:
         lines.append("- Cause: none recorded.")
+    research_recorded = False
+    for cause in status.causes:
+        research = cause.unit in {"lookups", "source_checks", "provider_calls"} or cause.component in {
+            "gap_fill_v1",
+            "gap_fill_v2",
+            "research",
+            "provider_health",
+            "summarizer",
+            "prediction_market",
+        }
+        research_recorded |= research
+        label = "Research" if research else "Cause"
+        lines.append(f"- {label}: {_cause_description(cause)}.")
+    if not research_recorded:
+        lines.append("- Research: no failures recorded.")
     if status.expected:
         lines.append("- Expected: " + "; ".join(_cause_description(item) for item in status.expected) + ".")
     lines.append(f"- {_models_line(status.models)}.")
@@ -482,8 +570,8 @@ def _annotation_message(status: RunStatus | None, fallback: str | None) -> str:
     if status is None:
         return fallback or "Forecast status evidence is unavailable."
     details: list[str] = []
-    if status.causes:
-        details.append(_cause_description(status.causes[0]))
+    if cause := _primary_cause(status):
+        details.append(_cause_description(cause))
     issue = _model_issue(status)
     if issue:
         details.append(issue)
