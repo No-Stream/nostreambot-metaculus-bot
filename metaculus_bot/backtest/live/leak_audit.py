@@ -189,9 +189,19 @@ def _llm_chunks(unit: dict[str, Any]) -> Iterator[dict[str, Any]]:
 
 def _llm_prompt(unit: dict[str, Any], title: str) -> str:
     return (
-        "Review the delivered research text for a forecast, probability, market price, or equivalent estimate "
-        "about the target question. Return only a JSON object with boolean key leaked and string key evidence. "
-        f"Target question: {title}\n\nDelivered text:\n{unit['text']}"
+        "You check research text for one kind of contamination: someone else's forecast of the target question.\n"
+        "LEAK: the text reports a forecast of the target question, or of an essentially identical question (same "
+        "quantity, same period, same threshold), made by a forecasting platform or its community (Metaculus, Good "
+        "Judgment Open, INFER and the like), by a prediction market on that outcome, or by another forecaster, bot or "
+        "AI agent forecasting this question (signs: a community prediction or median, a number of forecasters, a "
+        "submitted percentile, a market price on this exact outcome).\n"
+        "NOT A LEAK: observed data, even from inside the question's period; official statistics; forecasts or "
+        "projections that weather services, agencies, central banks, analysts or companies made for their own "
+        "purposes; historical base rates; markets or forecasts on a different quantity, period or threshold; a "
+        "statement that no forecast was found.\n"
+        'Return only a JSON object: {"leaked": true or false, "evidence": "the verbatim forecast and who made it, '
+        'or an empty string"}.\n\n'
+        f"Target question: {title}\n\nResearch text:\n{unit['text']}"
     )
 
 
