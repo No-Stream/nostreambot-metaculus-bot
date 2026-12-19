@@ -68,6 +68,9 @@ class BriefingSnapshot:
     provider_source_hit: bool = False
     provider_source_hits: list[dict[str, str]] = field(default_factory=list)
     providers_without_source_list: list[str] = field(default_factory=list)
+    gathered_date: str | None = None
+    resolution_source_urls: list[str] = field(default_factory=list)
+    resolution_image_urls: list[str] = field(default_factory=list)
 
     def flags(self) -> dict[str, Any]:
         return {
@@ -108,9 +111,13 @@ def _markets(briefing: Briefing) -> list[dict[str, Any]]:
             markets = provider.details.get("markets", [])
             if any("relation" in market for market in markets):
                 return [market for market in markets if market["relation"].startswith("same_quantity")]
+    return market_flags_from_text(briefing.research)
+
+
+def market_flags_from_text(research: str) -> list[dict[str, Any]]:
     flags = []
     header = []
-    for line in briefing.research.splitlines():
+    for line in research.splitlines():
         if not line.startswith("|"):
             header = []
             continue
@@ -335,8 +342,6 @@ def load_snapshot(directory: Path) -> BriefingSnapshot:
         if item["crop"] is not None:
             item["crop"] = tuple(item["crop"])
         images.append(ImageView(**item, png_bytes=(directory / "images" / f"{item['image_id']}.png").read_bytes()))
-    data.pop("resolution_source_urls")
-    data.pop("resolution_image_urls")
     return BriefingSnapshot(
         **data, images=images, workspace_dir=directory / "workspace", research=(directory / "briefing.md").read_text()
     )

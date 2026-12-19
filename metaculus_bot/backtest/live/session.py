@@ -54,6 +54,7 @@ class LiveOptions:
     effort: str
     budget_usd: float
     question_concurrency: int
+    briefing_source: str = "archive"
 
 
 @dataclass(frozen=True)

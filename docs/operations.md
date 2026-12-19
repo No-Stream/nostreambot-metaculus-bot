@@ -2246,7 +2246,29 @@ make backtest ARGS="live-plan --run-dir <dir> --experiment research_protocol --e
 `live-manifest` freezes the fetched question text, bounds, options and resolution fields alongside the archived
 question record. It refuses to replace an existing manifest. Its questions may be unresolved. `live-plan` reads the
 manifest and saved rows locally. It reports OpenRouter spend assumptions, remaining spend by question and the maximum
-counts for provider calls whose prices are not reported. Its dollar total does not price those provider calls.
+counts for provider calls whose prices are not reported. Its dollar total does not price those provider calls. The
+briefing source defaults to `archive`, which uses logged production research and costs zero. Use
+`--briefing-source live` to gather a fresh briefing. `--model haiku` or `--model sonnet` selects the researcher
+model.
+
+Before a paid run with archived briefings, prepare and review the redacted briefings:
+
+```bash
+make backtest ARGS="live-redact --run-dir <dir> --questions <question ids>"
+```
+
+Omit `--questions` to prepare the whole manifest. The command refuses to overwrite a snapshot or review.
+It writes a pending review and logs automatic line removals in `leak_gate.jsonl`. For each question, read
+`briefings/<qid>/briefing.md` in full and edit `briefings/<qid>/redaction_review.json`. Set `status` to `reviewed`,
+identify the `reviewer`, list exact lines to delete in `remove_lines`, and record `notes`. The file has this shape:
+
+```json
+{"status": "reviewed", "reviewer": "name", "remove_lines": [], "notes": ""}
+```
+
+An empty list is valid. A run refuses any question without a reviewed file or when a listed line does not occur
+exactly once. The runner checks every selected question before starting sessions. It saves the original review
+text in `review_input.md` and writes the delivered text to `briefing.md` for the audit and resume.
 
 After separate approval for that invocation, run the experiment with the quoted budget:
 
@@ -2257,14 +2279,17 @@ make backtest ARGS="live-run --run-dir <dir> --experiment research_protocol --ef
 The run uses production key routing and the per-invocation budget covers reported OpenRouter spend. AskNews, Exa and
 Gemini calls are counted by owner but have no price in the estimate. A later invocation needs its own approval and
 budget. The runner resumes saved briefings and completed arms from the run directory.
+The run records the selected model and refuses to change it after spending.
 
 #### Forecast leakage
 
-The bench omits the request for outside crowd odds from both web research prompts. Production keeps that request.
-The runner stops a question after the briefing if the fresh market snapshot lists any same-quantity market.
-The `excluded_market` row identifies the markets. Neither session runs, and the briefing still counts toward spend.
+Archive briefings retain only the original providers, with their gathering date. Production loop findings,
+workspace files and images are absent. The automatic filter removes lines matching the leak rules before review.
+Fresh briefings omit the request for outside crowd odds from both web research prompts. Production keeps it.
+If the selected briefing's market snapshot lists a same-quantity market, the runner records an `excluded_market`
+row identifying the markets and skips both sessions. Only fresh briefings count toward spend.
 
-For eligible questions, both arms use the same filter. It removes a provider section when a cited URL points to
+For eligible questions, both arms use the same filter. In fresh briefings it removes a provider section when a cited URL points to
 a forecasting site or a cited title repeats at least two distinct six-word sequences from the normalized question.
 It applies those rules to individual search results and whole pages and removes lines attributing forecasts to
 crowds or bots. The question, system prompt and briefing market snapshot are exempt. Related markets remain

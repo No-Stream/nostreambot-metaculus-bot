@@ -15,6 +15,7 @@ from metaculus_bot.backtest.live.manifest import build_prospective_manifest
 from metaculus_bot.backtest.live.resolutions import refresh_resolutions, score_stored_forecasts
 from metaculus_bot.backtest.live.runner import LiveDeps, LiveOptions, run_live
 from metaculus_bot.backtest.manifest import write_manifest
+from metaculus_bot.backtest.models import model_by_label
 from metaculus_bot.backtest.reply_scoring import STATUS_BRIEFING_DONE, STATUS_FORECAST_EXTRACTED, STATUS_SESSION_FAILED
 from metaculus_bot.backtest.run_dir import load_rows, read_run_meta
 from metaculus_bot.credit_telemetry import record_llm_call_spend, spend_owner
@@ -113,12 +114,97 @@ class TestLiveBench:
             return FakeLlm(_script(types[int(qid)], arm))
 
         return (
-            LiveOptions(RESEARCH_PROTOCOL, None, "high", 1000, 2),
+            LiveOptions(RESEARCH_PROTOCOL, None, "high", 1000, 2, briefing_source="live"),
             LiveDeps(gather, tools, llm, Mock(), time.monotonic),
             calls,
         )
 
-    async def test_pairs_resume_and_score(self, bench, tmp_path):
+    def test_archive_review_before_sessions(self, bench, tmp_path, monkeypatch):
+        _, deps, calls = bench
+        directory = tmp_path / "briefings" / "101"
+        for qid in (101, 102):
+            path = tmp_path / f"{qid}.jsonl"
+            record = json.loads(path.read_text())
+            record.update(
+                qid=qid,
+                providers_used=["asknews"],
+                provider_results=[],
+                research_text="### News Articles (AskNews)\nRetained evidence\nCommunity forecast 55%\nRemove manually\nRepeated\nRepeated",
+            )
+            path.write_text(json.dumps(record))
+        flags = ["--run-dir", str(tmp_path), "--questions", "101", "102"]
+        assert main(["live-redact", *flags]) == 0
+        assert json.loads((directory / "leak_gate.jsonl").read_text())["text"] == "Community forecast 55%"
+        review = directory / "redaction_review.json"
+        assert json.loads(review.read_text())["status"] == "pending"
+        models = []
+
+        def llm(config):
+            models.append(config.model)
+            return deps.llm_call_for(config)
+
+        async def python(code):
+            assert not workspace.get().sources
+            return ToolOutcome(content_markdown=code, method="python")
+
+        def tools(*args, **kwargs):
+            return [*deps.build_tools(*args, **kwargs)[:-1], tool_spec("run_python", python)]
+
+        monkeypatch.setattr(
+            "metaculus_bot.backtest.live.runner._production", lambda: replace(deps, llm_call_for=llm, build_tools=tools)
+        )
+        run = [
+            "live-run",
+            *flags,
+            "--experiment",
+            "research_protocol",
+            "--budget-usd",
+            "10000",
+            "--i-accept-spend",
+            "--model",
+            "sonnet",
+        ]
+        reviewed = {"status": "reviewed", "reviewer": "tester", "notes": "", "remove_lines": ["Remove manually"]}
+        review.rename(directory / "pending.json")
+        with pytest.raises(ValueError, match="archive"):
+            main([*run, "--questions", "101", "--briefing-source", "live"])
+        review.write_text(json.dumps(reviewed))
+        with pytest.raises(ValueError, match="102"):
+            main(run)
+        (directory.parent / "102" / review.name).write_text(json.dumps(reviewed))
+        for line in ("absent", "Repeated"):
+            review.write_text(json.dumps(dict(reviewed, remove_lines=[line])))
+            with pytest.raises(ValueError, match="101"):
+                main(run)
+        assert not calls
+        review.write_text(json.dumps(reviewed))
+        assert main(run) == 0
+        assert models == [model_by_label("sonnet").slug] * 4
+        assert read_run_meta(tmp_path)["model"]["label"] == "sonnet"
+        ledger = tmp_path / "calls.jsonl"
+        rows = load_rows(ledger)
+        assert [row.cost_usd for row in rows if row.arm == "briefing"] == [0, 0]
+        assert sum(row.status == STATUS_FORECAST_EXTRACTED and row.arm in RESEARCH_PROTOCOL.arms for row in rows) == 4
+        assert calls.total() == 4
+        for arm in RESEARCH_PROTOCOL.arms:
+            messages = json.loads((tmp_path / "sessions" / "101" / arm / "messages.json").read_text())
+            assert "Retained evidence" in messages[1]["content"]
+            assert "Remove manually" not in messages[1]["content"]
+        assert "Remove manually" not in (directory / "briefing.md").read_text().splitlines()
+        ledger.write_text(
+            "".join(
+                line
+                for line in ledger.read_text().splitlines(True)
+                if not (json.loads(line)["question_id"] == 101 and json.loads(line)["arm"].startswith("rigor"))
+            )
+        )
+        assert main(run) == 0
+        assert calls.total() == 5
+        assert calls["101:rigor"] == 2
+        with pytest.raises(ValueError, match="model"):
+            main([*run[:-1], "haiku"])
+
+    async def test_pairs_resume_and_score(self, bench, tmp_path, capsys):
         options, deps, calls = bench
         assert await run_live(tmp_path, options, deps=deps) == 0
         path = tmp_path / "calls.jsonl"
@@ -136,6 +222,7 @@ class TestLiveBench:
                 self.check_trace(tmp_path / "sessions" / str(row.question_id) / row.arm, row)
         assert main(["report", "--run-dir", str(tmp_path), "--experiment", options.experiment.name]) == 0
         assert json.loads((tmp_path / "report.json").read_text())["process"]["rigor"]["sessions"] == 3
+        capsys.readouterr()
         assert (
             main(
                 [
@@ -150,6 +237,7 @@ class TestLiveBench:
             )
             == 0
         )
+        assert json.loads(capsys.readouterr().out)["per_question_usd"] == pytest.approx(0.2)
         assert await run_live(tmp_path, options, deps=deps) == 0
         assert len(calls) == 9
         assert set(calls.values()) == {1}

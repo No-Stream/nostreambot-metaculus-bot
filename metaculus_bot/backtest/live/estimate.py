@@ -32,9 +32,12 @@ def _costs(options: LiveOptions, calibrate_from: Path | None) -> tuple[dict[str,
             arm: fmean(row.cost_usd for row in rows if row.arm == arm and row.cost_usd is not None)
             for arm in (BRIEFING_ARM, *options.experiment.arms)
         }
+        if options.briefing_source == "archive":
+            costs[BRIEFING_ARM] = 0.0
         return costs, {"basis": "Measured mean by arm and briefing", "calibrate_from": str(calibrate_from)}
     turns = config.max_steps + CONTINUATION_MAX_STEPS
-    costs = {BRIEFING_ARM: RESEARCH_PROTOCOL_BENCH_BRIEFING_USD_ASSUMED}
+    briefing_cost = RESEARCH_PROTOCOL_BENCH_BRIEFING_USD_ASSUMED if options.briefing_source == "live" else 0.0
+    costs = {BRIEFING_ARM: briefing_cost}
     for arm in options.experiment.arms:
         size = config.max_result_chars + (
             RESEARCH_PROTOCOL_BENCH_EVIDENCE_MARKUP_RESERVE_CHARS if arm == RIGOR_ARM else 0
@@ -46,7 +49,8 @@ def _costs(options: LiveOptions, calibrate_from: Path | None) -> tuple[dict[str,
         )
         costs[arm] = (inputs * model.input_usd_per_m + turns * model.max_tokens * model.output_usd_per_m) / 1_000_000
     return costs, {
-        "basis": "Session upper bound under these assumptions, plus production average briefing. Tool and parser model charges are measured at run time only.",
+        "basis": "Session upper bound under these assumptions, plus the selected briefing source. Tool and parser model charges are measured at run time only.",
+        "briefing_source": options.briefing_source,
         "uncached_input_usd_per_m": model.input_usd_per_m,
         "output_usd_per_m": model.output_usd_per_m,
         "assumed_non_tool_prompt_tokens_per_turn": model.max_tokens,
@@ -86,7 +90,11 @@ def estimate_live(
         "assumptions": assumptions,
         "unpriced_max_calls": {
             "exa": calls * (1 + len(_EXA_RETRY_DELAYS_S)),
-            "asknews": calls * ASKNEWS_MAX_TRIES + counts[BRIEFING_ARM] * (ASKNEWS_MAX_TRIES + 1),
-            "gemini": counts.total() * RESOLUTION_SOURCE_URL_CONTEXT_MAX_ATTEMPTS,
+            "asknews": calls * ASKNEWS_MAX_TRIES
+            + (counts[BRIEFING_ARM] * (ASKNEWS_MAX_TRIES + 1) if options.briefing_source == "live" else 0),
+            "gemini": (counts.total() if options.briefing_source == "live" else sessions)
+            * RESOLUTION_SOURCE_URL_CONTEXT_MAX_ATTEMPTS,
         },
+        "model": options.experiment.model_label,
+        "briefing_source": options.briefing_source,
     }

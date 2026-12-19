@@ -1,19 +1,21 @@
 """Run prospective research pairs with a shared briefing and independent sessions."""
 
 import asyncio
+import json
 import logging
 import random
 import time
 from collections import Counter
-from collections.abc import Coroutine
+from collections.abc import Coroutine, Sequence
 from contextvars import ContextVar
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
 
 from metaculus_bot.backtest.experiments.research_protocol import BRIEFING_ARM
-from metaculus_bot.backtest.live.briefing import gather_and_snapshot, production_gather
+from metaculus_bot.backtest.live.archive import build_archive
+from metaculus_bot.backtest.live.briefing import BriefingSnapshot, gather_and_snapshot, load_snapshot, production_gather
 from metaculus_bot.backtest.live.estimate import estimate_live
 from metaculus_bot.backtest.live.manifest import live_question
 from metaculus_bot.backtest.live.session import LiveDeps, LiveOptions, run_session
@@ -65,10 +67,72 @@ def _production() -> LiveDeps:
     return LiveDeps(production_gather, build_gap_fill_tools, build_default_llm_call, build_parser_llm, time.monotonic)
 
 
+def redact_live(directory: Path, question_ids: Sequence[int] | None = None) -> dict[int, int]:
+    with RunLock(directory):
+        manifest = load_manifest(directory / "manifest.json")
+        entries = {entry.question_id: entry for entry in manifest.questions}
+        ids = list(entries) if question_ids is None else list(question_ids)
+        if set(ids) - entries.keys():
+            raise ValueError("Selected question absent from manifest")
+        counts = {}
+        for qid in ids:
+            target = directory / "briefings" / str(qid)
+            review = target / "redaction_review.json"
+            if (target / "briefing.json").exists() or review.exists():
+                raise FileExistsError(f"Refusing to overwrite briefing or review for {qid}")
+            question = cast(SupportedQuestion, live_question(entries[qid]))
+            snapshot = build_archive(question, target, Path(manifest.archive_dir))
+            snapshot.workspace_dir.mkdir(parents=True, exist_ok=True)
+            (target / "images").mkdir(exist_ok=True)
+            data = asdict(snapshot)
+            del data["workspace_dir"]
+            (target / "briefing.md").write_text(data.pop("research"))
+            (target / "briefing.json").write_text(json.dumps(data, indent=2))
+            review.write_text(json.dumps({"status": "pending"}, indent=2))
+            counts[qid] = snapshot.briefing_leak_count
+        return counts
+
+
+def _reviewed_snapshot(directory: Path, qid: int) -> BriefingSnapshot:
+    path = directory / "redaction_review.json"
+    if not path.exists():
+        raise ValueError(f"Missing redaction review for {qid}. Run live-redact first.")
+    review = json.loads(path.read_text())
+    if review.get("status") != "reviewed":
+        raise ValueError(f"Redaction review for {qid} must be reviewed before spending")
+    removals = review.get("remove_lines")
+    if not (
+        isinstance(review.get("reviewer"), str)
+        and review["reviewer"].strip()
+        and isinstance(review.get("notes"), str)
+        and isinstance(removals, list)
+        and all(isinstance(line, str) for line in removals)
+    ):
+        raise ValueError(f"Invalid redaction review for {qid} in {path}")
+    snapshot = load_snapshot(directory)
+    if snapshot.question_id != qid or snapshot.gathered_date is None:
+        raise ValueError(f"Expected archived briefing for {qid}")
+    original = directory / "review_input.md"
+    text = original.read_text() if original.exists() else snapshot.research
+    counts = Counter(text.splitlines())
+    for line in removals:
+        if counts[line] != 1:
+            raise ValueError(f"Question {qid} requires exactly one match for {line!r}")
+        counts[line] = 0
+    filtered = "".join(line for line in text.splitlines(keepends=True) if line.rstrip("\r\n") not in removals)
+    if original.exists() and filtered != snapshot.research:
+        raise ValueError(f"Reviewed briefing changed on resume for {qid}")
+    return replace(snapshot, research=filtered)
+
+
 def _prepare(directory: Path, manifest: Manifest, options: LiveOptions, rows: list[CallRow]) -> dict[str, Any]:
     meta = read_run_meta(directory)
     if rows and (meta["effort"] != options.effort or meta["experiment"] != options.experiment.name):
         raise ValueError("Cannot change effort or experiment after spending")
+    if rows and meta["model"]["label"] != options.experiment.model_label:
+        raise ValueError("Cannot change model after spending")
+    if rows and meta.get("briefing_source", "live") != options.briefing_source:
+        raise ValueError("Cannot change briefing source after spending")
     if "question_order" not in meta:
         order = [entry.question_id for entry in manifest.questions]
         random.Random(RESEARCH_PROTOCOL_BENCH_ORDER_SEED).shuffle(order)  # noqa: S311 - reproducible question order
@@ -77,7 +141,13 @@ def _prepare(directory: Path, manifest: Manifest, options: LiveOptions, rows: li
         raise ValueError("Manifest question IDs changed")
     model = asdict(model_by_label(options.experiment.model_label))
     model["reasoning"] = {"effort": options.effort}
-    meta.update(label=directory.name, experiment=options.experiment.name, effort=options.effort, model=model)
+    meta.update(
+        label=directory.name,
+        experiment=options.experiment.name,
+        effort=options.effort,
+        model=model,
+        briefing_source=options.briefing_source,
+    )
     write_run_meta(directory, meta)
     return meta
 
@@ -103,6 +173,7 @@ class _Run:
         self.funds = asyncio.Condition()
         self.stopped = False
         self.fallbacks = _FallbackHandler()
+        self.reviewed: dict[int, BriefingSnapshot] = {}
         self.saved = {(row.question_id, row.arm): row for row in load_rows(self.path)}
 
     def charge(self, qid: int, cost: float) -> None:
@@ -141,7 +212,15 @@ class _Run:
         if (qid, BRIEFING_ARM) in self.saved and not existing:
             raise ValueError(f"Missing saved briefing for {qid}")
         _fallback_owner.set((qid, BRIEFING_ARM))
-        snapshot = await gather_and_snapshot(question, directory, gather=self.deps.gather)
+        if self.options.briefing_source == "archive":
+            snapshot = self.reviewed[qid]
+            original = directory / "review_input.md"
+            if not original.exists():
+                briefing = directory / "briefing.md"
+                original.write_text(briefing.read_text())
+                briefing.write_text(snapshot.research)
+        else:
+            snapshot = await gather_and_snapshot(question, directory, gather=self.deps.gather)
         if (qid, BRIEFING_ARM) not in self.saved:
             row = CallRow(
                 qid,
@@ -230,6 +309,15 @@ async def run_live(run_dir: Path, options: LiveOptions, *, deps: LiveDeps | None
         order = [qid for qid in meta["question_order"] if qid in estimates]
         if any(entries[qid].api_resolution_string is not None for qid in order):
             raise ValueError("Cannot research a resolved question")
+        if options.briefing_source == "archive":
+            run.reviewed = {qid: _reviewed_snapshot(run_dir / "briefings" / str(qid), qid) for qid in order}
+        elif options.briefing_source == "live":
+            for qid in order:
+                path = run_dir / "briefings" / str(qid) / "briefing.json"
+                if path.exists() and json.loads(path.read_text()).get("gathered_date"):
+                    raise ValueError(f"Cannot use archived briefing for {qid} with the live source")
+        else:
+            raise ValueError(f"Unknown briefing source {options.briefing_source}")
         fallback_logger = logging.getLogger("metaculus_bot.fallback_openrouter")
         handler = run.fallbacks
         fallback_logger.addHandler(handler)

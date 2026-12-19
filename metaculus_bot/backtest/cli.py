@@ -8,7 +8,7 @@ import json
 import math
 import sys
 from collections.abc import Sequence
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import UTC, date, datetime
 from pathlib import Path
 
@@ -25,7 +25,7 @@ from metaculus_bot.backtest.live.leak_audit import audit_run, run_llm_audit
 from metaculus_bot.backtest.live.manifest import build_prospective_manifest
 from metaculus_bot.backtest.live.report import leak_free_inputs
 from metaculus_bot.backtest.live.resolutions import refresh_resolutions, score_stored_forecasts
-from metaculus_bot.backtest.live.runner import LiveOptions, run_live
+from metaculus_bot.backtest.live.runner import LiveOptions, redact_live, run_live
 from metaculus_bot.backtest.manifest import build_contexts, build_manifest, load_manifest, write_manifest
 from metaculus_bot.backtest.model_call import CallKey
 from metaculus_bot.backtest.models import model_by_label
@@ -81,6 +81,9 @@ def _validate_report_args(parser: argparse.ArgumentParser, args: argparse.Namesp
 
 
 def _add_live_parsers(subs: argparse._SubParsersAction) -> None:
+    redact = subs.add_parser("live-redact")
+    redact.add_argument("--run-dir", type=Path, required=True)
+    redact.add_argument("--questions", type=positive_int, nargs="+")
     for command in ("live-manifest", "live-plan", "live-run", "refresh-resolutions"):
         sub = subs.add_parser(command)
         sub.add_argument("--run-dir", type=Path, required=True)
@@ -92,6 +95,8 @@ def _add_live_parsers(subs: argparse._SubParsersAction) -> None:
             continue
         sub.add_argument("--experiment", choices=tuple(LIVE_EXPERIMENTS), required=True)
         sub.add_argument("--effort", default=RESEARCH_PROTOCOL_BENCH_EFFORT)
+        sub.add_argument("--model", choices=("haiku", "sonnet"))
+        sub.add_argument("--briefing-source", choices=("archive", "live"), default="archive")
         if command == "live-plan":
             sub.add_argument("--calibrate-from", type=Path)
         else:
@@ -119,14 +124,19 @@ def _live(args: argparse.Namespace) -> int:
     if args.command == "refresh-resolutions":
         with RunLock(directory):
             result = {"questions": refresh_resolutions(directory), "scored": score_stored_forecasts(directory)}
+    elif args.command == "live-redact":
+        result = redact_live(directory, args.questions)
     else:
         paid = args.command == "live-run"
+        experiment = LIVE_EXPERIMENTS[args.experiment]
+        experiment = replace(experiment, model_label=args.model or experiment.model_label)
         options = LiveOptions(
-            LIVE_EXPERIMENTS[args.experiment],
+            experiment,
             tuple(args.questions) if args.questions else None,
             args.effort,
             args.budget_usd if paid else 0,
             args.question_concurrency if paid else 1,
+            args.briefing_source,
         )
         if paid:
             return asyncio.run(run_live(directory, options))
@@ -368,7 +378,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
     if args.command == "live-leak-audit":
         return _live_leak_audit(args)
-    if args.command in ("live-manifest", "live-plan", "live-run", "refresh-resolutions"):
+    if args.command in ("live-manifest", "live-plan", "live-run", "live-redact", "refresh-resolutions"):
         return _live(args)
     if args.command == "analyze":
         result = analyze(
