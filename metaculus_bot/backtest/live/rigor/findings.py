@@ -280,13 +280,11 @@ PENDING_LEADS_END_MARKER = "<!-- RESEARCH_PENDING_LEADS_END -->"
 
 def _attributed(match: re.Match[str], finding: Finding) -> bool:
     claim = finding.claim
-    if any(
-        span.start() < match.start() and match.end() < span.end()
-        for span in re.finditer(r'"[^"]*"|\u201c[^\u201d]*\u201d', claim)
-    ):
+    quotes = r""""[^"]*"|“[^”]*”|(?<!\w)'[^']*'(?!\w)|\u2018[^\u2019]*\u2019"""
+    if any(span.start() < match.start() and match.end() < span.end() for span in re.finditer(quotes, claim)):
         return True
     before = re.search(r"\w+\W*$", claim[: match.start()])
-    after = re.search(r"\w+", claim[match.end() :])
+    after = re.match(r"\s+\w+", claim[match.end() :])
     start = before.start() if before else match.start()
     end = match.end() + (after.end() if after else 0)
     window = " ".join(claim[start:end].casefold().split())

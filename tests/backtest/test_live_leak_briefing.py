@@ -31,8 +31,9 @@ Reference: {faq}"""
             "post_id": 99,
             "research_text": research,
         }
-        (tmp_path / "12.jsonl").write_text(json.dumps(record))
-        snapshot = build_archive(question, tmp_path / "brief", tmp_path)
+        (tmp_path / "latest").mkdir()
+        (tmp_path / "latest/12.json").write_text(json.dumps(dict(record, source="artifact")))
+        snapshot = build_archive(question, tmp_path / "brief", tmp_path / "by_qid")
         assert snapshot.flags()["provider_source_hit"]
         assert [h["provider"] for h in snapshot.flags()["provider_source_hits"]] == ["gemini_search", "native_search"]
         assert snapshot.metaculus_briefing_lines_dropped == 1

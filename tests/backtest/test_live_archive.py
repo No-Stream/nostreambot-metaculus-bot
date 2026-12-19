@@ -12,7 +12,49 @@ def archived_question(*args):
     return _question(*args).model_copy(update={"close_time": datetime(2026, 12, 1, tzinfo=UTC)})
 
 
+def write_artifact(directory: Path, qid: int, record: dict) -> Path:
+    latest = directory / "latest"
+    latest.mkdir(exist_ok=True)
+    (latest / f"{qid}.json").write_text(json.dumps(dict(record, source="artifact")))
+    return directory / "by_qid"
+
+
 class TestArchivedBriefing:
+    @pytest.mark.parametrize("source", ["comment_backfill", "log_backfill"])
+    def test_requires_artifact(self, tmp_path, source):
+        record = {
+            "post_id": 99,
+            "run_mode": "tournament",
+            "timestamp": "2026-11-30T00:00:00Z",
+            "research_text": "## News Articles (AskNews)\nNews",
+            "source": source,
+        }
+        history = tmp_path / "by_qid"
+        history.mkdir()
+        (history / "12.jsonl").write_text(json.dumps(record))
+        (tmp_path / "latest").mkdir()
+        (tmp_path / "latest/12.json").write_text(json.dumps(record))
+        with pytest.raises(ValueError, match="12"):
+            build_archive(archived_question(12, 99, "binary", "Title"), tmp_path / "brief", history)
+
+    def test_uses_artifact_despite_later_comment(self, tmp_path):
+        record = {
+            "post_id": 99,
+            "run_mode": "tournament",
+            "timestamp": "2026-11-29T00:00:00Z",
+            "research_text": "## News Articles (AskNews)\nNews",
+            "provider_results": [{"name": "asknews", "details": {"urls": ["https://metaculus.com/q"]}}],
+        }
+        history = write_artifact(tmp_path, 12, record)
+        history.mkdir()
+        comment = dict(record, timestamp="2026-11-30T00:00:00Z", provider_results=[])
+        (history / "12.jsonl").write_text("\n".join(map(json.dumps, [record, comment])))
+        snapshot = build_archive(archived_question(12, 99, "binary", "Title"), tmp_path / "brief", history)
+        assert snapshot.gathered_date == "2026-11-29"
+        assert snapshot.provider_source_hits == [
+            {"provider": "asknews", "rule": "url", "source": "https://metaculus.com/q"}
+        ]
+
     @pytest.mark.parametrize(("mode", "date"), [("test_questions", "2026-11-30"), ("tournament", "2026-12-01")])
     def test_requires_open_tournament(self, tmp_path, mode, date):
         record = {
@@ -21,9 +63,9 @@ class TestArchivedBriefing:
             "post_id": 99,
             "research_text": "## News Articles (AskNews)\nNews",
         }
-        (tmp_path / "12.jsonl").write_text(json.dumps(record))
+        history = write_artifact(tmp_path, 12, record)
         with pytest.raises(ValueError, match="12"):
-            build_archive(archived_question(12, 99, "binary", "Title"), tmp_path / "brief", tmp_path)
+            build_archive(archived_question(12, 99, "binary", "Title"), tmp_path / "brief", history)
 
     @pytest.mark.parametrize("prefix", ["##", "###"])
     def test_filters_market_groups_and_stops_at_loop(self, tmp_path, prefix):
@@ -44,8 +86,8 @@ Generated
 {prefix} Resolution Source Snapshot
 Generated again"""
         record = {"run_mode": "tournament", "timestamp": "2026-11-30T00:00:00Z", "post_id": 99, "research_text": text}
-        (tmp_path / "12.jsonl").write_text(json.dumps(record))
-        snapshot = build_archive(archived_question(12, 99, "binary", "Title"), tmp_path / "brief", tmp_path)
+        history = write_artifact(tmp_path, 12, record)
+        snapshot = build_archive(archived_question(12, 99, "binary", "Title"), tmp_path / "brief", history)
         assert snapshot.research.splitlines()[2:] == [
             "## Prediction Market Snapshot",
             "| platform|title|prob |",
@@ -75,9 +117,9 @@ Generated again"""
             "providers_used": ["native_search"],
             "provider_results": [{"name": "resolution_source", "details": {"sources": {"x": "ok"}}}],
         }
-        (archive / "12.jsonl").write_text(json.dumps(record) + "\n")
+        history = write_artifact(archive, 12, record)
 
-        snapshot = build_archive(archived_question(12, 99, "binary", "Question title"), tmp_path / "brief", archive)
+        snapshot = build_archive(archived_question(12, 99, "binary", "Question title"), tmp_path / "brief", history)
 
         assert "Native evidence." in snapshot.research
         assert "Drop this" not in snapshot.research
@@ -110,10 +152,8 @@ Generated again"""
                 "### Provider Diagnostics\n\n- asknews: ok | 3355 chars | 30746 ms"
             ),
         }
-        older = dict(record, timestamp="2026-11-01T00:00:00Z", research_text="### News Articles (AskNews)\nOld")
-        empty = dict(record, timestamp="2026-12-01T00:00:00Z", research_text="")
-        (archive / "47018.jsonl").write_text("\n".join(map(json.dumps, [record, empty, older])))
-        snapshot = build_archive(archived_question(47018, 46761, "binary", "Title"), tmp_path / "brief", archive)
+        history = write_artifact(archive, 47018, record)
+        snapshot = build_archive(archived_question(47018, 46761, "binary", "Title"), tmp_path / "brief", history)
         assert snapshot.resolution_source_urls == [source]
         assert snapshot.gathered_date == "2026-11-29"
         assert "#### Early December 2026 Weather Forecasts" in snapshot.research.splitlines()
@@ -132,7 +172,7 @@ Generated again"""
             "research_text": f"{prefix}News Articles (AskNews)\nNews\n\n{prefix}Unknown Provider\nUnrecognized.",
             "providers_used": [],
         }
-        (archive / "12.jsonl").write_text(json.dumps(record) + "\n")
+        history = write_artifact(archive, 12, record)
 
         with pytest.raises(ValueError, match="Unknown Provider"):
-            build_archive(archived_question(12, 99, "binary", "Question title"), tmp_path / "brief", archive)
+            build_archive(archived_question(12, 99, "binary", "Question title"), tmp_path / "brief", history)

@@ -9,6 +9,7 @@ from metaculus_bot.backtest.live.search import search_result_headers
 from metaculus_bot.constants import (
     RESEARCH_PROTOCOL_BENCH_EVIDENCE_MIN_WORD_CHARS,
     RESEARCH_PROTOCOL_BENCH_EVIDENCE_PASSAGE_MAX_CHARS,
+    RESEARCH_PROTOCOL_BENCH_EVIDENCE_SHORT_LABEL_WORD_CHARS,
 )
 from metaculus_bot.research.agentic.tool_backends import _sentence_passages
 from metaculus_bot.research.agentic.types import ToolOutcome
@@ -179,13 +180,37 @@ def _heading(line: str) -> bool:
 
 
 def _content_segments(body: str, offset: int, *, page: bool = False) -> Iterator[tuple[int, str]]:
+    pending: tuple[int, str] | None = None
     for start, segment in _paragraphs(body, search=offset != 0, page=page):
-        cursor = offset + start
+        cursor = start
         for chunk in _sentence_passages(segment):
             content = re.sub(r"(?m)^[^\w\n]*(?:\d+|[a-zA-Z]|[IVXLCDM]+|[ivxlcdm]+)[.)](?=\s|$)", "", chunk)
-            if sum(map(str.isalnum, content)) >= RESEARCH_PROTOCOL_BENCH_EVIDENCE_MIN_WORD_CHARS:
-                yield cursor, chunk
-            cursor += len(chunk)
+            word_chars = sum(map(str.isalnum, content))
+            end = cursor + len(chunk)
+            usable = word_chars >= RESEARCH_PROTOCOL_BENCH_EVIDENCE_MIN_WORD_CHARS
+            if pending:
+                previous, text = pending
+                gap = body[previous + len(text) : cursor]
+                if (
+                    not gap.strip()
+                    and end - previous <= RESEARCH_PROTOCOL_BENCH_EVIDENCE_PASSAGE_MAX_CHARS
+                    and (usable or content.strip().isnumeric())
+                ):
+                    usable = True
+                    cursor = previous
+                else:
+                    yield offset + previous, text
+                pending = None
+            if usable:
+                if word_chars < RESEARCH_PROTOCOL_BENCH_EVIDENCE_SHORT_LABEL_WORD_CHARS and not any(
+                    c.isdigit() for c in content
+                ):
+                    pending = cursor, body[cursor:end]
+                else:
+                    yield offset + cursor, body[cursor:end]
+            cursor = end
+    if pending:
+        yield offset + pending[0], pending[1]
 
 
 def _paragraphs(body: str, *, search: bool, page: bool) -> Iterator[tuple[int, str]]:

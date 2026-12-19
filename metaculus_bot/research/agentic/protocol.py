@@ -32,6 +32,7 @@ from metaculus_bot.research.agentic.peer_transcript import shareable_text
 from metaculus_bot.research.agentic.tool_schemas import PRIVATE_FORECAST, _tool_schemas
 from metaculus_bot.research.agentic.types import LoopConfig, ToolSpec
 from metaculus_bot.structured_output_schema import (
+    _QUESTION_TYPE_TO_MODEL,
     BinaryStructured,
     BlockType,
     DateStructured,
@@ -172,18 +173,25 @@ class SimpleProtocol:
             return _ToolExecutionResult(call.id, call.name, "Update saved privately.")
 
         payload.pop("explanation", None)
+        declared = payload.get("question_type")
+        dropped = []
+        if declared in _GHOST_DRY_RUN_TYPES:
+            dropped = sorted(payload.keys() - _QUESTION_TYPE_TO_MODEL[declared].model_fields.keys())
+            for key in dropped:
+                del payload[key]
+        notice = f" Ignored unsupported forecast fields: {', '.join(dropped)}." if dropped else ""
         forecast = _summarize_dry_run(payload)
         if forecast is None:
             state.telemetry.pre_forecast = "invalid"
             return _tool_error_result(
-                call, "Could not read initial estimate. Continue researching.", config.max_result_chars
+                call, "Could not read initial estimate. Continue researching." + notice, config.max_result_chars
             )
         if forecast.get("qtype") == "pmf" and config.bin_labels is not None:
             forecast["bin_labels"] = config.bin_labels
         self._opening_forecast = payload
         state.telemetry.pre_forecast = "recorded"
         logger.info("%sGHOST_PRE_JSON: %s", state.log_prefix, json.dumps(forecast, separators=(",", ":")))
-        return _ToolExecutionResult(call.id, call.name, "Initial estimate saved privately.")
+        return _ToolExecutionResult(call.id, call.name, "Initial estimate saved privately." + notice)
 
     async def execute_batch(
         self,

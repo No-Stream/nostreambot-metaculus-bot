@@ -76,19 +76,21 @@ class TestLiveBench:
             q.close_time = now + timedelta(days=1)
             return q
 
+        history = tmp_path / "by_qid"
+        history.mkdir()
+        latest = tmp_path / "latest"
+        latest.mkdir()
         for qid in types:
-            (tmp_path / f"{qid}.jsonl").write_text(
-                json.dumps(
-                    {
-                        "post_id": qid + 100,
-                        "timestamp": now.isoformat(),
-                        "run_mode": "tournament",
-                        "research_text": "### News Articles (AskNews)\nRetained evidence",
-                    }
-                )
-            )
+            record = {
+                "post_id": qid + 100,
+                "timestamp": now.isoformat(),
+                "run_mode": "tournament",
+                "research_text": "### News Articles (AskNews)\nRetained evidence",
+            }
+            (history / f"{qid}.jsonl").write_text(json.dumps(record))
+            (latest / f"{qid}.json").write_text(json.dumps(dict(record, source="artifact")))
         write_manifest(
-            build_prospective_manifest(list(types), archive_dir=tmp_path, fetch=question, now=now),
+            build_prospective_manifest(list(types), archive_dir=history, fetch=question, now=now),
             tmp_path / "manifest.json",
         )
         calls = Counter()
@@ -138,7 +140,7 @@ class TestLiveBench:
         _, deps, calls = bench
         directory = tmp_path / "briefings" / "101"
         for qid in (101, 102):
-            path = tmp_path / f"{qid}.jsonl"
+            path = tmp_path / "latest" / f"{qid}.json"
             record = json.loads(path.read_text())
             record.update(
                 qid=qid,

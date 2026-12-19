@@ -16,6 +16,7 @@ from metaculus_bot.constants import (
     CONTINUATION_MAX_PYTHON_CALLS,
     CONTINUATION_MAX_STEPS,
     RESEARCH_PROTOCOL_BENCH_EVIDENCE_MARKUP_RESERVE_CHARS,
+    RESEARCH_PROTOCOL_BENCH_LONG_CONTEXT,
     RESOLUTION_SOURCE_URL_CONTEXT_MAX_ATTEMPTS,
     STATUS_MARKET_EXCLUDED,
 )
@@ -46,6 +47,8 @@ def _calibrate_arm_cost(
     arm_rows: list[CallRow],
     calibration_model: BacktestModel,
     target_model: BacktestModel,
+    *,
+    tier: tuple[int, float] | None,
 ) -> tuple[float, float]:
     arm = arm_rows[0].arm
     session_costs = []
@@ -56,14 +59,19 @@ def _calibrate_arm_cost(
         calls = read_jsonl(path)
         if not calls:
             raise ValueError(f"calibration has no calls: {path}")
-        session_costs.append(sum(_price_call(call.get("usage", {}).get("tokens", {}), target_model) for call in calls))
+        session_cost = 0.0
         for call in calls:
             call_charge = call["cost_usd"]
             if call_charge is None or call_charge < 0:
                 raise ValueError(f"calibration call has invalid charged cost: {path}")
             tokens = call.get("usage", {}).get("tokens", {})
+            cost = _price_call(tokens, target_model)
+            if tier and tokens["prompt"] > tier[0]:
+                cost *= tier[1]
+            session_cost += cost
             charged_cost += call_charge
             calibration_base_cost += _price_call(tokens, calibration_model)
+        session_costs.append(session_cost)
     if calibration_base_cost <= 0:
         raise ValueError(f"calibration has no positive base cost for {arm}")
     return fmean(session_costs), charged_cost / calibration_base_cost
@@ -76,25 +84,31 @@ def _calibrated_costs(
     rows = load_rows(run_dir / "calls.jsonl")
     costs = {BRIEFING_ARM: 0.0}
     ratios: dict[str, float] = {}
+    same_model = calibration_model.slug == target_model.slug
+    tier = None if same_model else RESEARCH_PROTOCOL_BENCH_LONG_CONTEXT.get(target_model.slug)
     for arm in options.experiment.arms:
         arm_rows = [row for row in rows if row.arm == arm]
         if not arm_rows:
             raise ValueError(f"calibration has no rows for {arm}")
-        mean_target_cost, ratio = _calibrate_arm_cost(run_dir, arm_rows, calibration_model, target_model)
-        ratios[arm] = ratio
-        costs[arm] = mean_target_cost * ratio
+        mean_target_cost, ratio = _calibrate_arm_cost(run_dir, arm_rows, calibration_model, target_model, tier=tier)
+        if same_model:
+            ratios[arm] = ratio
+        costs[arm] = mean_target_cost * ratio if same_model else mean_target_cost
     return costs, {
-        "basis": "Recorded token usage repriced at target model rates and adjusted by measured arm ratios",
+        "basis": "Recorded token usage repriced at target model rates",
         "calibrate_from": str(run_dir),
         "calibration_model": calibration_model.label,
         "target_model": target_model.label,
+        "calibration_adjustment": "applied_same_model" if same_model else "not_applied_model_differs",
         "charged_to_base_ratio_by_arm": ratios,
-        "same_token_profile_assumed": True,
-        "target_surcharge_structure_matches_calibration_assumed": True,
-        "limitations": (
-            "Target-specific long-context pricing, tool and parser charges, and surcharge structures that differ "
-            "by model are not modelled."
+        "long_context_pricing": (
+            "measured arm ratios"
+            if same_model
+            else f"{tier[1]:g}x above {tier[0]} prompt tokens"
+            if tier
+            else "target base rates only, no listed tier"
         ),
+        "limitations": "Tool and parser charges are not modelled.",
     }
 
 

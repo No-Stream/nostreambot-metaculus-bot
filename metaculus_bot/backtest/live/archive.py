@@ -1,5 +1,6 @@
 """Reconstruct provider inputs from a logged production briefing."""
 
+import json
 import re
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -18,15 +19,16 @@ from metaculus_bot.backtest.live.briefing import (
     market_flags_from_text,
 )
 from metaculus_bot.backtest.live.leak_gate import LeakGate
-from metaculus_bot.backtest.reply_scoring import read_jsonl
 
 
 def _archive_record(question: MetaculusQuestion, archive_dir: Path, qid: int) -> dict[str, Any]:
-    records = read_jsonl(archive_dir / f"{qid}.jsonl")
-    candidates = [row for row in records if (row.get("research_text") or "").strip()]
-    if not candidates:
-        raise ValueError(f"No archived research text for question {qid}")
-    record = max(candidates, key=lambda row: datetime.fromisoformat(row["timestamp"]))
+    # Only the archive's precedence winner carries the source class.
+    path = archive_dir.parent / "latest" / f"{qid}.json"
+    if not path.is_file():
+        raise ValueError(f"No archived artifact for question {qid}")
+    record = json.loads(path.read_text())
+    if record.get("source") != "artifact" or not (record.get("research_text") or "").strip():
+        raise ValueError(f"No archived artifact with research text for question {qid}")
     post_id = record["post_id"] if "post_id" in record else record["on_post"]
     if int(post_id) != question.id_of_post:
         raise ValueError(f"Archive post {post_id} does not match question {qid}")

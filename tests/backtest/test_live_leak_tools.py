@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 import pytest
@@ -209,6 +210,40 @@ class TestLeakGateTools:
         result = await gate.wrap(make_tool("market_snapshot", outcome)).handler()
 
         assert "Metaculus community estimate" not in result.content_markdown
+
+    @pytest.mark.parametrize("tool_name", ["market_snapshot", "fetch"])
+    @pytest.mark.parametrize("relation", ["same_quantity_same_date", "same_quantity_other_cut"])
+    async def test_same_quantity_market_rows_are_removed_with_own_rule(
+        self, tmp_path: Path, relation: str, tool_name: str
+    ):
+        gate = LeakGate("Will the Long March 10A lift off before 2027?", tmp_path)
+        outcome = ToolOutcome(
+            content_markdown=(
+                "| platform | title | relation | prob |\n|---|---|---|---|\n"
+                f"| venue | Similar question | {relation} | 71% |\n"
+                "| ↳ Below -50 | - | - | 71% |\n"
+                "| venue | Related launch | driver_or_consequence | 30% |\n"
+                "- **venue** <https://example.org/same>: rules\n"
+                "- **venue** <https://example.org/related>: rules"
+            ),
+            method="known_api",
+            links=["https://example.org/same", "https://example.org/related"],
+            sourced_texts=[
+                SourcedText(source_url="https://example.org/same", text="71%"),
+                SourcedText(source_url="https://example.org/related", text="30%"),
+            ],
+        )
+
+        result = await gate.wrap(make_tool(tool_name, outcome)).handler()
+
+        assert "Similar question" not in result.content_markdown
+        assert "Below -50" not in result.content_markdown
+        assert "Related launch" in result.content_markdown
+        assert result.links == ["https://example.org/related"]
+        assert [source.source_url for source in result.sourced_texts] == ["https://example.org/related"]
+        logged = [json.loads(line) for line in (tmp_path / "leak_gate.jsonl").read_text().splitlines()]
+        assert {event["rule"] for event in logged} == {"same_quantity_market"}
+        assert any(relation in event["text"] for event in logged)
 
     async def test_attribution_lines_are_removed_from_saved_text(self, gate: LeakGate, tmp_path: Path):
         ws = PythonWorkspace(tmp_path / "workspace")

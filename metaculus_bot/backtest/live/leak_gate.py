@@ -20,6 +20,7 @@ from metaculus_bot.constants import (
 )
 from metaculus_bot.research.agentic.types import SourcedText, ToolOutcome, ToolSpec
 from metaculus_bot.research.image_assets import ImageView
+from metaculus_bot.research.market_retrieval.ranking import STRONG_TIERS
 from metaculus_bot.research.workspace import PythonWorkspace, workspace
 
 _HOST = re.compile(r"(?<![\w-])(?:" + "|".join(map(re.escape, RESEARCH_LEAK_HOSTS)) + r")(?![\w-]|\.\w)", re.I)
@@ -179,7 +180,7 @@ class LeakGate:
         )
 
     def _market_outcome(self, outcome: ToolOutcome, location: str, blocked: dict[str, str]) -> ToolOutcome:
-        content, _ = self.market_rows(outcome.content_markdown, location, blocked)
+        content, _ = self.market_rows(outcome.content_markdown, location, blocked, drop_same_quantity=True)
         content = self.lines(content, location)
         ws = workspace.get(None)
         if ws and outcome.local_file:
@@ -196,22 +197,37 @@ class LeakGate:
         return outcome.model_copy(update={"content_markdown": content})
 
     def market_rows(
-        self, section: str, location: str, blocked: dict[str, str], unprotected: Callable[[str], str] = str
+        self,
+        section: str,
+        location: str,
+        blocked: dict[str, str],
+        unprotected: Callable[[str], str] = str,
+        *,
+        drop_same_quantity: bool = False,
     ) -> tuple[str, list[str]]:
         lines = section.split("\n")
+        header = next((line.strip().strip("|").split("|") for line in lines if line.startswith("|")), [])
+        relation_index = next((index for index, cell in enumerate(header) if cell.strip() == "relation"), None)
         removed = set()
         dropped = []
         for group in _market_groups(lines):
-            for i in group:
-                text = unprotected(lines[i])
-                if rule := self.rule(text) or self.line_rule(text):
-                    market = "\n".join(lines[j] for j in group)
-                    self.drop(rule, location, market)
-                    dropped.append(market)
-                    removed.update(group)
-                    for url in re.findall(r"<(https?://[^>]+)>", lines[group[-1]]):
-                        blocked[url] = rule
-                    break
+            rule = None
+            if drop_same_quantity and relation_index is not None:
+                cells = lines[group[0]].strip().strip("|").split("|")
+                if len(cells) > relation_index and cells[relation_index].strip().casefold() in STRONG_TIERS:
+                    rule = "same_quantity_market"
+            if rule is None:
+                for i in group:
+                    text = unprotected(lines[i])
+                    if rule := self.rule(text) or self.line_rule(text):
+                        break
+            if rule:
+                market = "\n".join(lines[j] for j in group)
+                self.drop(rule, location, market)
+                dropped.append(market)
+                removed.update(group)
+                for url in re.findall(r"<(https?://[^>]+)>", lines[group[-1]]):
+                    blocked[url] = rule
         return "\n".join(line for i, line in enumerate(lines) if i not in removed), dropped
 
     def _sources(self, items: list[SourcedText], location: str, blocked: dict[str, str]) -> list[SourcedText]:

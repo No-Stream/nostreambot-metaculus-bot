@@ -22,7 +22,13 @@ def internal_tool_schemas() -> list[dict[str, Any]]:
                     "type": "object",
                     "properties": {
                         "claim": {"type": "string"},
-                        "source_url": {"type": "string"},
+                        "source_url": {
+                            "type": "string",
+                            "description": (
+                                "Required for images. Otherwise omit it. The first cited passage supplies the source, "
+                                "and any URL you supply must match a cited source or input."
+                            ),
+                        },
                         "evidence_refs": {"type": "array", "items": {"type": "string"}, "minItems": 1},
                         "replaces_finding_id": {"type": "string"},
                         "evidence_kind": {"type": "string", "enum": ["text", "image", "run_python"], "default": "text"},

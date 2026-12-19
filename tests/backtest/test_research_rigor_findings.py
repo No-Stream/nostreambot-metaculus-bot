@@ -10,6 +10,39 @@ from metaculus_bot.backtest.live.rigor.types import DeliveredEvidence, Finding, 
 
 
 class TestDetachmentLint:
+    @pytest.mark.parametrize("claim", ["Temperatures will likely be near average", "Snow is likely that day"])
+    def test_unquoted_verbatim(self, claim):
+        finding = Finding(claim=claim, source_url="https://weather.test", evidence_refs=["ev_1"])
+        assert detachment_lint(finding)
+        finding.supports.append(
+            FindingSupport(
+                source_url=finding.source_url,
+                quote="will LIKELY\nbe or is likely that",
+                retrieved_how="plain",
+                content_origin="source_text",
+                evidence_ref="ev_1",
+            )
+        )
+        assert not detachment_lint(finding)
+
+    def test_weather_phrase_ends_at_punctuation(self):
+        finding = Finding(
+            claim="Monday Dec 21 Rain showers LIKELY... (60% chance, outside the window)",
+            source_url="https://weather.test",
+            evidence_refs=["ev_100"],
+        )
+        assert detachment_lint(finding)
+        finding.supports.append(
+            FindingSupport(
+                source_url=finding.source_url,
+                quote="Rain showers likely before 1pm, then rain and snow showers likely between 1pm and 4pm, then snow showers likely after 4pm.",
+                retrieved_how="plain",
+                content_origin="source_text",
+                evidence_ref="ev_100",
+            )
+        )
+        assert not detachment_lint(finding)
+
     @pytest.mark.parametrize(
         ("claim", "quotes"),
         [
@@ -29,7 +62,7 @@ class TestDetachmentLint:
                 "Year... increase the chance of colder conditions developing... more especially in the "
                 "north, although this remains very uncertain.' For 12-21 Dec: transition to unsettled "
                 "regime with mild temperatures from around mid-December most likely.",
-                ["will LIKELY\nbe", "most likely."],
+                ["most likely."],
                 id="47162-ev_4 ev_5 ev_2 ev_3",
             ),
             pytest.param(
@@ -83,7 +116,15 @@ class TestDetachmentLint:
             finding.evidence_refs = [support.evidence_ref for support in finding.supports]
             assert len(detachment_lint(finding)) == len(quotes) - index
 
-    @pytest.mark.parametrize("claim", ['The outlook says "very likely".', "The outlook says “very likely”."])
+    @pytest.mark.parametrize(
+        "claim",
+        [
+            'The outlook says "very likely".',
+            "The outlook says “very likely”.",
+            "Monday Dec 21 'Rain showers likely...' (60% chance, outside the window)",
+            "The outlook says \u2018very likely\u2019.",
+        ],
+    )
     def test_claim_only(self, claim):
         finding = Finding(claim=claim, quote="likely", derivation="likely", source_url="https://weather.test")
         assert not detachment_lint(finding)
@@ -190,6 +231,7 @@ class TestMaterialize:
     def test_no_aggregate_cap(self, state):
         result = self.validate(state, evidence_refs=list(state.delivered_evidence))
         (finding,) = result.accepted
+        assert finding.source_url == state.delivered_evidence["ev_1"].source_url
         assert [(s.quote, s.source_url, s.retrieved_how, s.evidence_ref) for s in finding.supports] == [
             (p.text, p.source_url, p.retrieval_method, p.ref) for p in state.delivered_evidence.values()
         ]

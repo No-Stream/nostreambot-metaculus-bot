@@ -20,6 +20,17 @@ def url():
 
 
 class TestPassages:
+    def test_short_label_is_joined_to_following_value(self, url):
+        body = "Note\n\n4.189\n\nCel\n\nIl\n\nA longer paragraph with context."
+        items = passages_for(
+            "fetch", {"url": url}, ToolOutcome(content_markdown=body, method="plain"), workspace_sources={}
+        )
+
+        assert [item.text for item in items] == [
+            "Note\n\n4.189",
+            "Cel\n\nIl\n\nA longer paragraph with context.",
+        ]
+
     def test_list_debris_stays_visible_without_references(self, url):
         debris = "1.\n\n12)\n\nII.\n\n...\n\n- *\n\n(123)\n\n1. x\n\n___"
         body = f"Report\n\n{debris}\n\n42"
