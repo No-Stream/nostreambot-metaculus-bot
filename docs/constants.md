@@ -1104,18 +1104,22 @@ blocklist, with no donated attempt and no 429, pending the Metaculus-side BYOK f
 
 ### GEMINI_SEARCH_DEFAULT_MODEL
 
-`gemini-4-hydrogen` since 2026-11-13 (the Gemini 4 successor to the Flash tier; Google dropped the Flash
-name with it), replacing `gemini-3.8-flash` at the same thinking levels (`medium` here, `low` on the reader).
-Operator decision: a straight swap with no paired A/B. Grounding draws the same shared monthly pool. Prices
-are $1.50 in and $7.50 out per 1M; gemini-3.8-flash moves to the same $1.50/$7.50 on 2027-01-01. On
-Artificial Analysis Intelligence Index v5.0.1 (read 2026-11-13) Hydrogen medium scores 41 at $0.80 per task
-against 30 at $6.26 for 3.8 Flash medium, and Hydrogen supports low, medium, high (default) and xhigh. Seen
-live in the `test_bot_basic` smoke on the PR #82 branch (run 43406470160, 2026-11-13, Q14333): both
-`GEMINI_USAGE` rows reported `model=gemini-4-hydrogen`, grounded search took 42.6s and returned 21 resolved
-sources. That row read `search_queries=0` and `tool_use_prompt_tokens=n/a` although the call plainly searched,
-so Hydrogen appears not to populate `grounding_metadata.web_search_queries`: nothing functional keys on it, but
-grounding-pool usage read from these rows undercounts until confirmed against Google's billing view. Not yet
-run through `scripts/probes/gemini_verify.py`; the history below is the gemini-3.8-flash verification.
+`gemini-helium` was selected on 2026-12-18 to replace `gemini-4-hydrogen` at the same thinking levels (`medium` here,
+`low` on the reader). The operator verified the Google AI Studio model list contains `models/gemini-helium`
+(`Gemini Helium`, 1,048,576 input tokens, thinking supported) and `models/gemini-4-helium`; the google-genai
+call uses `gemini-helium`. OpenRouter lists `google/gemini-helium`, created 2026-12-18, at the same per-token
+prices as `google/gemini-4-hydrogen`. Google AI Studio pricing for Helium has not been verified in this receipt.
+The prior Hydrogen pricing and live smoke below are historical; they do not establish Helium's price or behavior.
+
+Hydrogen replaced `gemini-3.8-flash` at the same thinking levels in the 2026-11-13 rotation. Grounding draws
+the same shared monthly pool. On Artificial Analysis Intelligence Index v5.0.1 (read 2026-11-13) Hydrogen
+medium scores 41 at $0.80 per task against 30 at $6.26 for 3.8 Flash medium, and Hydrogen supports low,
+medium, high (default) and xhigh. In the `test_bot_basic` smoke on the PR #82 branch (run 43406470160,
+2026-11-13, Q14333), both `GEMINI_USAGE` rows reported `model=gemini-4-hydrogen`, grounded search took
+42.6s and returned 21 resolved sources. That row read `search_queries=0` and `tool_use_prompt_tokens=n/a`
+although the call plainly searched, so Hydrogen appeared not to populate `grounding_metadata.web_search_queries`;
+nothing functional keyed on it, but grounding-pool usage read from those rows undercounted until confirmed
+against Google's billing view. Helium has not been run through `scripts/probes/gemini_verify.py`.
 
 The previous grounded-search model, verified live on the native google-genai SDK on 2026-09-03 with three calls
 from `scripts/probes/gemini_verify.py`: the response reported `model_version` gemini-3.8-flash, the
@@ -1255,8 +1259,9 @@ the Terra low-effort fallback configuration. See `docs/roster_history.md` for th
 
 ### GAP_FILL_V2_READER_MODEL
 
-`gemini-4-hydrogen` since 2026-11-13, moved together with `GEMINI_SEARCH_DEFAULT_MODEL` at the same `low`
-thinking level; see that entry. The paragraphs below record the gemini-3.8-flash verification.
+`gemini-helium` was selected on 2026-12-18 for both native research surfaces; the reader keeps its `low`
+thinking level. See the `GEMINI_SEARCH_DEFAULT_MODEL` entry. The paragraphs below record the earlier Gemini 3.8
+Flash verification.
 
 The `read_document` backend model on the native google-genai path,
 `research/agentic/tool_backends.py._run_document_read_sync`. Verified live on that SDK on 2026-09-03 with
@@ -1264,8 +1269,9 @@ The `read_document` backend model on the native google-genai path,
 `thinking_level` was accepted, so the old caution that this id was unverified on the native AI Studio API is
 retired.
 
-It is the same id the grounded-search provider runs, at $0.75 in and $3.75 out per 1M through 2026-12-31 then
-$1.50 and $7.50 (ai.google.dev, read 2026-09-03), against $1.50 and $9.00 for the gemini-3.5-flash it replaces.
+The earlier `gemini-3.8-flash` reader shared the grounded-search model, at $0.75 in and $3.75 out per 1M
+through 2026-12-31 then $1.50 and $7.50 (ai.google.dev, read 2026-09-03), against $1.50 and $9.00 for the
+gemini-3.5-flash it replaced.
 
 A wrong id still soft-fails `read_document` (model-not-found becomes an error outcome), silently disabling the
 directed-reading rung. `url_context` is also robots-gated, which is a separate cause of the same symptom: the

@@ -1,5 +1,7 @@
 """Tests for behavior driven by shared constants."""
 
+import os
+
 import pytest
 
 from metaculus_bot.constants import (
@@ -8,6 +10,8 @@ from metaculus_bot.constants import (
     DONATED_OPENROUTER_KEY_ENABLED_ENV,
     EXTREME_CALL_HIGH,
     EXTREME_CALL_LOW,
+    GAP_FILL_V2_READER_MODEL,
+    GEMINI_SEARCH_DEFAULT_MODEL,
     THIN_PUBLISH_BINARY_CEIL,
     THIN_PUBLISH_BINARY_FLOOR,
     donated_openrouter_key_enabled,
@@ -88,6 +92,15 @@ class TestDonatedOpenRouterKeyMasterSwitch:
     def test_explicit_true_enables(self, monkeypatch):
         monkeypatch.setenv(DONATED_OPENROUTER_KEY_ENABLED_ENV, "true")
         assert donated_openrouter_key_enabled() is True
+
+
+class TestGeminiNativeResearchModels:
+    """The grounded search and document reader rotate as one native-SDK pair."""
+
+    def test_research_surfaces_share_the_default_model(self):
+        if os.getenv("GAP_FILL_V2_READER_MODEL"):
+            pytest.skip("the reader model has an explicit environment override")
+        assert GEMINI_SEARCH_DEFAULT_MODEL == GAP_FILL_V2_READER_MODEL
 
 
 class TestThinPublishBinaryFloor:

@@ -67,6 +67,14 @@ the 65,536 output cap and the 480s timeout. No paid run checked it before review
 boundary, recorded as the `fall_gemini4_carbon` sub-era in `performance_analysis/eras.py` and pooled
 into `triple_fall_config`.
 
+**2026-12-18 (Gemini Helium selected for the native research surfaces):** At the operator's request, grounded
+search and the native `url_context` reader (`GEMINI_SEARCH_DEFAULT_MODEL` and `GAP_FILL_V2_READER_MODEL`) move
+together from `gemini-4-hydrogen` to `gemini-helium`, keeping their existing thinking levels. Google's AI Studio
+model list includes `models/gemini-helium` (1,048,576 input tokens and thinking support); OpenRouter lists
+`google/gemini-helium` at the same per-token prices as `google/gemini-4-hydrogen`. No live call has been made
+with Helium. The config-era boundary uses the merge-to-main committer timestamp and will be recorded in
+`performance_analysis/eras.py` when that merge exists.
+
 **2026-11-13 (Gemini 4 Hydrogen for the native research surfaces, PR #82, e5b3b52, 2026-11-13T12:43:02Z):** At
 the operator's request, the grounded-search provider and the native `url_context` reader (`GEMINI_SEARCH_DEFAULT_MODEL`
 and `GAP_FILL_V2_READER_MODEL`) move together from `gemini-3.8-flash` to `gemini-4-hydrogen` at unchanged thinking
@@ -160,7 +168,7 @@ A support model sits in one of two places, and the boundary is who builds the cl
 
 ### Model-id strings in `constants.py`
 
-- **Gemini native SDK**: `GEMINI_SEARCH_DEFAULT_MODEL` (the grounded-search provider) and `GAP_FILL_V2_READER_MODEL` (the paid `url_context` reader on the resolution-source fetcher's last rung). Both call google-genai directly and never build a `GeneralLlm` at all. They deliberately carry the SAME id, so one live verification covers both surfaces and one model draws the 5,000-prompt monthly grounded allowance the whole AI Studio key shares; `tests/test_constants.py::TestGeminiNativeSdkModelDefaults` fails if they diverge. Rotating them is therefore a two-line edit in `constants.py` plus the one expected value in that test, checked with `uv run python scripts/probes/gemini_verify.py --i-accept-spend` (paid, cents, operator-gated; see [operations.md](operations.md)). A per-run override goes through the `GEMINI_SEARCH_MODEL` env var named by `GEMINI_SEARCH_MODEL_ENV`.
+- **Gemini native SDK**: `GEMINI_SEARCH_DEFAULT_MODEL` (the grounded-search provider) and `GAP_FILL_V2_READER_MODEL` (the paid `url_context` reader on the resolution-source fetcher's last rung). Both call google-genai directly and never build a `GeneralLlm`. They carry the same id; `tests/test_constants.py::TestGeminiNativeResearchModels` checks that relationship, and the provider tests check that the configured model reaches the SDK call. Rotating them is a two-line edit in `constants.py`. A live verification uses `uv run python scripts/probes/gemini_verify.py --i-accept-spend` (paid, operator-gated; see [operations.md](operations.md)). A per-run override goes through the `GEMINI_SEARCH_MODEL` env var named by `GEMINI_SEARCH_MODEL_ENV`.
 - **Native OpenAI search**: `NATIVE_SEARCH_DEFAULT_MODEL`, overridable per run through the `NATIVE_SEARCH_MODEL` env var named by `NATIVE_SEARCH_MODEL_ENV`.
 - **Gap-fill role**: `GAP_FILL_V2_DRIVER_MODEL` for the agentic loop driver (`os.getenv`-overridable, like the v2 reader).
 - **Classifier**: `FINANCIAL_CLASSIFIER_MODEL` (does this question need financial data?). The backtest-only leakage screen and its `LEAKAGE_DETECTOR_MODEL` were deleted with the live-research backtest; the archive-replay backtest controls leakage with the manifest's leak cutoff instead.

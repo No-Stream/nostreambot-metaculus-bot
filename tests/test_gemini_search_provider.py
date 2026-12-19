@@ -363,7 +363,9 @@ async def test_zero_verified_links_suppresses_and_records_loss(
     assert out == ""
     assert "GEMINI_SELF_CITATION: question=6004" in caplog.text
     assert "links=1 unique=1 resolved=0 unverified=1 sources=0" in caplog.text
-    assert "GEMINI_UNGROUNDED_SUPPRESSED: question=6004 model=gemini-4-hydrogen queries=30" in caplog.text
+    assert (
+        f"GEMINI_UNGROUNDED_SUPPRESSED: question=6004 model={gemini_search.GEMINI_SEARCH_DEFAULT_MODEL} queries=30"
+    ) in caplog.text
     detail = pop_provider_detail(6004, "gemini_search")
     assert _is_lost_source(detail["sources"]["grounding"])
 

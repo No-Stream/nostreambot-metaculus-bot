@@ -34,13 +34,11 @@ from typing import Any, NamedTuple
 from google import genai
 from google.genai import types as genai_types
 
-from metaculus_bot.constants import GOOGLE_API_KEY_ENV
+from metaculus_bot.constants import GEMINI_SEARCH_DEFAULT_MODEL, GOOGLE_API_KEY_ENV
 from metaculus_bot.research.url_context_telemetry import URL_RETRIEVAL_SUCCESS, extract_url_context_telemetry
 
-# The id under test. Deliberately a literal here rather than a read of
-# GEMINI_SEARCH_DEFAULT_MODEL: the point of this probe is to verify an id the repo
-# has NOT adopted yet, so reading the adopted one would test nothing.
-CANDIDATE_MODEL = "gemini-4-hydrogen"
+# Exercise the adopted model on the native SDK before spending on a verification run.
+CANDIDATE_MODEL = GEMINI_SEARCH_DEFAULT_MODEL
 
 # Matched pair for the robots test. Everything about the two calls is identical
 # except the target host's Google-Extended directive.

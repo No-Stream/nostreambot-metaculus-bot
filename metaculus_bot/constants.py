@@ -537,9 +537,9 @@ GEMINI_SEARCH_MODEL_ENV: str = "GEMINI_SEARCH_MODEL"
 GOOGLE_API_KEY_ENV: str = "GOOGLE_API_KEY"
 # OpenRouter Gemini routing only. Receipt: docs/constants.md "GEMINI_USE_DONATED_OPENROUTER_KEY_ENV".
 GEMINI_USE_DONATED_OPENROUTER_KEY_ENV: str = "GEMINI_USE_DONATED_OPENROUTER_KEY"
-# gemini-3.8-flash -> gemini-4-hydrogen 2026-11-13; thinking levels unchanged. Receipt: docs/constants.md
+# gemini-4-hydrogen -> gemini-helium 2026-12-18; thinking levels unchanged. Receipt: docs/constants.md
 # "GEMINI_SEARCH_DEFAULT_MODEL".
-GEMINI_SEARCH_DEFAULT_MODEL: str = "gemini-4-hydrogen"
+GEMINI_SEARCH_DEFAULT_MODEL: str = "gemini-helium"
 # 6 min: a 10-round AFC chain takes 150-200 s. Receipt: docs/constants.md "GEMINI_SEARCH_TIMEOUT".
 GEMINI_SEARCH_TIMEOUT: int = 360
 # Per-call wall for resolving all cited search links; use the remaining search wall. Receipt: docs/constants.md "GEMINI_SEARCH_LINK_RESOLVE_TIMEOUT_S".
@@ -593,7 +593,7 @@ GAP_FILL_V2_DRIVER_MODEL = GAP_FILL_V2_DEFAULT_CONFIG.model
 GAP_FILL_V2_DRIVER_EFFORT = GAP_FILL_V2_DEFAULT_CONFIG.effort
 GAP_FILL_V2_MAX_TOOL_CALLS = GAP_FILL_V2_DEFAULT_CONFIG.max_tool_calls
 GAP_FILL_V2_WALL_DEADLINE = GAP_FILL_V2_DEFAULT_CONFIG.wall_deadline_s
-GAP_FILL_V2_READER_MODEL: str = os.getenv("GAP_FILL_V2_READER_MODEL") or "gemini-4-hydrogen"
+GAP_FILL_V2_READER_MODEL: str = os.getenv("GAP_FILL_V2_READER_MODEL") or "gemini-helium"
 # Reserve the last part of the research window for writing the report.
 GAP_FILL_V2_CONCLUDE_THRESHOLD: float = _float_env("GAP_FILL_V2_CONCLUDE_THRESHOLD", 90.0)
 # The JS-wall heuristic that escalates plain HTTP to headless Chromium; tools.py consumes it.
@@ -617,6 +617,9 @@ FINANCIAL_VARIANCE_RATIO_MIN_RETURNS: int = 120
 FINANCIAL_FRED_VINTAGE_PRINTS: int = 4
 # Unbounded before, and the executor is shared. Receipt: docs/constants.md "MAX_FINANCIAL_IDENTIFIERS".
 MAX_FINANCIAL_IDENTIFIERS: int = 12
+# Bounds retries for yfinance's SQLite timezone-cache lock within the known-API call deadline.
+YAHOO_SQLITE_CACHE_MAX_ATTEMPTS: int = 3
+YAHOO_SQLITE_CACHE_RETRY_DELAY_S: float = 0.1
 
 # FRED and ALFRED stall requests that carry a spoofed browser identity. Receipt: docs/constants.md "PROJECT_USER_AGENT".
 PROJECT_USER_AGENT: str = "nostreambot-metaculus-bot/1.0 (https://github.com/No-Stream/nostreambot-metaculus-bot)"
