@@ -2,19 +2,22 @@
 
 import json
 from collections import Counter, defaultdict
+from dataclasses import replace
+from pathlib import Path
 from statistics import fmean, median
 from typing import Any, cast
 
 import numpy as np
 
+from metaculus_bot.backtest.live.leak_gate import confirmed_leaks as read_confirmed_leaks
 from metaculus_bot.backtest.manifest import ManifestQuestion
 from metaculus_bot.backtest.metrics import _peer_value
 from metaculus_bot.backtest.reply_scoring import STATUS_FORECAST_EXTRACTED, STATUS_SCORED
-from metaculus_bot.backtest.report import ReportInputs, _selected_runs
+from metaculus_bot.backtest.report import ReportInputs, RunData, _selected_runs
 from metaculus_bot.backtest.report_formatting import display, markdown_table
 from metaculus_bot.backtest.run_dir import CallRow
 from metaculus_bot.bootstrap import bootstrap_means
-from metaculus_bot.constants import BACKTEST_REPORT_BOOTSTRAP_RESAMPLES
+from metaculus_bot.constants import BACKTEST_REPORT_BOOTSTRAP_RESAMPLES, STATUS_MARKET_EXCLUDED
 from metaculus_bot.scoring_common import brier_score
 
 
@@ -39,6 +42,7 @@ def _process(rows: list[CallRow]) -> dict[str, Any]:
         "sessions": len(rows),
         "completions": len(rows) - failures.total(),
         "failures": failures,
+        "leak_count": sum(row.extra.get("leak_count", 0) for row in rows),
         "rungs": Counter(row.rung for row in rows if row.rung),
         "unpriced_calls": _unpriced(rows),
         "cost_usd": _summary([row.cost_usd for row in rows if row.cost_usd is not None]),
@@ -94,7 +98,7 @@ def _question(entry: ManifestQuestion, rows: dict[str, CallRow], *, substitute: 
     }
 
 
-def _accuracy(questions: list[dict[str, Any]], seed: int) -> dict[str, Any]:
+def _accuracy(questions: list[dict[str, Any]], seed: int, *, has_resolved_questions: bool) -> dict[str, Any]:
     paired = [q for q in questions if q["difference"] is not None]
     by_type = {}
     for q in paired:
@@ -104,7 +108,7 @@ def _accuracy(questions: list[dict[str, Any]], seed: int) -> dict[str, Any]:
     binary = [q["brier"] for q in paired if q["qtype"] == "binary"]
     gains = [q["gain"] for q in questions]
     return {
-        "status": "available" if questions else "pending",
+        "status": "available" if has_resolved_questions else "pending",
         "questions": questions,
         "difference": _difference([q["difference"] for q in paired], seed),
         "by_type": by_type,
@@ -133,7 +137,7 @@ def _markdown(report: dict[str, Any]) -> str:
     measures = []
     for key in process["simple"]:
         cells = [process[arm][key] for arm in ("simple", "rigor")]
-        if key in ("sessions", "completions", "failures", "rungs", "unpriced_calls"):
+        if key in ("sessions", "completions", "failures", "leak_count", "rungs", "unpriced_calls"):
             measures.append([key.replace("_", " "), *cells])
         else:
             measures.append([key.replace("_", " "), *(f"{display(v['mean'])} / {display(v['median'])}" for v in cells)])
@@ -152,6 +156,8 @@ def _markdown(report: dict[str, Any]) -> str:
             "## Accuracy",
             "",
             "Differences are rigor minus simple. Intervals are 95% question bootstrap intervals for the mean. Lower Brier scores are better.",
+            f"Confirmed leak pairs excluded from the primary analysis: {report['confirmed_leaks']['count']}.",
+            f"Market-screened questions excluded from accuracy: {report['market_exclusions']['count']}.",
             "",
         ]
     )
@@ -164,6 +170,8 @@ def _markdown(report: dict[str, Any]) -> str:
             "Research gain": accuracy["gain"]["difference"],
             "Replace failures with pre-research forecasts": report["sensitivity"]["substitute_pre"]["difference"],
             "Exclude fresh markets and nowcasts": report["sensitivity"]["exclude_flagged"]["difference"],
+            "Exclude provider source hits": report["sensitivity"]["exclude_provider_source_hits"]["difference"],
+            "Include confirmed leak pairs": report["sensitivity"]["include_confirmed_leaks"]["difference"],
         }
         lines.extend(
             markdown_table(
@@ -224,6 +232,34 @@ def _markdown(report: dict[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _exclusions(inputs: ReportInputs, selected_runs: list[RunData]) -> tuple[set[int], set[int]]:
+    confirmed: set[int] = set()
+    for source_run, selected_run in zip(inputs.runs, selected_runs, strict=True):
+        run_dir = source_run.metadata.get("run_dir")
+        if run_dir is None and len(selected_runs) == 1:
+            run_dir = inputs.output_dir
+        if run_dir is None:
+            continue
+        payload = read_confirmed_leaks(Path(run_dir), {entry.question_id for entry in source_run.manifest.questions})
+        selected_qids = {entry.question_id for entry in selected_run.manifest.questions}
+        confirmed.update(payload & selected_qids)
+    unknown = confirmed - {row.question_id for run in selected_runs for row in run.rows}
+    if unknown:
+        raise ValueError(f"confirmed leak question IDs are absent from report rows: {sorted(unknown)}")
+    market_excluded = {
+        row.question_id for run in selected_runs for row in run.rows if row.status == STATUS_MARKET_EXCLUDED
+    }
+    return confirmed, market_excluded
+
+
+def leak_free_inputs(inputs: ReportInputs) -> ReportInputs:
+    """Use the primary accuracy cohort for the optional pooled ability fit."""
+    runs = _selected_runs(inputs)
+    confirmed, markets = _exclusions(inputs, runs)
+    ids = {row.question_id for run in runs for row in run.rows} - confirmed - markets
+    return replace(inputs, question_ids=tuple(sorted(ids)))
+
+
 def write_live_report(inputs: ReportInputs) -> None:
     runs = _selected_runs(inputs)
     rows: dict[int, dict[str, CallRow]] = defaultdict(dict)
@@ -235,9 +271,17 @@ def write_live_report(inputs: ReportInputs) -> None:
     resolved = [
         q for run in runs for q in run.manifest.questions if q.resolution_parsed is not None and q.question_id in rows
     ]
-    questions = [_question(q, rows[q.question_id], substitute=False) for q in resolved]
+    confirmed_leaks, market_excluded = _exclusions(inputs, runs)
+    analysis_resolved = [q for q in resolved if q.question_id not in market_excluded]
+    clean_resolved = [q for q in analysis_resolved if q.question_id not in confirmed_leaks]
+    questions = [_question(q, rows[q.question_id], substitute=False) for q in clean_resolved]
     flagged = {
-        qid for qid, batch in rows.items() if any(r.extra["market_flags"] or r.extra["nowcast"] for r in batch.values())
+        qid
+        for qid, batch in rows.items()
+        if any(r.extra.get("market_flags", []) or r.extra.get("nowcast", False) for r in batch.values())
+    }
+    provider_source_hits = {
+        qid for qid, batch in rows.items() if any(r.extra.get("provider_source_hit", False) for r in batch.values())
     }
     briefings = [batch["briefing"] for batch in rows.values() if "briefing" in batch]
     seed = inputs.mcmc_seed
@@ -250,10 +294,36 @@ def write_live_report(inputs: ReportInputs) -> None:
         "process": {
             arm: _process([batch[arm] for batch in rows.values() if arm in batch]) for arm in ("simple", "rigor")
         },
-        "accuracy": _accuracy(questions, seed),
+        "accuracy": _accuracy(questions, seed, has_resolved_questions=bool(resolved)),
+        "confirmed_leaks": {
+            "count": len(confirmed_leaks),
+            "question_ids": sorted(confirmed_leaks),
+        },
+        "market_exclusions": {
+            "count": len(market_excluded),
+            "question_ids": sorted(market_excluded),
+        },
         "sensitivity": {
-            "substitute_pre": _accuracy([_question(q, rows[q.question_id], substitute=True) for q in resolved], seed),
-            "exclude_flagged": _accuracy([q for q in questions if q["question_id"] not in flagged], seed),
+            "substitute_pre": _accuracy(
+                [_question(q, rows[q.question_id], substitute=True) for q in clean_resolved],
+                seed,
+                has_resolved_questions=bool(resolved),
+            ),
+            "exclude_flagged": _accuracy(
+                [q for q in questions if q["question_id"] not in flagged],
+                seed,
+                has_resolved_questions=bool(resolved),
+            ),
+            "exclude_provider_source_hits": _accuracy(
+                [q for q in questions if q["question_id"] not in provider_source_hits],
+                seed,
+                has_resolved_questions=bool(resolved),
+            ),
+            "include_confirmed_leaks": _accuracy(
+                [_question(q, rows[q.question_id], substitute=False) for q in analysis_resolved],
+                seed,
+                has_resolved_questions=bool(resolved),
+            ),
         },
         "limitations": [
             "With 28 pairs the approximate 95% margin is 0.37 paired standard deviations. Type breakdowns are descriptive.",

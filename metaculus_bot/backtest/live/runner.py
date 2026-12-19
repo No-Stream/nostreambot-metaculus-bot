@@ -31,7 +31,7 @@ from metaculus_bot.backtest.run_dir import (
 )
 from metaculus_bot.backtest.spend import InvocationBudget, build_parser_llm, parser_ledger_usd
 from metaculus_bot.config import load_environment
-from metaculus_bot.constants import RESEARCH_PROTOCOL_BENCH_ORDER_SEED
+from metaculus_bot.constants import RESEARCH_PROTOCOL_BENCH_ORDER_SEED, STATUS_MARKET_EXCLUDED
 from metaculus_bot.credit_telemetry import install_role_spend_tracker
 from metaculus_bot.research.agentic import build_gap_fill_tools
 from metaculus_bot.research.agentic.driver_prompt import SupportedQuestion
@@ -137,8 +137,29 @@ class _Run:
                 extra={**snapshot.flags(), "unpriced_calls": snapshot.unpriced_calls},
             )
             append_row(self.path, row)
+            self.saved[qid, BRIEFING_ARM] = row
             if not existing:
                 self.charge(qid, snapshot.spend_usd)
+        if snapshot.market_flags:
+            markets = "; ".join(
+                str(market.get("market") or market.get("title") or market) for market in snapshot.market_flags
+            )
+            excluded = CallRow(
+                qid,
+                entry.qtype,
+                "excluded",
+                self.options.experiment.model_label,
+                1,
+                STATUS_MARKET_EXCLUDED,
+                "",
+                started_utc=snapshot.started_utc,
+                finished_utc=snapshot.finished_utc,
+                error=f"Market eligibility screen found same-quantity market(s): {markets}",
+                extra={**snapshot.flags(), "reason": "same_quantity_market"},
+            )
+            append_row(self.path, excluded)
+            self.saved[qid, excluded.arm] = excluded
+            return
         arms = self.options.experiment.arms
         starts = {arm: self.saved[qid, arm].started_utc for arm in arms if (qid, arm) in self.saved}
         previous = tuple(starts)
@@ -184,9 +205,11 @@ async def run_live(run_dir: Path, options: LiveOptions, *, deps: LiveDeps | None
             raise ValueError("Cannot research a resolved question")
         await _together(*(run.question(entries[qid], estimates[qid]) for qid in order))
         counts = Counter(row.status for row in run.saved.values() if row.arm in options.experiment.arms)
+        excluded_markets = sum(row.status == STATUS_MARKET_EXCLUDED for row in run.saved.values())
         meta["summary"] = {
             **counts,
             STATUS_SESSION_FAILED: counts[STATUS_SESSION_FAILED],
+            STATUS_MARKET_EXCLUDED: excluded_markets,
             "spent_usd": run.budget.spent_usd,
             "budget_stopped": run.stopped,
         }

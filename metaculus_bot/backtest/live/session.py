@@ -17,7 +17,7 @@ from forecasting_tools import GeneralLlm
 from metaculus_bot.backtest.experiment import LiveExperiment
 from metaculus_bot.backtest.experiments.research_protocol import PRE_SUFFIX, protocol_for, system_prompt_for
 from metaculus_bot.backtest.live.briefing import BriefingSnapshot, GatherBriefing, arm_workspace
-from metaculus_bot.backtest.live.search import MetaculusExclusions
+from metaculus_bot.backtest.live.leak_gate import LeakGate
 from metaculus_bot.backtest.live.trace import ContinuationFailure, Trace
 from metaculus_bot.backtest.manifest import _question_type
 from metaculus_bot.backtest.models import model_by_label
@@ -39,7 +39,7 @@ from metaculus_bot.research.agentic.driver_prompt import SupportedQuestion
 from metaculus_bot.research.agentic.llm import LlmCall
 from metaculus_bot.research.agentic.loop import run_agentic_loop
 from metaculus_bot.research.agentic.tools import question_ladder_context
-from metaculus_bot.research.agentic.types import ContinuationContext, LoopConfig, LoopResult, ToolSpec
+from metaculus_bot.research.agentic.types import ContinuationContext, LoopConfig, LoopResult, ToolOutcome, ToolSpec
 from metaculus_bot.research.agentic_gap_fill import build_loop_inputs
 from metaculus_bot.research.fetch_ladder import guard, run_cache
 from metaculus_bot.research.workspace import workspace as workspace_context
@@ -72,9 +72,10 @@ class SessionResult:
 
 
 class _Continuation(ContinuationForecaster):
-    def __init__(self, context: ContinuationContext, trace: Trace, deadline: float):
+    def __init__(self, context: ContinuationContext, trace: Trace, gate: LeakGate, deadline: float):
         super().__init__(context.driver_model, context, deadline)
         self.trace = trace
+        self.gate = gate
 
     async def _continue(self, messages: list[dict[str, Any]]) -> str:
         self.trace.continuation.append(messages[-1])
@@ -90,11 +91,15 @@ class _Continuation(ContinuationForecaster):
             args.pop("input_files", None)
             call = {**call, "function": {**function, "arguments": json.dumps(args)}}
         reply = await super()._tool_reply(call)
+        if function["name"] == "run_python":
+            reply["content"] = self.gate.lines(reply["content"], f"continuation.run_python.{call['id']}")
         self.trace.continuation.append(reply)
         return reply
 
 
-async def _forecast(question: SupportedQuestion, result: LoopResult, trace: Trace) -> tuple[str | None, str | None]:
+async def _forecast(
+    question: SupportedQuestion, result: LoopResult, trace: Trace, gate: LeakGate
+) -> tuple[str | None, str | None]:
     if result.telemetry.error:
         return None, result.telemetry.error
     if result.telemetry.refusal:
@@ -105,7 +110,7 @@ async def _forecast(question: SupportedQuestion, result: LoopResult, trace: Trac
     trace.phase = "continuation"
     prompt = render_prompt(question, CONTINUATION_RESEARCH_POINTER)
     wall = FORECASTER_SOFT_DEADLINE / 2
-    continuation = _Continuation(context, trace, time.monotonic() + wall)
+    continuation = _Continuation(context, trace, gate, time.monotonic() + wall)
     try:
         async with asyncio.timeout(wall):
             return await continuation.invoke(prompt), None
@@ -160,8 +165,8 @@ async def _row(
 
 
 @asynccontextmanager
-async def _isolated(snapshot: BriefingSnapshot, owner: str) -> AsyncIterator[None]:
-    temp, ws = arm_workspace(snapshot)
+async def _isolated(snapshot: BriefingSnapshot, owner: str, gate: LeakGate) -> AsyncIterator[None]:
+    temp, ws = arm_workspace(snapshot, gate=gate)
     with temp, run_cache.cache_scope():
         token = workspace_context.set(ws)
         spend = spend_owner.set(owner)
@@ -179,7 +184,7 @@ async def _research(
     arm: str,
     trace: Trace,
     *,
-    exclusions: MetaculusExclusions,
+    gate: LeakGate,
     deps: LiveDeps,
     options: LiveOptions,
 ) -> tuple[LoopResult, int]:
@@ -196,18 +201,25 @@ async def _research(
         question_ref=inputs.question_ref,
         bin_labels=inputs.bin_labels,
     )
+
+    def observe(name: str, arguments: dict[str, Any], outcome: ToolOutcome) -> None:
+        # Dispatch converts handler exceptions into replies outside the wrapped handler.
+        if outcome.method == "internal" and outcome.status == "error":
+            outcome.content_markdown = gate.lines(outcome.content_markdown, f"{name}.error")
+        trace.observe(name, arguments, outcome)
+
     async with guard._get_session() as session:
         ctx = question_ladder_context(session=session)
         tools = deps.build_tools(question.question_text, ctx=ctx)
         result = await run_agentic_loop(
             system_prompt_for(arm, inputs, today),
             inputs.user_brief,
-            [exclusions.wrap(tool) for tool in tools],
+            [gate.wrap(tool) for tool in tools],
             config,
             protocol=protocol_for(arm),
             llm_call=trace.wrap(deps.llm_call_for(config)),
             now=deps.now,
-            tool_observer=trace.observe,
+            tool_observer=observe,
             initial_images=snapshot.images,
             resolution_source_urls=[],
             log_prefix=f"{owner} ",
@@ -222,12 +234,13 @@ async def _extract_rows(
     trace: Trace,
     *,
     result: LoopResult,
+    gate: LeakGate,
     label: str,
     deps: LiveDeps,
 ) -> SessionResult:
     owner = f"{snapshot.question_id}:{arm}"
     try:
-        reply, cause = await _forecast(question, result, trace)
+        reply, cause = await _forecast(question, result, trace, gate)
     finally:
         if result.continuation_context is not None:
             await result.continuation_context.cleanup()
@@ -292,18 +305,16 @@ async def run_session(
     initial = owner_spend_usd(owner)
     label = options.experiment.model_label
     trace = Trace()
-    exclusions = MetaculusExclusions()
-    async with _isolated(snapshot, owner):
-        result, paid = await _research(
-            question, snapshot, arm, trace, exclusions=exclusions, deps=deps, options=options
-        )
-        rows = await _extract_rows(question, snapshot, arm, trace, result=result, label=label, deps=deps)
+    gate = LeakGate(question.question_text, directory)
+    async with _isolated(snapshot, owner, gate):
+        result, paid = await _research(question, snapshot, arm, trace, gate=gate, deps=deps, options=options)
+        rows = await _extract_rows(question, snapshot, arm, trace, gate=gate, result=result, label=label, deps=deps)
     final = rows.final_row
     trace.spend["tools"] = owner_spend_usd(owner) - initial - trace.spend["parser"]
     final.cost_usd = sum(trace.spend.values())
     final.key_alias = rows.pre_row.key_alias = trace.key_alias()
     final.extra.update(
-        metaculus_search_results_dropped=exclusions.search_results, metaculus_reads_blocked=exclusions.reads
+        leak_count=gate.count, metaculus_search_results_dropped=gate.search_results, metaculus_reads_blocked=gate.reads
     )
     final.started_utc = started.isoformat()
     final.finished_utc = datetime.now(UTC).isoformat()

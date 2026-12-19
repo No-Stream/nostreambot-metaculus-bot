@@ -17,6 +17,7 @@ from metaculus_bot.constants import (
     RESEARCH_PROTOCOL_BENCH_BRIEFING_USD_ASSUMED,
     RESEARCH_PROTOCOL_BENCH_EVIDENCE_MARKUP_RESERVE_CHARS,
     RESOLUTION_SOURCE_URL_CONTEXT_MAX_ATTEMPTS,
+    STATUS_MARKET_EXCLUDED,
 )
 from metaculus_bot.research.agentic.tool_backends import _EXA_RETRY_DELAYS_S
 from metaculus_bot.research.agentic.types import LoopConfig
@@ -68,6 +69,7 @@ def estimate_live(
         if set(options.question_ids) - ids:
             raise ValueError("Selected question absent from manifest")
         ids = set(options.question_ids)
+    ids -= {row.question_id for row in rows if row.status == STATUS_MARKET_EXCLUDED}
     costs, assumptions = _costs(options, calibrate_from)
     done = {(row.question_id, row.arm) for row in rows}
     pending = {qid: [arm for arm in costs if (qid, arm) not in done] for qid in sorted(ids)}

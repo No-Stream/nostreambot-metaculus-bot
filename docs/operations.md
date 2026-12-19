@@ -2223,7 +2223,7 @@ outcomes. It runs no research. Each question's research text comes from the rese
 when it forecast that question. The runner scores each reply with the Metaculus log score as it arrives, and the report
 converts score differences to spot-peer points with `baseline_to_peer_factor` (`metaculus_bot/scoring_common.py`). All
 backtest code lives in `metaculus_bot/backtest/` and runs through one command, `make backtest ARGS="<subcommand> ..."`,
-which is `uv run python -m metaculus_bot.backtest`. The `run` and `live-run` subcommands call models and spend money
+which is `uv run python -m metaculus_bot.backtest`. The `run`, `live-run` and `live-leak-audit --llm-pass` commands spend money
 (see "Cost discipline" above). `manifest`, `live-manifest` and `refresh-resolutions` read the Metaculus API;
 `plan`, `live-plan`, `report`, `analyze` and `convert-legacy` read and write local files only.
 
@@ -2257,6 +2257,46 @@ make backtest ARGS="live-run --run-dir <dir> --experiment research_protocol --ef
 The run uses production key routing and the per-invocation budget covers reported OpenRouter spend. AskNews, Exa and
 Gemini calls are counted by owner but have no price in the estimate. A later invocation needs its own approval and
 budget. The runner resumes saved briefings and completed arms from the run directory.
+
+#### Forecast leakage
+
+The bench omits the request for outside crowd odds from both web research prompts. Production keeps that request.
+The runner stops a question after the briefing if the fresh market snapshot lists any same-quantity market.
+The `excluded_market` row identifies the markets. Neither session runs, and the briefing still counts toward spend.
+
+For eligible questions, both arms use the same filter. It removes a provider section when a cited URL points to
+a forecasting site or a cited title repeats at least two distinct six-word sequences from the normalized question.
+It applies those rules to individual search results and whole pages and removes lines attributing forecasts to
+crowds or bots. The question, system prompt and briefing market snapshot are exempt. Related markets remain
+available. Each briefing and session records the rule, location and removed text in `leak_gate.jsonl`.
+
+Before resolution, audit the saved run locally. This command makes no model or research calls.
+
+```bash
+make backtest ARGS="live-leak-audit --run-dir <dir>"
+```
+
+The command prints findings and the estimated model cost, writes `leak_audit.json` and exits nonzero on a deterministic match.
+The audit reads saved download text in `sessions/<qid>/<arm>/workspace/` after the temporary workspace closes.
+
+The separate model pass asks Haiku at low effort whether the evidence contains a forecast, probability or market
+price for this question or an equivalent. It spends credits. Quote the estimate and get approval for each invocation.
+
+```bash
+make backtest ARGS="live-leak-audit --run-dir <dir> --llm-pass --budget-usd <X> --i-accept-spend"
+```
+
+Review every positive by hand, including references in the researcher's own writing. A deterministic match in
+delivered evidence indicates that the filter missed a path. Inspect the source and the complete conversation.
+Record confirmed question IDs in `<dir>/confirmed_leaks.json` as a JSON array of integers. The primary accuracy
+analysis excludes both arms and their initial forecasts for each confirmed question. Process measures retain
+those sessions. The report also computes accuracy including contaminated pairs and separately excluding questions
+where a provider cited a forecasting page.
+
+An uncited page may influence a provider's summary. Images are screened by URL only. An unattributed forecast
+or a same-quantity market found during the loop can escape the deterministic checks.
+
+#### Resolution and artifacts
 
 When questions resolve, refresh them and score the stored forecasts without another parser call:
 

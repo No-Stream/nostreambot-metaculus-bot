@@ -1,0 +1,191 @@
+from pathlib import Path
+
+import pytest
+
+from metaculus_bot.backtest.live.leak_gate import LeakGate
+from metaculus_bot.research.agentic.types import SourcedText, ToolOutcome, ToolSpec
+from metaculus_bot.research.image_assets import ImageView
+from metaculus_bot.research.workspace import PythonWorkspace, workspace
+
+QUESTION_TITLE = "What will be the lowest temperature at Summit Greenland during December 2026?"
+
+
+def make_tool(name: str, outcome: ToolOutcome) -> ToolSpec:
+    async def handler(**arguments):
+        return outcome
+
+    return ToolSpec(name=name, description="fixture", parameters={}, handler=handler, timeout_s=None)
+
+
+class TestLeakGateTools:
+    @pytest.fixture
+    def gate(self, tmp_path: Path) -> LeakGate:
+        return LeakGate(QUESTION_TITLE, tmp_path)
+
+    async def test_search_result_sections_gate_sources_links_and_images_together(self, gate: LeakGate):
+        forecast_url = "https://forecast.agenticlearning.ai/metaculus/558"
+        metaculus_url = "https://www.metaculus.com/questions/46761/example/"
+        weather_url = "https://weather.metoffice.gov.uk/forecast/ghusvj3sd"
+        body = "\n\n".join(
+            [
+                f"### What will be the lowest temperature at Summit, Gre | Forecasting Agent\n"
+                f"URL: {forecast_url}\nHighlights:\n- -55.0 Submitted p50",
+                f"### What will be the lowest temperature at Summit, Greenland during December 2026?\n"
+                f"URL: {metaculus_url}\nHighlights:\n- Latest estimate -55.3 °C",
+                f"### Summit (Greenland) weather - Met Office\nURL: {weather_url}\n"
+                "Highlights:\n- Forecast lows range from -48 to -39 °C",
+            ]
+        )
+        forecast_image = ImageView("forecast", forecast_url, forecast_url, "a", 1, 1, 1, 1, None, b"a")
+        weather_image = ImageView("weather", weather_url, weather_url, "b", 1, 1, 1, 1, None, b"b")
+        outcome = ToolOutcome(
+            content_markdown=body,
+            links=[forecast_url, metaculus_url, weather_url],
+            sourced_texts=[
+                SourcedText(source_url=forecast_url, text="-55.0 Submitted p50"),
+                SourcedText(source_url=metaculus_url, text="Latest estimate -55.3 °C"),
+                SourcedText(source_url=weather_url, text="Forecast lows range from -48 to -39 °C"),
+            ],
+            image_views=[forecast_image, weather_image],
+        )
+
+        result = await gate.wrap(make_tool("search_web", outcome)).handler(query="weather")
+
+        assert weather_url in result.content_markdown
+        assert "-55.0 Submitted p50" not in result.content_markdown
+        assert "Latest estimate -55.3 °C" not in result.content_markdown
+        assert result.links == [weather_url]
+        assert [source.source_url for source in result.sourced_texts] == [weather_url]
+        assert [image.image_id for image in result.image_views] == ["weather"]
+
+    async def test_related_news_is_kept_but_forecasting_lines_are_removed(self, gate: LeakGate):
+        outcome = ToolOutcome(
+            content_markdown=(
+                "### NOAA observations\nURL: https://noaa.gov/data\nHighlights:\n"
+                "- Temperatures are measured hourly.\n"
+                "Community forecast median is 42% among 800 forecasters.\n"
+                "- The record is -69.6 °C."
+            ),
+            links=["https://noaa.gov/data"],
+            sourced_texts=[SourcedText(source_url="https://noaa.gov/data", text="hourly observations")],
+        )
+
+        result = await gate.wrap(make_tool("search_news", outcome)).handler(query="weather")
+
+        assert "Temperatures are measured hourly" in result.content_markdown
+        assert "The record is -69.6 °C" in result.content_markdown
+        assert "Community forecast median" not in result.content_markdown
+
+    @pytest.mark.parametrize("tool_name", ["fetch", "read_document"])
+    async def test_page_with_embedded_forecasting_url_is_refused_and_file_removed(
+        self, gate: LeakGate, tmp_path: Path, tool_name: str
+    ):
+        workspace_path = tmp_path / "workspace"
+        ws = PythonWorkspace(workspace_path)
+        token = workspace.set(ws)
+        try:
+            relative_file = "../inputs/1-copy.txt"
+            copied_file = ws.cwd / relative_file
+            copied_file.parent.mkdir(parents=True, exist_ok=True)
+            copied_file.write_text("forecast content")
+            proxy_url = (
+                "https://archive.example/item?target=https%3A%2F%2Fwww.metaculus.com%2Fquestions%2F46761%2Fexample"
+            )
+            outcome = ToolOutcome(
+                content_markdown="Archived copy with otherwise neutral words.",
+                links=[proxy_url],
+                sourced_texts=[SourcedText(source_url=proxy_url, text="neutral excerpt")],
+                local_file=relative_file,
+            )
+
+            result = await gate.wrap(make_tool(tool_name, outcome)).handler(url="https://archive.example/item")
+
+            assert result.status == "blocked"
+            assert not copied_file.exists()
+            assert not result.links
+            assert not result.sourced_texts
+            assert result.local_file is None
+        finally:
+            workspace.reset(token)
+            await ws.aclose()
+
+    async def test_page_repeating_question_title_is_refused_and_file_removed(self, gate: LeakGate, tmp_path: Path):
+        workspace_path = tmp_path / "workspace"
+        ws = PythonWorkspace(workspace_path)
+        token = workspace.set(ws)
+        try:
+            relative_file = "../inputs/2-copy.txt"
+            copied_file = ws.cwd / relative_file
+            copied_file.parent.mkdir(parents=True, exist_ok=True)
+            copied_file.write_text("page content")
+            outcome = ToolOutcome(
+                content_markdown=(
+                    "Background: What will be the lowest temperature at Summit Greenland during December 2026? "
+                    "The station archive records hourly measurements."
+                ),
+                local_file=relative_file,
+            )
+
+            result = await gate.wrap(make_tool("fetch", outcome)).handler(url="https://example.org/page")
+
+            assert result.status == "blocked"
+            assert not copied_file.exists()
+        finally:
+            workspace.reset(token)
+            await ws.aclose()
+
+    @pytest.mark.parametrize("tool_name", ["known_api_lookup", "fred_series", "yahoo_history", "run_python"])
+    async def test_other_external_tools_still_line_gate(self, gate: LeakGate, tool_name: str):
+        outcome = ToolOutcome(
+            content_markdown=(
+                "Useful observations from a public source.\n"
+                "Metaculus community estimate is 71%.\n"
+                "A second temperature observation is available."
+            )
+        )
+
+        result = await gate.wrap(make_tool(tool_name, outcome)).handler()
+
+        assert "Useful observations" in result.content_markdown
+        assert "Metaculus community estimate" not in result.content_markdown
+        assert "second temperature observation" in result.content_markdown
+
+    async def test_loop_market_snapshot_is_gated(self, gate: LeakGate):
+        outcome = ToolOutcome(content_markdown="Metaculus community estimate is 71%.")
+
+        result = await gate.wrap(make_tool("market_snapshot", outcome)).handler()
+
+        assert "Metaculus community estimate" not in result.content_markdown
+
+    async def test_attribution_lines_are_removed_from_saved_text(self, gate: LeakGate, tmp_path: Path):
+        ws = PythonWorkspace(tmp_path / "workspace")
+        token = workspace.set(ws)
+        try:
+            local_file = "../inputs/notes.txt"
+            path = ws.cwd / local_file
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("Useful measurement.\nMetaculus community median is 0.71.\nAnother fact.\n")
+            outcome = ToolOutcome(content_markdown="Saved observations.", local_file=local_file)
+
+            result = await gate.wrap(make_tool("run_python", outcome)).handler()
+
+            assert result.local_file == local_file
+            assert path.read_text() == "Useful measurement.\nAnother fact.\n"
+        finally:
+            workspace.reset(token)
+            await ws.aclose()
+
+    async def test_internal_tools_are_returned_without_wrapping(self, gate: LeakGate):
+        for tool_name in ("private_forecast", "set_research_plan", "record_findings", "conclude"):
+            tool = make_tool(tool_name, ToolOutcome(content_markdown="Metaculus community median is 0.5."))
+
+            assert gate.wrap(tool) is tool
+
+    async def test_native_refusal_is_preserved(self, gate: LeakGate):
+        refusal = "provider-123"
+        tool = make_tool("fetch", ToolOutcome(content_markdown=refusal, status="blocked", method="blocked"))
+
+        result = await gate.wrap(tool).handler(url="https://example.org/refused")
+
+        assert result.content_markdown == refusal
+        assert result.status == "blocked"

@@ -7,7 +7,9 @@ under a heading named for the constant.
 """
 
 import json
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Literal, NamedTuple
@@ -62,6 +64,21 @@ _EXAMPLE_PROB_DECIMALS = 4
 # Epsilons so no illustrative bucket lands at exactly 0.0 or 1.0; the prompt asks for (0, 1).
 _EXAMPLE_PROB_FLOOR = 0.01
 _EXAMPLE_PROB_CEIL = 0.99
+
+_SUPPRESS_OUTSIDE_VENUE_MARKET_ODDS = ContextVar("suppress_outside_venue_market_odds", default=False)
+
+
+def outside_venue_market_odds_requested() -> bool:
+    return not _SUPPRESS_OUTSIDE_VENUE_MARKET_ODDS.get()
+
+
+@contextmanager
+def outside_venue_market_odds_scope(suppress: bool) -> Iterator[None]:
+    token = _SUPPRESS_OUTSIDE_VENUE_MARKET_ODDS.set(suppress)
+    try:
+        yield
+    finally:
+        _SUPPRESS_OUTSIDE_VENUE_MARKET_ODDS.reset(token)
 
 
 def _build_example_probs(n_opts: int) -> list[float]:
@@ -286,7 +303,9 @@ def web_research_prompt(
         if allow_resolution_source_reading
         else ""
     )
-    prediction_markets_instruction = "" if is_benchmarking else f"\n{_OUTSIDE_VENUE_MARKET_ODDS_BULLET}"
+    prediction_markets_instruction = (
+        "" if is_benchmarking or not outside_venue_market_odds_requested() else f"\n{_OUTSIDE_VENUE_MARKET_ODDS_BULLET}"
+    )
     benchmarking_warning = _benchmarking_warning("search") if is_benchmarking else ""
     options_block = f"\n{_mc_options_line(options)}" if options else ""
 

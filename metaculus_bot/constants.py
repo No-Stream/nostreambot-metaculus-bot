@@ -843,3 +843,25 @@ RESEARCH_FILE_BYTES = 64 * 1024**2
 RESEARCH_INPUT_BYTES = 256 * 1024**2
 RESEARCH_WORK_BYTES = 128 * 1024**2
 PYTHON_MEMORY_BYTES = 2 * 1024**3
+
+RESEARCH_LEAK_INTERNAL_TOOLS = frozenset({"private_forecast", "set_research_plan", "record_findings", "conclude"})
+RESEARCH_LEAK_HOSTS = (
+    *QUESTION_PLATFORM_HOSTS,
+    "forecast.agenticlearning.ai",
+    "metaforecast.org",
+    "gjopen.com",
+    "goodjudgment.com",
+    "infer-pub.com",
+    "inferforecast.com",
+)
+RESEARCH_LEAK_ATTRIBUTION = (
+    r"\b(?:metaculus|mantic|metaforecast|good\s*judg(?:e)?ment(?: open)?|gjopen|futureeval|bot tournament|"
+    r"(?-i:INFER)|community\s+(?:forecast|prediction|estimate|median)s?|[\d,]+\s+forecasters|"
+    r"crowd\s+(?:estimate|forecast(?:ing)?|odds|probabilit(?:y|ies)|prediction)s?|forecasting\s+(?:agent|bot)s?|"
+    r"submitted\s+p50|latest\s+estimate)\b"
+)
+RESEARCH_LEAK_SHINGLE_WORDS = 6
+RESEARCH_LEAK_MIN_SHINGLES = 2
+RESEARCH_LEAK_AUDIT_OUTPUT_TOKENS = 128
+RESEARCH_LEAK_AUDIT_CHUNK_CHARS = 32_000
+STATUS_MARKET_EXCLUDED = "excluded_market"

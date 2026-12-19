@@ -21,7 +21,9 @@ from metaculus_bot.backtest.experiments import EXPERIMENTS, LIVE_EXPERIMENTS
 from metaculus_bot.backtest.experiments.prompt_trim import PRODUCTION_PROMPT_ARM_NAME
 from metaculus_bot.backtest.legacy import convert_benchmarker, convert_legacy_run
 from metaculus_bot.backtest.live.estimate import estimate_live
+from metaculus_bot.backtest.live.leak_audit import audit_run, run_llm_audit
 from metaculus_bot.backtest.live.manifest import build_prospective_manifest
+from metaculus_bot.backtest.live.report import leak_free_inputs
 from metaculus_bot.backtest.live.resolutions import refresh_resolutions, score_stored_forecasts
 from metaculus_bot.backtest.live.runner import LiveOptions, run_live
 from metaculus_bot.backtest.manifest import build_contexts, build_manifest, load_manifest, write_manifest
@@ -71,6 +73,11 @@ def _add_analysis_parser(subs: argparse._SubParsersAction) -> None:
 def _validate_report_args(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
     if args.command == "report" and args.model_ability_arm is not None and not args.model_ability:
         parser.error("--model-ability-arm requires --model-ability")
+    if args.command == "live-leak-audit":
+        if args.llm_pass and (not args.i_accept_spend or args.budget_usd is None):
+            parser.error("--llm-pass requires both --i-accept-spend and --budget-usd")
+        if not args.llm_pass and (args.i_accept_spend or args.budget_usd is not None):
+            parser.error("--budget-usd and --i-accept-spend require --llm-pass")
 
 
 def _add_live_parsers(subs: argparse._SubParsersAction) -> None:
@@ -91,6 +98,11 @@ def _add_live_parsers(subs: argparse._SubParsersAction) -> None:
             sub.add_argument("--budget-usd", type=positive_finite_float, required=True)
             sub.add_argument("--i-accept-spend", action="store_true", required=True)
             sub.add_argument("--question-concurrency", type=positive_int, default=1)
+    leak_audit = subs.add_parser("live-leak-audit")
+    leak_audit.add_argument("--run-dir", type=Path, required=True)
+    leak_audit.add_argument("--llm-pass", action="store_true")
+    leak_audit.add_argument("--budget-usd", type=positive_finite_float)
+    leak_audit.add_argument("--i-accept-spend", action="store_true")
 
 
 def _live(args: argparse.Namespace) -> int:
@@ -123,6 +135,24 @@ def _live(args: argparse.Namespace) -> int:
         )
     sys.stdout.write(json.dumps(result, indent=2) + "\n")
     return 0
+
+
+def _live_leak_audit(args: argparse.Namespace) -> int:
+    with RunLock(args.run_dir):
+        result = audit_run(args.run_dir)
+        if args.llm_pass:
+            result["llm_audit"] = asyncio.run(run_llm_audit(args.run_dir, args.budget_usd))
+        else:
+            existing_path = args.run_dir / "leak_audit.json"
+            if existing_path.exists():
+                saved = json.loads(existing_path.read_text(encoding="utf-8"))
+                if "llm_audit" in saved:
+                    result["llm_audit"] = saved["llm_audit"]
+        rendered = json.dumps(result, indent=2, ensure_ascii=False)
+        (args.run_dir / "leak_audit.json").write_text(rendered + "\n", encoding="utf-8")
+    sys.stdout.write(rendered + "\n")
+    llm_findings = result.get("llm_audit", {}).get("findings", [])
+    return 1 if result["deterministic_findings"] or llm_findings else 0
 
 
 def _add_manifest_parser(subs: argparse._SubParsersAction) -> None:
@@ -297,7 +327,7 @@ def _report(args: argparse.Namespace) -> int:
             read_run_meta(path)["label"],
             load_manifest(path / "manifest.json"),
             load_rows(path / "calls.jsonl"),
-            read_run_meta(path),
+            {**read_run_meta(path), "run_dir": str(path)},
         )
         for path in args.run_dir
     ]
@@ -328,12 +358,16 @@ def _report(args: argparse.Namespace) -> int:
         model_ability_arm=args.model_ability_arm,
     )
     experiment.write_report(inputs)
+    if isinstance(experiment, LiveExperiment) and inputs.model_ability:
+        inputs = leak_free_inputs(inputs)
     write_model_ability_report(inputs)
     return 0
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
+    if args.command == "live-leak-audit":
+        return _live_leak_audit(args)
     if args.command in ("live-manifest", "live-plan", "live-run", "refresh-resolutions"):
         return _live(args)
     if args.command == "analyze":
@@ -357,7 +391,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             "Spot-peer scores against resolutions; questions without a published spot-peer anchor are listed "
             "under unanchored_questions and left out of the scores."
         )
-        print(rendered)
+        sys.stdout.write(rendered + "\n")
         return 0
     if args.command == "convert-legacy":
         if args.benchmarker:
