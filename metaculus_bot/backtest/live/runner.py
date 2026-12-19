@@ -3,6 +3,7 @@
 import asyncio
 import json
 import logging
+import math
 import random
 import time
 from collections import Counter
@@ -19,7 +20,7 @@ from metaculus_bot.backtest.live.briefing import BriefingSnapshot, load_snapshot
 from metaculus_bot.backtest.live.estimate import estimate_live
 from metaculus_bot.backtest.live.manifest import live_question
 from metaculus_bot.backtest.live.session import LiveDeps, LiveOptions, run_session
-from metaculus_bot.backtest.live.trace import install_key_tracker
+from metaculus_bot.backtest.live.trace import QuestionSpend, install_key_tracker, question_spend
 from metaculus_bot.backtest.manifest import Manifest, ManifestQuestion, load_manifest
 from metaculus_bot.backtest.models import model_by_label
 from metaculus_bot.backtest.reply_scoring import STATUS_BRIEFING_DONE, STATUS_SESSION_FAILED
@@ -32,10 +33,10 @@ from metaculus_bot.backtest.run_dir import (
     run_logging,
     write_run_meta,
 )
-from metaculus_bot.backtest.spend import InvocationBudget, build_parser_llm, parser_ledger_usd
+from metaculus_bot.backtest.spend import build_parser_llm
 from metaculus_bot.config import load_environment
 from metaculus_bot.constants import RESEARCH_PROTOCOL_BENCH_ORDER_SEED, STATUS_MARKET_EXCLUDED
-from metaculus_bot.credit_telemetry import install_role_spend_tracker
+from metaculus_bot.credit_telemetry import install_role_spend_tracker, owner_spend_usd
 from metaculus_bot.fallback_openrouter import get_generic_key_fallback_count
 from metaculus_bot.research.agentic import build_gap_fill_tools
 from metaculus_bot.research.agentic.driver_prompt import SupportedQuestion
@@ -137,6 +138,8 @@ def _reviewed_snapshot(directory: Path, qid: int, *, resumed: bool = False) -> B
 def _prepare(directory: Path, manifest: Manifest, options: LiveOptions, rows: list[CallRow]) -> dict[str, Any]:
     meta = read_run_meta(directory)
     excluded_tools = sorted(set(options.excluded_tools))
+    if (rows or "max_usd_per_question" in meta) and meta.get("max_usd_per_question") != options.max_usd_per_question:
+        raise ValueError("Cannot change max_usd_per_question on resume")
     if rows and (meta["effort"] != options.effort or meta["experiment"] != options.experiment.name):
         raise ValueError("Cannot change effort or experiment after spending")
     if rows and meta["model"]["label"] != options.experiment.model_label:
@@ -159,6 +162,7 @@ def _prepare(directory: Path, manifest: Manifest, options: LiveOptions, rows: li
         effort=options.effort,
         model=model,
         excluded_tools=excluded_tools,
+        max_usd_per_question=options.max_usd_per_question,
     )
     write_run_meta(directory, meta)
     return meta
@@ -180,7 +184,14 @@ class _Run:
         self.path = directory / "calls.jsonl"
         self.options = options
         self.deps = deps
-        self.budget = InvocationBudget(options.budget_usd, parser_start_usd=parser_ledger_usd())
+        cap = options.max_usd_per_question
+        if cap is None or not math.isfinite(cap) or cap <= 0:
+            raise ValueError("max_usd_per_question must be finite and positive")
+        if not math.isfinite(options.budget_usd) or options.budget_usd <= 0:
+            raise ValueError("budget_usd must be finite and positive")
+        self.cap = cap
+        self.active: dict[int, QuestionSpend] = {}
+        self.spent_usd = 0.0
         self.limit = asyncio.Semaphore(options.question_concurrency)
         self.funds = asyncio.Condition()
         self.stopped = False
@@ -188,32 +199,33 @@ class _Run:
         self.reviewed: dict[int, BriefingSnapshot] = {}
         self.saved = {(row.question_id, row.arm): row for row in load_rows(self.path)}
 
-    def charge(self, qid: int, cost: float) -> None:
-        self.budget.spent_usd += cost
-        # Session costs already include the parser ledger.
-        self.budget.parser_start_usd = parser_ledger_usd()
-        self.budget.pending_usd[str(qid)] = max(0, self.budget.pending_usd[str(qid)] - cost)
+    def can_admit(self) -> bool:
+        reserved = sum(max(self.cap, spend.current) for spend in self.active.values())
+        return self.spent_usd + reserved + self.cap <= self.options.budget_usd
 
-    async def question(self, entry: ManifestQuestion, estimate: float) -> None:
+    async def question(self, entry: ManifestQuestion) -> None:
+        qid = entry.question_id
         async with self.limit:
             async with self.funds:
-                await self.funds.wait_for(lambda: not self.budget.pending_usd or self.budget.can_afford(estimate))
-                if self.stopped or not self.budget.can_afford(estimate):
+                await self.funds.wait_for(lambda: not self.active or self.can_admit())
+                if not self.can_admit():
                     if not self.stopped:
-                        logger.warning(
-                            "Budget stop before question %s: its upper-bound estimate $%.2f exceeds what remains of "
-                            "the budget after $%.2f spent",
-                            entry.question_id,
-                            estimate,
-                            self.budget.spent_usd,
-                        )
+                        logger.warning("Budget stop before question %s after $%.4f spent", qid, self.spent_usd)
                     self.stopped = True
                     return
-                qid = entry.question_id
-                self.budget.pending_usd[str(qid)] = estimate
-            await self.pair(entry)
+                arms = self.options.experiment.arms
+                previous = sum(self.saved[qid, arm].cost_usd or 0.0 for arm in arms if (qid, arm) in self.saved)
+                owners = [f"{qid}:{arm}" for arm in arms]
+                spend = QuestionSpend(self.cap, previous, {owner: owner_spend_usd(owner) for owner in owners})
+                self.active[qid] = spend
+            token = question_spend.set(spend)
+            try:
+                await self.pair(entry)
+            finally:
+                question_spend.reset(token)
             async with self.funds:
-                del self.budget.pending_usd[str(qid)]
+                self.spent_usd += spend.current
+                del self.active[qid]
                 self.funds.notify_all()
 
     async def pair(self, entry: ManifestQuestion) -> None:
@@ -284,7 +296,6 @@ class _Run:
             final.extra.update(
                 resumed=bool(previous), pair_start_times=starts, personal_key_fallbacks=self.fallbacks.counts[qid, arm]
             )
-            self.charge(qid, final.cost_usd or 0.0)
             append_row(self.path, result.pre_row)
             append_row(self.path, final)
             self.saved[qid, arm] = final
@@ -319,7 +330,7 @@ async def run_live(run_dir: Path, options: LiveOptions, *, deps: LiveDeps | None
         handler = run.fallbacks
         fallback_logger.addHandler(handler)
         try:
-            await _together(*(run.question(entries[qid], estimates[qid]) for qid in order))
+            await _together(*(run.question(entries[qid]) for qid in order))
         finally:
             fallback_logger.removeHandler(handler)
         fallbacks = get_generic_key_fallback_count() - handler.initial
@@ -334,7 +345,7 @@ async def run_live(run_dir: Path, options: LiveOptions, *, deps: LiveDeps | None
             **counts,
             STATUS_SESSION_FAILED: counts[STATUS_SESSION_FAILED],
             STATUS_MARKET_EXCLUDED: excluded_markets,
-            "spent_usd": run.budget.spent_usd,
+            "spent_usd": run.spent_usd,
             "personal_key_fallbacks": fallbacks,
             "personal_key_fallbacks_by_question": by_question,
             "budget_stopped": run.stopped,

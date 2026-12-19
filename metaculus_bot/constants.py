@@ -772,8 +772,8 @@ BACKTEST_REPORT_CROSS_POLLINATION_SEED: int = 20261125
 # Sync-mode calls in flight at once; the invocation budget reserves spend for each one before it is sent.
 BACKTEST_SYNC_CONCURRENCY: int = 16
 
-# --- Research protocol bench (experiment-only) ---
 # The paired research-protocol bench is experiment-only. Receipt: docs/constants.md "RESEARCH_PROTOCOL_BENCH_EFFORT".
+RESEARCH_PROTOCOL_BENCH_CAP_MULTIPLE = 4
 RESEARCH_PROTOCOL_BENCH_LONG_CONTEXT = {CROSS_POLLINATION_BENCH_HAIKU_MODEL: (100_000, 5.0)}
 RESEARCH_PROTOCOL_BENCH_EFFORT: str = "high"
 RESEARCH_PROTOCOL_BENCH_EVIDENCE_PASSAGE_MAX_CHARS: int = 1600

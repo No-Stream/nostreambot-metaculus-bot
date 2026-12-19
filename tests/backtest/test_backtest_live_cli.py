@@ -37,7 +37,7 @@ class TestLiveCli:
             "search_web",
         ]
         if command == "live-run":
-            argv.extend(["--budget-usd", "1", "--i-accept-spend"])
+            argv.extend(["--budget-usd", "1", "--max-usd-per-question", "0.5", "--i-accept-spend"])
         args = parse_args(argv)
         assert args.exclude_tools == ["search_news", "search_web"]
 
@@ -48,9 +48,11 @@ class TestLiveCli:
     @pytest.mark.parametrize(
         ("command", "flags"),
         [
-            ("live-run", ["--budget-usd", "1"]),
+            ("live-run", ["--budget-usd", "1", "--max-usd-per-question", "1"]),
+            ("live-run", ["--budget-usd", "1", "--i-accept-spend"]),
+            ("live-run", ["--budget-usd", "1", "--i-accept-spend", "--max-usd-per-question", "0"]),
             ("live-plan", ["--briefing-source", "live"]),
-            ("live-run", ["--i-accept-spend"]),
+            ("live-run", ["--i-accept-spend", "--max-usd-per-question", "1"]),
             ("run", ["--budget-usd", "1", "--i-accept-spend"]),
             ("plan", []),
         ],

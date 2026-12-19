@@ -24,6 +24,8 @@ from metaculus_bot.credit_telemetry import (
     KEY_ALIAS_METADATA_KEY,
     UNKNOWN_KEY_ALIAS,
     _openrouter_call_usage,
+    drain_litellm_callbacks,
+    owner_spend_usd,
     spend_owner,
 )
 from metaculus_bot.research.agentic.dispatch import parse_arguments
@@ -36,7 +38,42 @@ from metaculus_bot.structured_output_schema import NumericStructured, parse_stru
 _current_call: ContextVar[dict[str, Any] | None] = ContextVar("bench_completion", default=None)
 
 
+class QuestionSpendCap(RuntimeError):
+    pass
+
+
+@dataclass
+class QuestionSpend:
+    limit: float
+    previous: float
+    initial: dict[str, float]
+    completions: float = 0.0
+
+    @property
+    def current(self) -> float:
+        return self.completions + sum(owner_spend_usd(owner) - start for owner, start in self.initial.items())
+
+    @property
+    def exhausted(self) -> bool:
+        return self.previous + self.current >= self.limit
+
+
+question_spend: ContextVar[QuestionSpend | None] = ContextVar("bench_question_spend", default=None)
+
+
+def check_spend() -> None:
+    spend = question_spend.get()
+    if spend is not None and spend.exhausted:
+        raise QuestionSpendCap("question_spend_cap")
+
+
 class _KeyTracker(CustomLogger):
+    async def async_pre_call_deployment_hook(self, kwargs: dict[str, object], call_type: Any) -> None:
+        # Deliver the previous parser or tool charge before a nested retry or fallback.
+        if question_spend.get() is not None:
+            await drain_litellm_callbacks()
+            check_spend()
+
     async def async_log_success_event(
         self, kwargs: dict[str, Any], response_obj: Any, start_time: Any, end_time: Any
     ) -> None:
@@ -74,6 +111,7 @@ class Trace:
             return DefaultLlmCall(self.wrap(base.retry_call), self.wrap(base.single_attempt))
 
         async def call(messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None) -> Any:
+            check_spend()
             start = time.monotonic()
             if self.phase not in self.tools_by_phase:
                 self.tools_by_phase[self.phase] = deepcopy(tools or [])
@@ -101,6 +139,9 @@ class Trace:
             event.update(wall_s=time.monotonic() - start, usage=recorded, cost_usd=cost)
             self.calls.append(event)
             self.spend[self.phase] += cost or 0.0
+            spend = question_spend.get()
+            if spend is not None:
+                spend.completions += cost or 0.0
             if self.phase == "continuation":
                 replay = replay_response_message(response)
                 self.continuation.append(replay)

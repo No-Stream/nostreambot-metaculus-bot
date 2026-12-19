@@ -97,12 +97,13 @@ def _add_live_parsers(subs: argparse._SubParsersAction) -> None:
         sub.add_argument("--effort", default=RESEARCH_PROTOCOL_BENCH_EFFORT)
         sub.add_argument("--model", choices=("haiku", "sonnet"))
         sub.add_argument("--exclude-tools", nargs="+", default=())
+        sub.add_argument("--question-concurrency", type=positive_int, default=1)
         if command == "live-plan":
             sub.add_argument("--calibrate-from", type=Path)
         else:
             sub.add_argument("--budget-usd", type=positive_finite_float, required=True)
             sub.add_argument("--i-accept-spend", action="store_true", required=True)
-            sub.add_argument("--question-concurrency", type=positive_int, default=1)
+            sub.add_argument("--max-usd-per-question", type=positive_finite_float, required=True)
     leak_audit = subs.add_parser("live-leak-audit")
     leak_audit.add_argument("--run-dir", type=Path, required=True)
     leak_audit.add_argument("--llm-pass", action="store_true")
@@ -135,8 +136,9 @@ def _live(args: argparse.Namespace) -> int:
             tuple(args.questions) if args.questions else None,
             args.effort,
             args.budget_usd if paid else 0,
-            args.question_concurrency if paid else 1,
+            args.question_concurrency,
             tuple(sorted(set(args.exclude_tools))),
+            max_usd_per_question=args.max_usd_per_question if paid else None,
         )
         if paid:
             return asyncio.run(run_live(directory, options))

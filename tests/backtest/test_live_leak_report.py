@@ -206,7 +206,7 @@ class TestLeakAwareLiveReport:
         monkeypatch.setattr(runner, "install_role_spend_tracker", lambda: None)
         monkeypatch.setattr(runner, "install_key_tracker", lambda: None)
         deps = LiveDeps(Mock(), Mock(), Mock(), time.monotonic)
-        options = LiveOptions(RESEARCH_PROTOCOL, None, "low", 10, 1)
+        options = LiveOptions(RESEARCH_PROTOCOL, None, "low", 10, 1, max_usd_per_question=2)
 
         assert await run_live(run_dir, options, deps=deps) == 0
 

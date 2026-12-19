@@ -15,6 +15,8 @@ from metaculus_bot.constants import (
     ASKNEWS_MAX_TRIES,
     CONTINUATION_MAX_PYTHON_CALLS,
     CONTINUATION_MAX_STEPS,
+    OPENROUTER_OUTPUT_TOKEN_LIMIT,
+    RESEARCH_PROTOCOL_BENCH_CAP_MULTIPLE,
     RESEARCH_PROTOCOL_BENCH_EVIDENCE_MARKUP_RESERVE_CHARS,
     RESEARCH_PROTOCOL_BENCH_LONG_CONTEXT,
     RESOLUTION_SOURCE_URL_CONTEXT_MAX_ATTEMPTS,
@@ -145,6 +147,34 @@ def _costs(options: LiveOptions, calibrate_from: Path | None) -> tuple[dict[str,
     }
 
 
+def _in_flight_costs(options: LiveOptions) -> dict[str, Any]:
+    model = model_by_label(options.experiment.model_label)
+    upper, limits = _costs(options, None)
+    prompt = model.max_tokens + limits["max_tool_calls"] * (limits["tool_result_chars"] + limits["rigor_extra_chars"])
+    prompt += min(CONTINUATION_MAX_STEPS - 1, CONTINUATION_MAX_PYTHON_CALLS) * limits["tool_result_chars"]
+    tier = RESEARCH_PROTOCOL_BENCH_LONG_CONTEXT.get(model.slug)
+    multiplier = tier[1] if tier and prompt > tier[0] else 1
+    max_call = multiplier * (prompt * model.input_usd_per_m + model.max_tokens * model.output_usd_per_m) / 1_000_000
+    parser_call = (
+        multiplier
+        * (prompt * model.input_usd_per_m + OPENROUTER_OUTPUT_TOKEN_LIMIT * model.output_usd_per_m)
+        / 1_000_000
+    )
+    return {
+        "max_in_flight_parser_call_usd": parser_call,
+        "parser_max_output_tokens": OPENROUTER_OUTPUT_TOKEN_LIMIT,
+        "long_context_multiplier": multiplier,
+        "theoretical_upper_bound_usd_per_question": sum(upper.values()),
+        "max_prompt_tokens": prompt,
+        "max_output_tokens": model.max_tokens,
+        "max_in_flight_call_usd": max_call,
+        "overshoot": (
+            "Both limits may be exceeded by calls already in flight, at most one per arm plus any parser call "
+            "per active question. The per-call estimate assumes full tool growth and the model's output allowance."
+        ),
+    }
+
+
 def estimate_live(
     manifest: Manifest, rows: list[CallRow], options: LiveOptions, *, calibrate_from: Path | None
 ) -> dict[str, Any]:
@@ -162,8 +192,13 @@ def estimate_live(
     calls = sessions * LoopConfig(model_by_label(options.experiment.model_label).slug).max_tool_calls
     excluded = set(options.excluded_tools)
     estimates = {qid: sum(costs[a] for a in arms) for qid, arms in pending.items() if arms}
+    recommended = sum(costs.values()) * RESEARCH_PROTOCOL_BENCH_CAP_MULTIPLE if calibrate_from else None
     return {
         "effort": options.effort,
+        "question_concurrency": options.question_concurrency,
+        "recommended_max_usd_per_question": recommended,
+        "minimum_budget_usd": recommended * options.question_concurrency if recommended is not None else None,
+        **_in_flight_costs(options),
         "excluded_tools": sorted(excluded),
         "per_question_usd": sum(costs.values()),
         "total_usd": sum(estimates.values()),

@@ -18,7 +18,7 @@ from metaculus_bot.backtest.experiment import LiveExperiment
 from metaculus_bot.backtest.experiments.research_protocol import PRE_SUFFIX, protocol_for, system_prompt_for
 from metaculus_bot.backtest.live.briefing import BriefingSnapshot, arm_workspace
 from metaculus_bot.backtest.live.leak_gate import LeakGate
-from metaculus_bot.backtest.live.trace import ContinuationFailure, Trace
+from metaculus_bot.backtest.live.trace import ContinuationFailure, QuestionSpendCap, Trace, question_spend
 from metaculus_bot.backtest.manifest import _question_type
 from metaculus_bot.backtest.models import model_by_label
 from metaculus_bot.backtest.prompting import render_prompt
@@ -55,6 +55,7 @@ class LiveOptions:
     budget_usd: float
     question_concurrency: int
     excluded_tools: tuple[str, ...] = ()
+    max_usd_per_question: float | None = None
 
 
 @dataclass(frozen=True)
@@ -114,7 +115,7 @@ async def _forecast(
     try:
         async with asyncio.timeout(wall):
             return await continuation.invoke(prompt), None
-    except ContinuationFailure as exc:
+    except (ContinuationFailure, QuestionSpendCap) as exc:
         return None, str(exc)
     except ContinuationStepExhaustedError:
         return None, "continuation_step_exhausted"
@@ -146,9 +147,12 @@ async def _row(
         error=error,
         extra=snapshot.flags(),
     )
-    if text is not None:
+    spend = question_spend.get()
+    if text is not None and (spend is None or not spend.exhausted):
         try:
             extracted = await extract_reply(question, text, parser, model_name=model_by_label(label).slug)
+        except QuestionSpendCap as exc:
+            row.error = str(exc)
         except ValueExtractionError as exc:
             row.status, row.error = "extraction_failed", str(exc)
         except UnitMismatchError as exc:
@@ -160,6 +164,9 @@ async def _row(
             row.forecast = extracted.cdf if extracted.cdf is not None else extracted.forecast
             row.rung, row.block_present = extracted.rung, extracted.block_present
             row.stated_percentiles = extracted.stated_percentiles
+        await drain_litellm_callbacks()
+    if spend is not None and spend.exhausted:
+        row.status, row.error, row.forecast = STATUS_SESSION_FAILED, "question_spend_cap", None
     row.extra["failure_cause"] = row.error
     return row
 

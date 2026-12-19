@@ -2240,7 +2240,7 @@ Create the manifest, then price the run:
 
 ```bash
 make backtest ARGS="live-manifest --run-dir <dir> --questions <question ids>"
-make backtest ARGS="live-plan --run-dir <dir> --experiment research_protocol --effort high"
+make backtest ARGS="live-plan --run-dir <dir> --experiment research_protocol --effort high --calibrate-from <prior-dir> --question-concurrency 1"
 ```
 
 `live-manifest` freezes the fetched question text, bounds, options and resolution fields alongside the archived
@@ -2250,7 +2250,12 @@ counts for provider calls whose prices are not reported. Its dollar total does n
 bench uses only archived production research, at no briefing cost. Choose the researcher with
 `--model haiku` or `--model sonnet`. With `--calibrate-from <dir>`, the estimate prices each recorded
 session call at the selected model's rates. It requires prompt, cache read, cache write and completion
-counts. It omits long-context surcharges and tool and parser charges.
+counts. It adjusts for measured pricing on the same model or the listed long-context tier when changing
+models. Calibration omits tool and parser charges.
+
+With calibration, `recommended_max_usd_per_question` is four times the estimated cost of a pair.
+`minimum_budget_usd` is that recommendation times the requested question concurrency. Without calibration
+both fields are null. The theoretical upper bound is informational only.
 
 Before a paid run, prepare and review the redacted briefings.
 
@@ -2270,8 +2275,21 @@ on resume. Changing the reviewed evidence requires a separate run directory.
 After separate approval for that invocation, run the experiment with the quoted budget:
 
 ```bash
-make backtest ARGS="live-run --run-dir <dir> --experiment research_protocol --effort high --budget-usd <X> --i-accept-spend --question-concurrency 1"
+make backtest ARGS="live-run --run-dir <dir> --experiment research_protocol --effort high --max-usd-per-question <R> --budget-usd <X> --i-accept-spend --question-concurrency 1"
 ```
+
+The runner reserves R dollars per active question. It admits another question only if reported spend
+plus outstanding reservations and the new reservation fit within `--budget-usd`. Unused funds become
+available when the pair finishes. Both arms share R, including reported tool, continuation and parser
+charges. Once the pair reaches R, neither arm starts another model call. A stopped arm records
+`session_failed` with `question_spend_cap` and its actual spend. The runner does not retry it.
+Resume preserves previous arm charges against R and requires the same R recorded in `run.json`.
+
+Calls already in flight can push spend above either limit by up to one call per arm plus any parser
+call per active question. `live-plan` prices each at maximum assumed prompt tokens times the input rate
+plus maximum output tokens times the output rate, applying the listed long-context multiplier.
+`max_in_flight_call_usd` and `max_in_flight_parser_call_usd` use the plan's full tool output assumption
+and the respective output allowances. These are estimates under those assumptions.
 
 The run uses production key routing and the per-invocation budget covers reported OpenRouter spend. AskNews, Exa and
 Gemini calls are counted by owner but have no price in the estimate. A later invocation needs its own approval and

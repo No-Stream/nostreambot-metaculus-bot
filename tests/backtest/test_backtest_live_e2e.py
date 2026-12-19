@@ -1,3 +1,4 @@
+import asyncio
 import json
 import time
 from collections import Counter
@@ -10,12 +11,14 @@ from unittest.mock import Mock
 import pytest
 from forecasting_tools.data_models.questions import QuestionState
 from litellm import Usage
+from litellm.utils import async_pre_call_deployment_hook
 
 from metaculus_bot.backtest.cli import main
 from metaculus_bot.backtest.experiments.research_protocol import RESEARCH_PROTOCOL
 from metaculus_bot.backtest.live.manifest import build_prospective_manifest
 from metaculus_bot.backtest.live.resolutions import refresh_resolutions, score_stored_forecasts
 from metaculus_bot.backtest.live.runner import LiveDeps, LiveOptions, run_live
+from metaculus_bot.backtest.live.trace import QuestionSpendCap
 from metaculus_bot.backtest.manifest import write_manifest
 from metaculus_bot.backtest.models import model_by_label
 from metaculus_bot.backtest.reply_scoring import STATUS_BRIEFING_DONE, STATUS_FORECAST_EXTRACTED, STATUS_SESSION_FAILED
@@ -123,7 +126,7 @@ class TestLiveBench:
             return FakeLlm(responses)
 
         return (
-            LiveOptions(RESEARCH_PROTOCOL, None, "high", 1000, 2),
+            LiveOptions(RESEARCH_PROTOCOL, None, "high", 1000, 2, max_usd_per_question=1),
             LiveDeps(tools, llm, Mock(), time.monotonic),
             calls,
         )
@@ -182,6 +185,8 @@ class TestLiveBench:
             "research_protocol",
             "--budget-usd",
             "10000",
+            "--max-usd-per-question",
+            "1",
             "--i-accept-spend",
             "--model",
             "sonnet",
@@ -308,6 +313,8 @@ class TestLiveBench:
                     str(tmp_path),
                     "--experiment",
                     options.experiment.name,
+                    "--question-concurrency",
+                    "2",
                     "--calibrate-from",
                     str(tmp_path),
                     "--exclude-tools",
@@ -316,7 +323,10 @@ class TestLiveBench:
             )
             == 0
         )
-        assert json.loads(capsys.readouterr().out)["per_question_usd"] > 0
+        plan = json.loads(capsys.readouterr().out)
+        assert plan["theoretical_upper_bound_usd_per_question"] > plan["per_question_usd"] > 0
+        assert plan["minimum_budget_usd"] == 2 * plan["recommended_max_usd_per_question"] > 0
+        assert plan["max_in_flight_call_usd"] > 0
         assert await run_live(tmp_path, options, deps=deps) == 0
         assert len(calls) == 6
         assert set(calls.values()) == {1}
@@ -379,6 +389,74 @@ class TestLiveBench:
         self.review_all(tmp_path)
         assert await run_live(tmp_path, replace(options, budget_usd=0.001), deps=deps) == 1
         assert not calls
+
+    async def test_question_cap_and_resume(self, bench, tmp_path):
+        options, deps, calls = bench
+        self.review_all(tmp_path)
+        options = replace(options, max_usd_per_question=0.05, budget_usd=1, question_concurrency=1)
+        assert await run_live(tmp_path, options, deps=deps) == 0
+        rows = [r for r in load_rows(tmp_path / "calls.jsonl") if r.arm in options.experiment.arms]
+        assert len(rows) == 6
+        assert all(r.status == STATUS_SESSION_FAILED and r.error == "question_spend_cap" for r in rows)
+        assert all("continuation" not in r.extra["spend_by_role"] for r in rows)
+        meta = read_run_meta(tmp_path)
+        assert meta["max_usd_per_question"] == options.max_usd_per_question
+        assert meta["summary"]["spent_usd"] == pytest.approx(sum(r.cost_usd or 0 for r in rows))
+        assert 0.3 <= meta["summary"]["spent_usd"] <= options.budget_usd
+        with pytest.raises(ValueError, match="max_usd_per_question"):
+            await run_live(tmp_path, replace(options, max_usd_per_question=1), deps=deps)
+        assert calls.total() == 6
+
+    async def test_only_in_flight_completions_can_overshoot(self, bench, tmp_path):
+        options, deps, _ = bench
+        self.review_all(tmp_path)
+        options = replace(options, budget_usd=0.1, max_usd_per_question=0.1)
+        barrier = asyncio.Barrier(2)
+        issued = []
+
+        async def call(messages, tools):
+            issued.append(messages)
+            assert len(issued) <= 2
+            await barrier.wait()
+            reply = response("done")
+            cast(Any, reply).usage = Usage(prompt_tokens=100, completion_tokens=10, total_tokens=110, cost=0.12)
+            return reply
+
+        assert await run_live(tmp_path, options, deps=replace(deps, llm_call_for=lambda _: call)) == 1
+        assert len(issued) == 2
+        assert read_run_meta(tmp_path)["summary"]["spent_usd"] == pytest.approx(0.24)
+        rows = [r for r in load_rows(tmp_path / "calls.jsonl") if r.arm in options.experiment.arms]
+        assert len(rows) == 2
+        assert all(r.error == "question_spend_cap" and r.cost_usd == pytest.approx(0.12) for r in rows)
+
+    async def test_parser_charge_blocks_fallback(self, bench, tmp_path, monkeypatch):
+        options, deps, _ = bench
+        self.review_all(tmp_path)
+        options = replace(options, question_ids=(101,), max_usd_per_question=0.3)
+        attempts = []
+
+        async def parse(*args, **kwargs):
+            await async_pre_call_deployment_hook({}, "acompletion")
+            attempts.append(spend_owner.get())
+            record_llm_call_spend("parser", "personal", cost_usd=0.31, byok_upstream_usd=None)
+            with pytest.raises(QuestionSpendCap):
+                await async_pre_call_deployment_hook({}, "acompletion")
+            raise ValueError("invalid parse")
+
+        monkeypatch.setattr("metaculus_bot.backtest.live.session.extract_reply", parse)
+        assert await run_live(tmp_path, options, deps=deps) == 0
+        assert len(attempts) == 1
+        rows = [r for r in load_rows(tmp_path / "calls.jsonl") if r.arm in options.experiment.arms]
+        assert all(r.error == "question_spend_cap" for r in rows)
+        assert sum(r.extra["spend_by_role"]["parser"] for r in rows) == pytest.approx(0.31)
+
+    async def test_reserve_per_pair(self, bench, tmp_path):
+        options, deps, calls = bench
+        self.review_all(tmp_path)
+        options = replace(options, budget_usd=0.5, max_usd_per_question=0.25)
+        assert await run_live(tmp_path, options, deps=deps) == 1
+        assert calls.total() == 4
+        assert read_run_meta(tmp_path)["summary"]["spent_usd"] == pytest.approx(0.44)
 
     async def test_failed_sessions(self, bench, tmp_path):
         options, deps, _ = bench
