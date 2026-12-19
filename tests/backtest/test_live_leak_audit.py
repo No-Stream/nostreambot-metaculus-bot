@@ -181,3 +181,15 @@ class TestAuditWorkspace:
         assert report["llm_pass_estimated_calls"] == 5
         files = list((run_dir / "sessions/47018/simple/workspace").rglob("*.txt"))
         assert [path.read_text() for path in files] == ["First measurement.\nLater measurement."]
+
+
+class TestReviewerDecision:
+    def test_reads_fenced_and_bare_objects(self) -> None:
+        fenced = 'Looks clean.\n```json\n{"leaked": false, "evidence": ""}\n```'
+        bare = 'Verdict: {"leaked": true, "evidence": "Latest estimate -55.3"} done'
+        assert leak_audit._decision(fenced) == {"leaked": False, "evidence": ""}
+        assert leak_audit._decision(bare) == {"leaked": True, "evidence": "Latest estimate -55.3"}
+
+    def test_raises_without_an_object(self) -> None:
+        with pytest.raises(ValueError, match="no JSON object"):
+            leak_audit._decision("I cannot tell.")

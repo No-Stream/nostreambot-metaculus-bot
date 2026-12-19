@@ -20,6 +20,7 @@ from metaculus_bot.constants import (
     RESEARCH_LEAK_AUDIT_OUTPUT_TOKENS,
     RESEARCH_LEAK_INTERNAL_TOOLS,
 )
+from metaculus_bot.structured_output_schema import extract_json_block, iter_balanced_braces
 
 
 def _message_text(message: dict[str, Any]) -> str:
@@ -294,6 +295,14 @@ def audit_run(run_dir: Path) -> dict[str, Any]:
     }
 
 
+def _decision(text: str) -> dict[str, Any]:
+    """The reviewer's JSON object, fenced or bare."""
+    raw = extract_json_block(text) or next(iter_balanced_braces(text), None)
+    if raw is None:
+        raise ValueError(f"LLM audit reply holds no JSON object: {text[:300]!r}")
+    return json.loads(raw)
+
+
 async def run_llm_audit(run_dir: Path, budget_usd: float) -> dict[str, Any]:
     """Run a priced Haiku low-effort review over every delivered text unit."""
     if not math.isfinite(budget_usd) or budget_usd <= 0:
@@ -317,7 +326,7 @@ async def run_llm_audit(run_dir: Path, budget_usd: float) -> dict[str, Any]:
         budget.add_reply(response.reply)
         if response.reply.charged_usd is None:
             raise ValueError("LLM audit response has no reported charge")
-        decision = json.loads(response.reply.text)
+        decision = _decision(response.reply.text)
         if type(decision.get("leaked")) is not bool or not isinstance(decision.get("evidence"), str):
             raise ValueError("LLM audit returned an invalid decision object")
         if decision["leaked"]:
