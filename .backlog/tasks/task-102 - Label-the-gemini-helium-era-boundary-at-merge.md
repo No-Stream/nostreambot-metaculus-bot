@@ -1,10 +1,10 @@
 ---
 id: TASK-102
 title: Label the helium and research-brief era boundary at merge
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-19 05:11'
-updated_date: '2026-12-20 00:28'
+updated_date: '2026-12-20 05:54'
 labels:
   - operations
 dependencies: []
@@ -23,3 +23,9 @@ The Gemini research and reader models moved from gemini-4-hydrogen to gemini-hel
 - Tool failures are contained in the loop and reported in run status.
 eras.py needs the merge-to-main committer timestamp and SHA, so add the boundary right after the branch merges.
 <!-- SECTION:DESCRIPTION:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Labelled in eras.py as fall_helium_research_brief at 4538131 (PR #98 merge), committer 2026-12-20T05:53:00Z.
+<!-- SECTION:NOTES:END -->
