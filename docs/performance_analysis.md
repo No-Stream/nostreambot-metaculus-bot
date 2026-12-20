@@ -468,12 +468,9 @@ of near-constant config. The agent-forecaster merge (`2f50b5b`, PR #89) does get
 `triple_agent_forecaster`, because it changed the research loop, the roster and the aggregation
 rule at once, so pooling it with the fall roster swaps would mix two pipelines in one arm.
 
-`tests/test_performance_analysis_eras.py` pins each instant against `git log -1 --format=%cI`
-on its merge sha and asserts that sha is on `main`'s first-parent history, so an assertion
-cannot pass by feeding a constant back to itself. It also walks the package and fails on any
-module that redeclares an instant rather than aliasing the object; that scan found a twelfth
-copy the day it was written. Those assertions need the git objects, so CI's test job checks
-out with `fetch-depth: 0` and the tests skip themselves on a shallow clone.
+`tests/test_performance_analysis_eras.py` checks how the tag functions file records around each
+boundary, taking the boundaries as inputs; it does not pin their values, so read a new boundary
+off the first-parent log as described above.
 
 ## The known-pipeline-bug cohort
 

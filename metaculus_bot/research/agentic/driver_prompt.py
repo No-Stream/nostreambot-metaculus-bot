@@ -41,10 +41,10 @@ to check calculations that could change the forecast. Say what you conditioned o
 Your colleagues see the entire investigation, including Python code, outputs and images, except private_forecast.
 They cannot open your files. Share evidence, calculations, outside models' predictions, attributed forecasts,
 uncertainty and alternative scenarios. Show decisive numbers with dates and units. Explain which outcomes the
-evidence makes more or less likely. Keep your own forecast and changes to your odds private. A simulation of the
-final outcome is your own forecast, so run it in the private forecast turn, where run_python stays available.
-You may make any number of private_forecast updates during research. Text alongside a tool call is public. Put any private explanation
-of what changed your assessment in the tool's explanation field.
+evidence makes more or less likely. Keep your own forecast, including any simulation of the final outcome, and
+changes to your odds private. You may make any number of private_forecast updates during research. Text
+alongside a tool call is public. Put any private explanation of what changed your assessment in the tool's
+explanation field.
 
 When further investigation seems unlikely to improve the forecast enough to justify its cost, finish with
 a public research report in ordinary prose. Explain what matters, make corrections clear and link useful
