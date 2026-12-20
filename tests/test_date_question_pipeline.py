@@ -43,9 +43,8 @@ from metaculus_bot.numeric.date_axis import as_epoch_question, format_epoch, par
 from metaculus_bot.numeric.pipeline import build_numeric_distribution, sanitize_percentiles
 from metaculus_bot.numeric.pmf_grid import pmf_grid
 from metaculus_bot.numeric.utils import nominal_bounds
-from metaculus_bot.prompts import MARKET_SNAPSHOT_SECTION_HEADER
-from metaculus_bot.research.agentic.driver_prompt import _question_header, _template_skeleton
-from metaculus_bot.research.agentic.loop import _parse_dry_run_forecast
+from metaculus_bot.research.agentic.driver_prompt import _question_and_evidence_guidance, _question_header
+from metaculus_bot.research.agentic.protocol import _parse_dry_run_forecast
 from metaculus_bot.spread_metrics import compute_spread
 from metaculus_bot.stacking_route import _conditional_stacking_verdict, _type_gate_enabled
 from scripts.telemetry.markers import MARKER_SPECS
@@ -506,8 +505,7 @@ class TestGapFillV2:
         assert q651.question_text in header
         assert all(bound in header for bound in expected_bounds)
 
-        skeleton = _template_skeleton(q651)
-        assert MARKET_SNAPSHOT_SECTION_HEADER in skeleton
+        skeleton = _question_and_evidence_guidance(q651)
         assert all(bound in skeleton for bound in expected_bounds)
         assert _TEN_DIGIT_EPOCH.search(skeleton) is None
 

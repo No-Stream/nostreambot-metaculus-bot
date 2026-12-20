@@ -48,3 +48,17 @@ reason = "cryptography 46.0.6 PKCS#7 EnvelopedData decryption leaks a Bleichenba
 [[IgnoredVulns]]
 id = "GHSA-m2h6-j472-rp4c"
 reason = "cryptography 46.0.6 verifier accepts a wildcard DNS SAN that escapes an intermediate CA's permittedSubtrees name constraint (CVE-2026-69248, CVSS 6.9); fix 49.0.0 unreachable while asknews 0.13.54 caps cryptography <46.0.7. Not reached: we build and verify no X.509 chains."
+
+# 2026-12-19: four unpatched orjson advisories (Trail of Bits disclosure, 2026-12-10); drop once orjson ships a fix.
+[[IgnoredVulns]]
+id = "PYSEC-2026-4403"
+reason = "orjson hash collisions in orjson.loads() can substitute one JSON object key for another (CVE-2026-111182); unpatched upstream as of 2026-12-19 (no fixed release, 3.13.0 affected); transitive via asknews, never imported by this repo"
+[[IgnoredVulns]]
+id = "PYSEC-2026-4404"
+reason = "orjson heap buffer overflow in orjson.dumps() when serializing strings followed by numbers (CVE-2026-111186); unpatched upstream as of 2026-12-19 (no fixed release, 3.13.0 affected); transitive via asknews, never imported by this repo"
+[[IgnoredVulns]]
+id = "PYSEC-2026-4405"
+reason = "orjson use-after-free in orjson.loads() when decoding a released memoryview (CVE-2026-111189); unpatched upstream as of 2026-12-19 (no fixed release, 3.13.0 affected); transitive via asknews, never imported by this repo"
+[[IgnoredVulns]]
+id = "PYSEC-2026-4406"
+reason = "orjson heap buffer overflow in orjson.dumps() when closing nested arrays (CVE-2026-120506); unpatched upstream as of 2026-12-19 (no fixed release, 3.13.0 affected); transitive via asknews, never imported by this repo"

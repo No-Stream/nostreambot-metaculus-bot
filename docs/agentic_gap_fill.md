@@ -8,8 +8,9 @@ Research quality is a judgment for the forecasters.
 ## Who sees what
 
 1. The researcher puts its initial estimate in `private_forecast` on the first turn. It can request
-   searches and files in that same response, before seeing any results. This uses the regular
-   forecast template. An optional `explanation` stays in the private conversation. Only the
+   searches and files in that same response, before seeing any results. The brief lists the
+   question-specific fields of the forecast schema without the forecasting template, which only the
+   continuation shows. An optional `explanation` stays in the private conversation. Only the
    first submission on the opening turn supplies the measurement. A missing or invalid estimate
    leaves a gap even if a valid update arrives later.
    During research, the same tool accepts optional revisions, including a single changed

@@ -285,6 +285,7 @@ ASKNEWS_MAX_TRIES: int = max(1, _int_env("ASKNEWS_MAX_TRIES", 3))
 ASKNEWS_BACKOFF_SECS: float = max(0.0, _float_env("ASKNEWS_BACKOFF_SECS", 2.0))
 # The SDK's APIError.code for an empty monthly wallet. Receipt: docs/constants.md "ASKNEWS_OUT_OF_CREDITS_CODE".
 ASKNEWS_OUT_OF_CREDITS_CODE: int = 402001
+ASKNEWS_OUT_OF_CREDITS_REASON: str = "out_of_credits"
 # Above the whole two-phase retry envelope. Receipt: docs/constants.md "ASKNEWS_WALL_TIMEOUT".
 ASKNEWS_WALL_TIMEOUT: int = 300
 
@@ -537,9 +538,9 @@ GEMINI_SEARCH_MODEL_ENV: str = "GEMINI_SEARCH_MODEL"
 GOOGLE_API_KEY_ENV: str = "GOOGLE_API_KEY"
 # OpenRouter Gemini routing only. Receipt: docs/constants.md "GEMINI_USE_DONATED_OPENROUTER_KEY_ENV".
 GEMINI_USE_DONATED_OPENROUTER_KEY_ENV: str = "GEMINI_USE_DONATED_OPENROUTER_KEY"
-# gemini-3.8-flash -> gemini-4-hydrogen 2026-11-13; thinking levels unchanged. Receipt: docs/constants.md
+# gemini-4-hydrogen -> gemini-helium 2026-12-18; thinking levels unchanged. Receipt: docs/constants.md
 # "GEMINI_SEARCH_DEFAULT_MODEL".
-GEMINI_SEARCH_DEFAULT_MODEL: str = "gemini-4-hydrogen"
+GEMINI_SEARCH_DEFAULT_MODEL: str = "gemini-helium"
 # 6 min: a 10-round AFC chain takes 150-200 s. Receipt: docs/constants.md "GEMINI_SEARCH_TIMEOUT".
 GEMINI_SEARCH_TIMEOUT: int = 360
 # Per-call wall for resolving all cited search links; use the remaining search wall. Receipt: docs/constants.md "GEMINI_SEARCH_LINK_RESOLVE_TIMEOUT_S".
@@ -593,7 +594,7 @@ GAP_FILL_V2_DRIVER_MODEL = GAP_FILL_V2_DEFAULT_CONFIG.model
 GAP_FILL_V2_DRIVER_EFFORT = GAP_FILL_V2_DEFAULT_CONFIG.effort
 GAP_FILL_V2_MAX_TOOL_CALLS = GAP_FILL_V2_DEFAULT_CONFIG.max_tool_calls
 GAP_FILL_V2_WALL_DEADLINE = GAP_FILL_V2_DEFAULT_CONFIG.wall_deadline_s
-GAP_FILL_V2_READER_MODEL: str = os.getenv("GAP_FILL_V2_READER_MODEL") or "gemini-4-hydrogen"
+GAP_FILL_V2_READER_MODEL: str = os.getenv("GAP_FILL_V2_READER_MODEL") or GEMINI_SEARCH_DEFAULT_MODEL
 # Reserve the last part of the research window for writing the report.
 GAP_FILL_V2_CONCLUDE_THRESHOLD: float = _float_env("GAP_FILL_V2_CONCLUDE_THRESHOLD", 90.0)
 # The JS-wall heuristic that escalates plain HTTP to headless Chromium; tools.py consumes it.
@@ -617,6 +618,9 @@ FINANCIAL_VARIANCE_RATIO_MIN_RETURNS: int = 120
 FINANCIAL_FRED_VINTAGE_PRINTS: int = 4
 # Unbounded before, and the executor is shared. Receipt: docs/constants.md "MAX_FINANCIAL_IDENTIFIERS".
 MAX_FINANCIAL_IDENTIFIERS: int = 12
+# Bounds retries for yfinance's SQLite timezone-cache lock within the known-API call deadline.
+YAHOO_SQLITE_CACHE_MAX_ATTEMPTS: int = 3
+YAHOO_SQLITE_CACHE_RETRY_DELAY_S: float = 0.1
 
 # FRED and ALFRED stall requests that carry a spoofed browser identity. Receipt: docs/constants.md "PROJECT_USER_AGENT".
 PROJECT_USER_AGENT: str = "nostreambot-metaculus-bot/1.0 (https://github.com/No-Stream/nostreambot-metaculus-bot)"
@@ -768,6 +772,27 @@ BACKTEST_REPORT_CROSS_POLLINATION_SEED: int = 20261125
 # Sync-mode calls in flight at once; the invocation budget reserves spend for each one before it is sent.
 BACKTEST_SYNC_CONCURRENCY: int = 16
 
+# The paired research-protocol bench is experiment-only. Receipt: docs/constants.md "RESEARCH_PROTOCOL_BENCH_EFFORT".
+RESEARCH_PROTOCOL_BENCH_CAP_MULTIPLE = 4
+RESEARCH_PROTOCOL_BENCH_LONG_CONTEXT = {CROSS_POLLINATION_BENCH_HAIKU_MODEL: (100_000, 5.0)}
+RESEARCH_PROTOCOL_BENCH_EFFORT: str = "high"
+RESEARCH_PROTOCOL_BENCH_EVIDENCE_PASSAGE_MAX_CHARS: int = 1600
+RESEARCH_PROTOCOL_BENCH_EVIDENCE_MIN_WORD_CHARS: int = 2
+RESEARCH_PROTOCOL_BENCH_EVIDENCE_SHORT_LABEL_WORD_CHARS: int = 5
+RESEARCH_PROTOCOL_BENCH_EVIDENCE_MARKUP_RESERVE_CHARS: int = 2000
+RESEARCH_PROTOCOL_BENCH_MAX_GAPS: int = 4
+RESEARCH_PROTOCOL_BENCH_MAX_PLAN_NUDGES: int = 2
+RESEARCH_PROTOCOL_BENCH_MAX_CONCLUDE_REJECTIONS: int = 2
+RESEARCH_PROTOCOL_BENCH_FETCH_FLOOR: int = 2
+RESEARCH_PROTOCOL_BENCH_FETCH_MIN_CHARS: int = 200
+RESEARCH_PROTOCOL_BENCH_NOWCAST_QIDS: frozenset[int] = frozenset(
+    {46433, 46524, 46891, 47016, 47022, 47025, 47078, 47087}
+)
+RESEARCH_PROTOCOL_BENCH_EFFECT_PRIOR_SD = 100.0
+RESEARCH_PROTOCOL_BENCH_OFFSET_PRIOR_SD = 100.0
+RESEARCH_PROTOCOL_BENCH_NOISE_PRIOR_SD = 150.0
+RESEARCH_PROTOCOL_BENCH_ORDER_SEED: int = 20261218
+
 
 # =============================================================================
 # MODEL-ABILITY FIT: when each ensemble member was released, and whether it is a small or fast tier
@@ -829,3 +854,28 @@ RESEARCH_FILE_BYTES = 64 * 1024**2
 RESEARCH_INPUT_BYTES = 256 * 1024**2
 RESEARCH_WORK_BYTES = 128 * 1024**2
 PYTHON_MEMORY_BYTES = 2 * 1024**3
+
+RESEARCH_LEAK_INTERNAL_TOOLS = frozenset({"private_forecast", "set_research_plan", "record_findings", "conclude"})
+RESEARCH_LEAK_HOSTS = (
+    *QUESTION_PLATFORM_HOSTS,
+    "forecast.agenticlearning.ai",
+    "llmodds.com",
+    "vortavor.com",
+    "asturna.com",
+    "metaforecast.org",
+    "gjopen.com",
+    "goodjudgment.com",
+    "infer-pub.com",
+    "inferforecast.com",
+)
+RESEARCH_LEAK_ATTRIBUTION = (
+    r"\b(?:metaculus|mantic|metaforecast|good\s*judg(?:e)?ment(?: open)?|gjopen|futureeval|bot tournament|"
+    r"(?-i:INFER)|community\s+(?:forecast|prediction|estimate|median)s?|[\d,]+\s+forecasters|"
+    r"crowd\s+(?:estimate|forecast(?:ing)?|odds|probabilit(?:y|ies)|prediction)s?|forecasting\s+(?:agent|bot)s?|"
+    r"submitted\s+p50|latest\s+estimate)\b"
+)
+RESEARCH_LEAK_SHINGLE_WORDS = 6
+RESEARCH_LEAK_MIN_SHINGLES = 2
+RESEARCH_LEAK_AUDIT_OUTPUT_TOKENS = 2048
+RESEARCH_LEAK_AUDIT_CHUNK_CHARS = 32_000
+STATUS_MARKET_EXCLUDED = "excluded_market"

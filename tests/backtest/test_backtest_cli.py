@@ -108,3 +108,10 @@ def test_cross_pollination_experiment_uses_shared_report_interface(
     )
     CROSS_POLLINATION.write_report(inputs)
     assert json.loads((output / "results.json").read_text()) == json.loads((fixture / "results.json").read_text())
+
+
+@pytest.mark.parametrize("flag", [["--models", "haiku"], ["--compare", "rigor:simple"]])
+def test_live_report_rejects_unsupported_selection(flag):
+    with pytest.raises(SystemExit) as error:
+        cli.parse_args(["report", "--run-dir", "unused", "--experiment", "research_protocol", *flag])
+    assert error.value.code == 2

@@ -775,10 +775,10 @@ Turning it off again, or widening its trigger population, is the operator's cost
 `RESOLUTION_SOURCE_URLCONTEXT_NOT_ADDRESSED`, under "Reading run logs") say how often the free
 pre-check saved a read and how often a paid read served nothing.
 
-Since 2026-11-13 both native surfaces run `gemini-4-hydrogen` at $1.50/$7.50 per M, at the same
-thinking levels; it is a Gemini 3-or-newer model, so it should draw the same grounding pool (confirm
-on ai.google.dev; the 2026-11-13 read came from secondary sources). The paragraph below is the
-gemini-3.8-flash history.
+The selected rotation uses `gemini-helium` on both native surfaces at their unchanged thinking
+levels. The OpenRouter catalog lists `google/gemini-helium` at the same per-token prices as
+`google/gemini-4-hydrogen`; Google AI Studio pricing for Helium is not recorded here. The paragraph
+below records the prior Gemini 4 Hydrogen and Gemini 3.8 Flash history.
 
 Model prices, read from ai.google.dev on 2026-09-03: the two live native surfaces
 (grounded search and gap-fill v2's `read_document`) run `gemini-3.8-flash` since
@@ -2223,9 +2223,169 @@ outcomes. It runs no research. Each question's research text comes from the rese
 when it forecast that question. The runner scores each reply with the Metaculus log score as it arrives, and the report
 converts score differences to spot-peer points with `baseline_to_peer_factor` (`metaculus_bot/scoring_common.py`). All
 backtest code lives in `metaculus_bot/backtest/` and runs through one command, `make backtest ARGS="<subcommand> ..."`,
-which is `uv run python -m metaculus_bot.backtest`. Only the `run` subcommand calls models and spends money (see "Cost
-discipline" above); `manifest` reads the Metaculus API, and `plan`, `report` and `convert-legacy` read and write local
-files only.
+which is `uv run python -m metaculus_bot.backtest`. The `run`, `live-run` and `live-leak-audit --llm-pass` commands spend money
+(see "Cost discipline" above). `manifest`, `live-manifest` and `refresh-resolutions` read the Metaculus API;
+`plan`, `live-plan`, `report`, `analyze` and `convert-legacy` read and write local files only.
+
+### Live research protocol bench
+
+The `research_protocol` live experiment compares the production simple protocol with the restored Dec 11 rigor
+protocol on the same current research harness. It creates one briefing per question, runs both research sessions on
+isolated workspaces and caches, and continues each session into a forecast. After `live-manifest` creates the
+prospective manifest, `live-run` writes session traces and ordinary call rows into the backtest run directory. It
+publishes nothing. The rigor implementation lives under `metaculus_bot/backtest/live/rigor/`; production uses
+`SimpleProtocol`.
+
+Create the manifest, then price the run:
+
+```bash
+make backtest ARGS="live-manifest --run-dir <dir> --questions <question ids>"
+make backtest ARGS="live-plan --run-dir <dir> --experiment research_protocol --effort high --calibrate-from <prior-dir> --question-concurrency 1"
+```
+
+`live-manifest` freezes the fetched question text, bounds, options and resolution fields alongside the archived
+question record. It refuses to replace an existing manifest. Its questions may be unresolved. `live-plan` reads the
+manifest and saved rows locally. It reports OpenRouter spend assumptions, remaining spend by question and the maximum
+counts for provider calls whose prices are not reported. Its dollar total does not price those provider calls. The
+bench uses only archived production research, at no briefing cost. Choose the researcher with
+`--model haiku` or `--model sonnet`. With `--calibrate-from <dir>`, the estimate prices each recorded
+session call at the selected model's rates. It requires prompt, cache read, cache write and completion
+counts. It adjusts for measured pricing on the same model or the listed long-context tier when changing
+models. Calibration omits tool and parser charges.
+
+With calibration, `recommended_max_usd_per_question` is four times the estimated cost of a pair.
+`minimum_budget_usd` is that recommendation times the requested question concurrency. Without calibration
+both fields are null. The theoretical upper bound is informational only.
+
+Before a paid run, prepare and review the redacted briefings.
+
+```bash
+make backtest ARGS="live-redact --run-dir <dir> --questions <question ids>"
+```
+
+Omit `--questions` to prepare the whole manifest. The command refuses to overwrite a snapshot or review.
+For each question, read `briefings/<qid>/review_input.md` in full. The pending `redaction_review.json` contains
+the same text in `review_input`. Leave that field intact. Set `status` to `reviewed`, identify the `reviewer`,
+add `notes` and list exact lines in `remove_lines`. Use an empty list when nothing needs removal.
+
+The runner checks the reviewed text against the original before sessions start. Each listed line must occur at
+least once. The runner removes every occurrence, writes the delivered text to `briefing.md` and checks it again
+on resume. Changing the reviewed evidence requires a separate run directory.
+
+After separate approval for that invocation, run the experiment with the quoted budget:
+
+```bash
+make backtest ARGS="live-run --run-dir <dir> --experiment research_protocol --effort high --max-usd-per-question <R> --budget-usd <X> --i-accept-spend --question-concurrency 1"
+```
+
+The runner reserves R dollars per active question. It admits another question only if reported spend
+plus outstanding reservations and the new reservation fit within `--budget-usd`. Unused funds become
+available when the pair finishes. Both arms share R, including reported tool, continuation and parser
+charges. Once the pair reaches R, neither arm starts another model call. A stopped arm records
+`session_failed` with `question_spend_cap` and its actual spend. The runner does not retry it.
+Resume preserves previous arm charges against R and requires the same R recorded in `run.json`.
+
+Calls already in flight can push spend above either limit by up to one call per arm plus any parser
+call per active question. `live-plan` prices each at maximum assumed prompt tokens times the input rate
+plus maximum output tokens times the output rate, applying the listed long-context multiplier.
+`max_in_flight_call_usd` and `max_in_flight_parser_call_usd` use the plan's full tool output assumption
+and the respective output allowances. These are estimates under those assumptions.
+
+The run uses production key routing and the per-invocation budget covers reported OpenRouter spend. AskNews, Exa and
+Gemini calls are counted by owner but have no price in the estimate. A later invocation needs its own approval and
+budget. The runner resumes saved briefings and completed arms from the run directory.
+The run records the selected model and refuses changes to the label, resolved model or effort after spending.
+
+#### Forecast leakage
+
+The runner uses the latest nonempty archive record and requires a tournament record logged before close.
+Briefings keep the gathering date and provider sections. They exclude production loop findings, workspace files
+and images. A citation to a forecasting site or a title repeating at least two distinct six-word sequences from
+the normalized question removes the entire provider section. The filter protects lines and URLs from the question,
+criteria and fine print. It checks each market with its rules and outcomes, removing matching markets individually.
+A same-quantity market in the original snapshot still excludes the pair and produces an `excluded_market` row.
+
+Both arms apply the URL and title rules to search results, markets and pages and remove lines attributing
+forecasts to crowds or bots. Each briefing and session records removals in `leak_gate.jsonl`. The briefing
+metadata, session trace and call rows identify dropped providers and their triggering sources.
+
+Before resolution, audit the saved run locally. This command makes no model or research calls.
+
+```bash
+make backtest ARGS="live-leak-audit --run-dir <dir>"
+```
+
+The command prints findings and the estimated model cost, writes `leak_audit.json` and exits nonzero on a deterministic match.
+The audit reads saved download text in `sessions/<qid>/<arm>/workspace/` after the temporary workspace closes.
+
+The separate model pass asks Haiku at low effort whether the evidence contains a forecast, probability or market
+price for this question or an equivalent. Only reviewed briefings with a session row qualify. It spends credits. Quote the estimate and get approval for each invocation.
+
+```bash
+make backtest ARGS="live-leak-audit --run-dir <dir> --llm-pass --budget-usd <X> --i-accept-spend"
+```
+
+Review every positive by hand, including the `researcher_leads` from the researcher's own writing. A deterministic match in
+delivered evidence indicates that the filter missed a path. Inspect the source and the complete conversation.
+Record confirmed question IDs in `<dir>/confirmed_leaks.json` as a JSON array of integers. The primary accuracy
+analysis excludes both arms and their initial forecasts for each confirmed question. Process measures retain
+those sessions. The report also computes accuracy including contaminated pairs and separately excluding questions
+where a provider cited a forecasting page.
+
+An uncited page may influence a provider's summary. Images are screened by URL only. An unattributed forecast
+or a same-quantity market found during the loop can escape the deterministic checks.
+
+#### Resolution and artifacts
+
+When questions resolve, refresh them and score the stored forecasts without another parser call:
+
+```bash
+make backtest ARGS="refresh-resolutions --run-dir <dir>"
+make backtest ARGS="report --run-dir <dir> --experiment research_protocol"
+```
+
+`refresh-resolutions` reads current resolutions from Metaculus and scores forecasts already extracted on run day.
+The report includes process measures as soon as sessions finish and leaves accuracy pending until resolved rows exist.
+`live-manifest`, `live-plan` and `refresh-resolutions` make no model or research-provider calls.
+
+A run directory contains:
+
+```text
+manifest.json  run.json  run.log  calls.jsonl
+briefings/<qid>/briefing.json  briefing.md  workspace/  images/
+sessions/<qid>/<arm>/messages.json  llm_calls.jsonl  tool_events.jsonl
+sessions/<qid>/<arm>/trace.md  summary.json  peer_inputs.json
+sessions/<qid>/rigor/findings.md  protocol_archive.json
+```
+
+`messages.json` retains the research and forecast conversation. `trace.md` renders it for review; `llm_calls.jsonl`
+records completion usage and charges; `tool_events.jsonl` records executed tool calls; `summary.json` records the
+session result and counters. `peer_inputs.json` saves the inputs the independent forecasters would read.
+
+The rigor prompt starts from the Dec 11 driver prompt, with these changes for the current harness:
+
+- The text finding instruction names the inline `[ev_N]` marker and tells the model to cite `ev_N`, matching the
+  numbered evidence delivered by the rigor adapter.
+- The instruction to shrink a finding's support to a total character limit is removed because the per-finding cap was
+  removed. Each evidence passage still has its own character bound.
+- The `run_python` description says `input_files` is optional for computation but required for citable computed
+  findings, and uses file paths delivered by the current workspace.
+- The private question-type brief builder is removed. Both arms use production's `build_user_brief`.
+
+The rigor validator also accepts a likelihood term in a claim when it is quoted or when the term and one surrounding
+word on each side appear verbatim in cited support. Unsupported matches are still rejected.
+
+The method-to-tier mapping used by the rigor evidence gate is:
+
+| Methods | Tier |
+|---|---|
+| `search`, `news` | `snippet` |
+| `document`, `rendered`, `plain`, `impersonate`, `wayback`, `derived_api`, `cache`, `pdf_local`, `digest_local`, `bm25_candidate`, `llm_extractive`, `known_api`, `image_local`, `run_python`, `local` | `fetched` |
+| `local_navigation`, `internal`, `blocked`, `error`, and unmapped methods | No tier |
+
+Computed evidence is weaker than in the Dec 11 implementation: the current Python interpreter persists across calls, so
+declared `input_files` do not prove that code read only those files. Provider calls without reported prices also remain
+outside the dollar estimate. These limits are included in the bench report.
 
 ### Experiments and arms
 

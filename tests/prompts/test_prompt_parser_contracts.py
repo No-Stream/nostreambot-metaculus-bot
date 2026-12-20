@@ -31,6 +31,7 @@ from metaculus_bot.structured_output_schema import (
     MultipleChoiceStructured,
     NumericStructured,
     PmfStructured,
+    extract_json_block_candidates,
     parse_structured_block,
 )
 
@@ -314,31 +315,45 @@ def test_date_prompt_example_round_trips_through_production_parser() -> None:
 
 
 @pytest.mark.parametrize(
-    ("question_factory", "question_type", "model"),
-    [
-        pytest.param(_binary_question, "binary", BinaryStructured, id="binary"),
-        pytest.param(_multiple_choice_question, "multiple_choice", MultipleChoiceStructured, id="multiple-choice"),
-        pytest.param(_numeric_question, "numeric", NumericStructured, id="numeric"),
-        pytest.param(_date_question, "date", DateStructured, id="date"),
-    ],
+    "question_factory",
+    [_binary_question, _multiple_choice_question, _numeric_question, _date_question, _discrete_question],
+    ids=["binary", "multiple-choice", "numeric", "date", "discrete"],
 )
-def test_driver_brief_formats_a_parseable_forecast_skeleton(
-    question_factory: Any,
-    question_type: BlockType,
-    model: type[BaseModel],
-) -> None:
+def test_driver_brief_renders_research_inputs_without_a_forecast_block(question_factory: Any) -> None:
     question = question_factory()
-    question.resolution_criteria = ""
-    question.fine_print = ""
-    bundle = "Current briefing sentinel: the agency scheduled four reports."
+    bundle = "The agency scheduled four reports."
 
     brief = build_user_brief(question, bundle)
-    assert question.question_text in brief
-    assert bundle in brief
+
+    assert not extract_json_block_candidates(brief)
+    for value in (
+        question.question_text,
+        question.background_info,
+        question.resolution_criteria,
+        question.fine_print,
+        bundle,
+    ):
+        assert brief.count(value) == 1
+    if isinstance(question, MultipleChoiceQuestion):
+        assert all(option in brief for option in question.options)
+    if isinstance(question, NumericQuestion):
+        assert question.unit_of_measure is not None
+        assert question.unit_of_measure in brief
+    _assert_no_unfilled_placeholders(brief)
+
+
+def test_driver_brief_handles_missing_question_context() -> None:
+    question = _binary_question()
+    question.resolution_criteria = ""
+    question.fine_print = ""
+    question.background_info = ""
+
+    brief = build_user_brief(question, "The agency scheduled four reports.")
+
     sections = _markdown_section_bodies(brief)
     assert sections
     assert all(section.strip() for section in sections)
-    _parse_prompt(brief, question_type, model)
+    _assert_no_unfilled_placeholders(brief)
 
 
 def test_driver_system_prompt_fills_its_date_placeholder() -> None:

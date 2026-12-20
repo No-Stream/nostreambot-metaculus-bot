@@ -2,6 +2,7 @@ import asyncio
 import json
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from forecasting_tools import GeneralLlm
@@ -15,6 +16,7 @@ from metaculus_bot.research.agentic.tools import build_gap_fill_tools
 from metaculus_bot.research.agentic.types import ToolOutcome
 from metaculus_bot.research.agentic_gap_fill import run_gap_fill_v2
 from metaculus_bot.research.orchestrator import ResearchOrchestrator
+from metaculus_bot.research.provider_diagnostics import record_provider_detail
 from metaculus_bot.research.workspace import PythonWorkspace
 from scripts.telemetry.markers import parse_log_text
 from tests.agentic_fakes import FakeLlm, loop_config, response, tool_call, tool_spec
@@ -557,3 +559,43 @@ class TestResearchSession:
         assert context.workspace is None
         assert not workspace_path.exists()
         assert process.returncode is not None
+
+    async def test_gather_briefing_returns_provider_bundle_and_resolution_urls(self, monkeypatch):
+        question = make_real_binary_question()
+        llm = GeneralLlm(model="test-model", temperature=0.0)
+        orchestrator = ResearchOrchestrator(default_llm=llm, summarizer_llm=llm)
+
+        async def native_search(_question):
+            return "Native research"
+
+        async def resolution_source(received_question):
+            record_provider_detail(
+                received_question.id_of_question,
+                "resolution_source",
+                {
+                    "fetched_urls": ["https://example.org/resolution"],
+                    "image_urls": ["https://example.org/chart.png"],
+                },
+            )
+            return "Resolution source research"
+
+        monkeypatch.setattr(
+            orchestrator,
+            "_select_research_providers",
+            lambda fast_path=False: [
+                (native_search, "native_search"),
+                (resolution_source, "resolution_source"),
+            ],
+        )
+        gap_fill = AsyncMock()
+        monkeypatch.setattr("metaculus_bot.research.orchestrator.run_gap_fill_passes", gap_fill)
+
+        briefing = await orchestrator.gather_briefing(question)
+
+        assert "Native research" in briefing.research
+        assert "Resolution source research" in briefing.research
+        assert briefing.asknews_raw == ""
+        assert [result.name for result in briefing.provider_results] == ["native_search", "resolution_source"]
+        assert briefing.resolution_source_urls == ["https://example.org/resolution"]
+        assert briefing.resolution_image_urls == ["https://example.org/chart.png"]
+        gap_fill.assert_not_awaited()

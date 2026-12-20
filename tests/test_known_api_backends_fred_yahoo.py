@@ -8,15 +8,21 @@ nothing). The autouse network guard means an unpatched call fails loudly rather 
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import sqlite3
+import threading
+import time
 from datetime import date
 
 import pandas as pd
 import pytest
+from yfinance import cache as yfinance_cache
 
 from metaculus_bot.research import fred_rendering, ts_fetch
 from metaculus_bot.research.known_api import backends
 from metaculus_bot.research.known_api.backends import MAX_OBSERVATIONS
+from scripts.telemetry.markers import parse_log_text
 
 pytestmark = pytest.mark.anyio
 
@@ -29,6 +35,26 @@ def anyio_backend() -> str:
 def _series(values: dict[str, float]) -> pd.Series:
     index = pd.DatetimeIndex([pd.Timestamp(day) for day in values])
     return pd.Series(list(values.values()), index=index, dtype="float64")
+
+
+@pytest.fixture(autouse=True)
+def _use_offline_yahoo_timezone_cache(monkeypatch: pytest.MonkeyPatch):
+    class _OfflineTzCache:
+        def initialise(self) -> None:
+            return None
+
+    monkeypatch.setattr(backends.yfinance_cache, "get_tz_cache", _OfflineTzCache)
+
+
+def _yahoo_cache_events(caplog: pytest.LogCaptureFixture) -> list[dict]:
+    return parse_log_text(
+        caplog.text,
+        run_id="test",
+        workflow="test",
+        artifact="",
+        run_date="",
+        log_file="test.log",
+    )["yahoo_cache"]
 
 
 class _FakeFred:
@@ -182,6 +208,63 @@ class TestFredSearch:
 
 
 class TestYahooHistory:
+    @pytest.mark.parametrize(
+        ("fetch_error", "expected_result", "expected_marker_status"),
+        [(None, "ok", "recovered"), (OSError("network failed"), "error", "exhausted")],
+    )
+    async def test_timezone_cache_lock_closes_connection_before_retry(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+        fetch_error: OSError | None,
+        expected_result: str,
+        expected_marker_status: str,
+    ):
+        class _FakeDatabase:
+            closed = True
+            close_calls = 0
+
+            def is_closed(self) -> bool:
+                return self.closed
+
+            def close(self) -> None:
+                self.closed = True
+                self.close_calls += 1
+
+        class _PoisonedTzCache:
+            def __init__(self) -> None:
+                self.db = _FakeDatabase()
+                self.initialise_calls = 0
+
+            def initialise(self) -> None:
+                self.initialise_calls += 1
+                if not self.db.is_closed():
+                    raise yfinance_cache._peewee.OperationalError("Connection already opened.")
+                self.db.closed = False
+                if self.initialise_calls == 1:
+                    raise yfinance_cache._peewee.OperationalError("database is locked")
+
+        timezone_cache = _PoisonedTzCache()
+        data = _series({"2026-09-08": 12.3})
+
+        def _fetch(spec, ceiling, **kw):
+            if fetch_error is not None:
+                raise fetch_error
+            return data
+
+        monkeypatch.setattr(backends.yfinance_cache, "get_tz_cache", lambda: timezone_cache)
+        monkeypatch.setattr(backends, "YAHOO_SQLITE_CACHE_RETRY_DELAY_S", 0)
+        monkeypatch.setattr(ts_fetch, "fetch_series", _fetch)
+        caplog.set_level(logging.WARNING, logger=backends.__name__)
+
+        result = await backends.yahoo_history(ticker="^GSPC")
+
+        assert result.status == expected_result
+        assert timezone_cache.initialise_calls == 2
+        assert timezone_cache.db.close_calls == 1
+        (event,) = _yahoo_cache_events(caplog)
+        assert event["status"] == expected_marker_status
+
     async def test_renders_a_windowed_history(self, monkeypatch: pytest.MonkeyPatch):
         data = _series({"2026-09-05": 7600.0, "2026-09-08": 7636.36})
         monkeypatch.setattr(ts_fetch, "fetch_series", lambda spec, ceiling, **kw: data)
@@ -240,6 +323,119 @@ class TestYahooHistory:
         await backends.yahoo_history(ticker="^GSPC", start=date(2005, 1, 1), end=date(2026, 1, 1))
 
         assert seen["lookback_years"] > 15
+
+    async def test_parallel_cold_cache_lock_retries_without_serializing_requests(
+        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ):
+        attempts: dict[str, int] = {}
+        attempts_lock = threading.Lock()
+        cache_state_lock = threading.Lock()
+        cache_initializations = {"active": 0, "max_active": 0}
+        cold_cache_barrier = threading.Barrier(2)
+        data = _series({"2026-09-08": 12.3})
+
+        class _ColdTzCache:
+            def initialise(self) -> None:
+                with cache_state_lock:
+                    cache_initializations["active"] += 1
+                    cache_initializations["max_active"] = max(
+                        cache_initializations["max_active"], cache_initializations["active"]
+                    )
+                time.sleep(0.01)
+                with cache_state_lock:
+                    cache_initializations["active"] -= 1
+
+        cold_tz_cache = _ColdTzCache()
+        monkeypatch.setattr(backends.yfinance_cache, "get_tz_cache", lambda: cold_tz_cache)
+
+        def _fetch(spec, ceiling, **kw):
+            with attempts_lock:
+                attempts[spec.series_id] = attempts.get(spec.series_id, 0) + 1
+                attempt = attempts[spec.series_id]
+            if attempt == 1:
+                cold_cache_barrier.wait(timeout=3)
+                raise yfinance_cache._peewee.OperationalError("database is locked")
+            return data
+
+        monkeypatch.setattr(ts_fetch, "fetch_series", _fetch)
+        caplog.set_level(logging.WARNING, logger=backends.__name__)
+
+        results = await asyncio.gather(
+            backends.yahoo_history(ticker="^GSPC"),
+            backends.yahoo_history(ticker="^VIX"),
+        )
+
+        assert [result.status for result in results] == ["ok", "ok"]
+        assert attempts == {"^GSPC": 2, "^VIX": 2}
+        assert cache_initializations["max_active"] == 1
+        events = _yahoo_cache_events(caplog)
+        assert {(event["ticker"], event["status"], event["error"]) for event in events} == {
+            ("^GSPC", "recovered", "sqlite_cache_locked"),
+            ("^VIX", "recovered", "sqlite_cache_locked"),
+        }
+
+    async def test_sqlite_cache_lock_exhaustion_has_structured_error(
+        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ):
+        attempts = 0
+
+        def _raise_lock(spec, ceiling, **kw):
+            nonlocal attempts
+            attempts += 1
+            raise sqlite3.OperationalError("database is locked")
+
+        monkeypatch.setattr(ts_fetch, "fetch_series", _raise_lock)
+        caplog.set_level(logging.WARNING, logger=backends.__name__)
+
+        result = await backends.yahoo_history(ticker="^GSPC")
+
+        assert result.status == "error"
+        assert result.error_type == "sqlite_cache_locked"
+        assert attempts == backends.YAHOO_SQLITE_CACHE_MAX_ATTEMPTS
+        (event,) = _yahoo_cache_events(caplog)
+        assert (event["ticker"], event["status"], event["error"]) == (
+            "^GSPC",
+            "exhausted",
+            "sqlite_cache_locked",
+        )
+
+    async def test_retry_is_not_started_when_delay_exceeds_remaining_deadline(self, monkeypatch: pytest.MonkeyPatch):
+        attempts = 0
+
+        def _raise_lock(spec, ceiling, **kw):
+            nonlocal attempts
+            attempts += 1
+            raise sqlite3.OperationalError("database is locked")
+
+        async def _unexpected_sleep(delay: float) -> None:
+            raise AssertionError("retry delay must fit inside the remaining deadline")
+
+        monkeypatch.setattr(ts_fetch, "fetch_series", _raise_lock)
+        monkeypatch.setattr(backends, "FRED_YAHOO_CALL_TIMEOUT_S", 1.0)
+        monkeypatch.setattr(backends, "YAHOO_SQLITE_CACHE_RETRY_DELAY_S", 2.0)
+        monkeypatch.setattr(backends.asyncio, "sleep", _unexpected_sleep)
+
+        result = await backends.yahoo_history(ticker="^GSPC")
+
+        assert result.status == "error"
+        assert result.error_type == "sqlite_cache_locked"
+        assert attempts == 1
+
+    async def test_other_peewee_operational_errors_are_not_retried(self, monkeypatch: pytest.MonkeyPatch):
+        attempts = 0
+
+        def _raise_operational_error(spec, ceiling, **kw):
+            nonlocal attempts
+            attempts += 1
+            raise yfinance_cache._peewee.OperationalError("disk I/O error")
+
+        monkeypatch.setattr(ts_fetch, "fetch_series", _raise_operational_error)
+
+        result = await backends.yahoo_history(ticker="^GSPC")
+
+        assert result.status == "error"
+        assert result.error_type == "OperationalError"
+        assert attempts == 1
 
 
 class TestFredArguments:

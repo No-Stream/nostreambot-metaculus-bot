@@ -21,6 +21,12 @@ KNOWN_API_STATUSES: frozenset[str] = frozenset({"ok", "empty", "not_found", "err
 
 
 @dataclass(frozen=True, slots=True)
+class KnownApiSourcedText:
+    source_url: str
+    text: str
+
+
+@dataclass(frozen=True, slots=True)
 class KnownApiResult:
     """One known-API answer: the rendered markdown, the canonical URL, and enough for both adapters.
 
@@ -36,6 +42,8 @@ class KnownApiResult:
     links: list[str] = field(default_factory=list)
 
     local_payload: tuple[str, bytes] | None = None
+    error_type: str | None = None
+    sourced_texts: list[KnownApiSourcedText] = field(default_factory=list)
 
     @property
     def is_content(self) -> bool:

@@ -40,9 +40,7 @@ from metaculus_bot.research.agentic import (
     run_agentic_loop,
 )
 from metaculus_bot.research.agentic.driver_prompt import (
-    SupportedQuestion as _SupportedQuestion,
-)
-from metaculus_bot.research.agentic.driver_prompt import (
+    SupportedQuestion,
     build_system_prompt,
     build_user_brief,
 )
@@ -53,12 +51,12 @@ from metaculus_bot.research.fetch_ladder import guard, run_cache
 from metaculus_bot.research.image_assets import ImageReadError, ImageView, normalize_image
 from metaculus_bot.research.image_persistence import persist_image_views
 
-__all__ = ["run_gap_fill_v2"]
+__all__ = ["LoopInputs", "build_loop_inputs", "resolution_image_views", "run_gap_fill_v2"]
 
 logger = logging.getLogger(__name__)
 
 
-async def _resolution_image_views(urls: list[str]) -> list[ImageView]:
+async def resolution_image_views(urls: list[str]) -> list[ImageView]:
     views: list[ImageView] = []
     seen: set[str] = set()
     for url in urls:
@@ -95,6 +93,25 @@ def selected_loop_config() -> GapFillDriverConfig:
 
 def _question_ref(question: MetaculusQuestion) -> str:
     return question.page_url or str(question.id_of_post or question.id_of_question)
+
+
+@dataclasses.dataclass(frozen=True)
+class LoopInputs:
+    system_prompt: str
+    user_brief: str
+    bin_labels: tuple[str, ...] | None
+    question_ref: str
+
+
+def build_loop_inputs(question: SupportedQuestion, bundle_markdown: str, *, today: str) -> LoopInputs:
+    view = as_epoch_question(question) if isinstance(question, DateQuestion) else question
+    bin_labels = pmf_grid(view).labels if isinstance(view, NumericQuestion) and elicit_per_bin(view) else None
+    return LoopInputs(
+        system_prompt=build_system_prompt(today),
+        user_brief=build_user_brief(question, bundle_markdown),
+        bin_labels=bin_labels,
+        question_ref=_question_ref(question),
+    )
 
 
 def _fallback_reason(telemetry: LoopTelemetry) -> str | None:
@@ -183,6 +200,8 @@ class GapFillResult:
     findings: str = ""
     archive_payload: dict[str, Any] | None = None
     research_loop_result: ResearchLoopResult | None = None
+    telemetry: LoopTelemetry | None = None
+    completed: bool = False
 
 
 async def run_gap_fill_v2(
@@ -209,7 +228,7 @@ async def run_gap_fill_v2(
         return GapFillResult()
     if is_benchmarking:
         return GapFillResult()
-    if not isinstance(question, _SupportedQuestion):
+    if not isinstance(question, SupportedQuestion):
         # Every type the bot forecasts has a template, so only a conditional question reaches this branch.
         logger.info(
             "Gap-fill v2 skipped: unsupported question type %s",
@@ -221,31 +240,37 @@ async def run_gap_fill_v2(
     try:
         # UTC, so the driver's "today" matches the forecaster bundle's "Today:" line regardless of host timezone.
         today = datetime.now(UTC).strftime("%Y-%m-%d")
-        system_prompt = build_system_prompt(today)
-        user_brief = build_user_brief(question, bundle_markdown)
-        view = as_epoch_question(question) if isinstance(question, DateQuestion) else question
-        bin_labels = pmf_grid(view).labels if isinstance(view, NumericQuestion) and elicit_per_bin(view) else None
-        initial_images = await _resolution_image_views(resolution_image_urls or [])
-        # ONE fetch-ladder session and context per question, so known-API tools and rung 0 share
-        # both the connector and the Kalshi detail-GET budget across the driver's tool calls.
+        loop_inputs = build_loop_inputs(question, bundle_markdown, today=today)
+        initial_images = await resolution_image_views(resolution_image_urls or [])
+        # Known-API tools and rung 0 share the connector and the Kalshi budget.
         async with guard._get_session() as session:
             tools = build_gap_fill_tools(
                 question.question_text,
                 ctx=question_ladder_context(session=session),
             )
-            question_ref = _question_ref(question)
             result, config, driver = await _run_with_fallback(
-                system_prompt,
-                user_brief,
+                loop_inputs.system_prompt,
+                loop_inputs.user_brief,
                 tools,
-                question_ref,
+                loop_inputs.question_ref,
                 is_mantic=question_platform(question) == PLATFORM_MANTIC,
                 remaining_research_s=remaining_research_s,
                 on_error=on_error,
                 initial_images=initial_images,
                 resolution_source_urls=resolution_source_urls or [],
-                bin_labels=bin_labels,
+                bin_labels=loop_inputs.bin_labels,
             )
+        completed = result.telemetry.stop_reason in {"report", "briefing_only"} and bool(result.findings_markdown)
+        report = "completed" if completed else "absent"
+        for tool, errors in result.telemetry.tool_errors.items():
+            for error in errors:
+                logger.warning(
+                    "RESEARCH_TOOL_FAILURE: question=%s tool=%s error=%s report=%s",
+                    question.id_of_question,
+                    tool,
+                    error,
+                    report,
+                )
         archive_payload: dict[str, Any] = {
             "transcript": result.transcript,
             "telemetry": dataclasses.asdict(result.telemetry),
@@ -268,7 +293,13 @@ async def run_gap_fill_v2(
             peer_images=result.peer_images,
             briefing=bundle_markdown,
         )
-        output = GapFillResult(result.findings_markdown, archive_payload, research_result)
+        output = GapFillResult(
+            findings=result.findings_markdown,
+            archive_payload=archive_payload,
+            research_loop_result=research_result,
+            telemetry=result.telemetry,
+            completed=completed,
+        )
         transferred = True
         return output
     except _GAP_FILL_V2_SOFT_FAIL_EXCEPTIONS as exc:

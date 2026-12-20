@@ -21,6 +21,7 @@ from metaculus_bot.constants import (
     ASKNEWS_CLIENT_ID_ENV,
     ASKNEWS_MAX_TRIES,  # noqa: F401  # re-export: see ASKNEWS_BACKOFF_SECS above
     ASKNEWS_OUT_OF_CREDITS_CODE,
+    ASKNEWS_OUT_OF_CREDITS_REASON,
     ASKNEWS_SECRET_ENV,
     DOCUMENT_DIGEST_TOP_K,
     EXA_API_KEY_ENV,
@@ -49,8 +50,10 @@ from metaculus_bot.research.agentic.fetch_outcomes import (
 )
 from metaculus_bot.research.agentic.image_tools import ImageRequest, ImageViewState, view_acquired_image, view_images
 from metaculus_bot.research.agentic.tool_backends import (
+    _asknews_sourced_texts,
     _call_asknews_search,
     _call_exa_search,
+    _exa_sourced_texts,
     _format_asknews_results,
     _format_exa_results,
     _run_document_read_sync,
@@ -270,6 +273,8 @@ def _asknews_disabled_outcome() -> ToolOutcome:
     return ToolOutcome(
         content_markdown="AskNews is out of credits for this month. search_news is disabled for the rest of the run; use search_web.",
         method="news",
+        status="error",
+        error_type=ASKNEWS_OUT_OF_CREDITS_REASON,
     )
 
 
@@ -296,6 +301,7 @@ async def search_news(query: str) -> ToolOutcome:
         return _format_fetch_error(f"AskNews search failed: {type(exc).__name__}: {exc}", method="news")
     return ToolOutcome(
         content_markdown=_format_asknews_results(articles),
+        sourced_texts=_asknews_sourced_texts(articles),
         method="news",
     )
 
@@ -309,6 +315,7 @@ async def search_web(query: str, end_published_date: str | None = None) -> ToolO
         return _format_fetch_error(f"Exa search failed: {type(exc).__name__}: {exc}", method="search")
     return ToolOutcome(
         content_markdown=_format_exa_results(results),
+        sourced_texts=_exa_sourced_texts(results),
         method="search",
     )
 

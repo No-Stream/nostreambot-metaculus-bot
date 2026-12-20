@@ -1104,18 +1104,22 @@ blocklist, with no donated attempt and no 429, pending the Metaculus-side BYOK f
 
 ### GEMINI_SEARCH_DEFAULT_MODEL
 
-`gemini-4-hydrogen` since 2026-11-13 (the Gemini 4 successor to the Flash tier; Google dropped the Flash
-name with it), replacing `gemini-3.8-flash` at the same thinking levels (`medium` here, `low` on the reader).
-Operator decision: a straight swap with no paired A/B. Grounding draws the same shared monthly pool. Prices
-are $1.50 in and $7.50 out per 1M; gemini-3.8-flash moves to the same $1.50/$7.50 on 2027-01-01. On
-Artificial Analysis Intelligence Index v5.0.1 (read 2026-11-13) Hydrogen medium scores 41 at $0.80 per task
-against 30 at $6.26 for 3.8 Flash medium, and Hydrogen supports low, medium, high (default) and xhigh. Seen
-live in the `test_bot_basic` smoke on the PR #82 branch (run 43406470160, 2026-11-13, Q14333): both
-`GEMINI_USAGE` rows reported `model=gemini-4-hydrogen`, grounded search took 42.6s and returned 21 resolved
-sources. That row read `search_queries=0` and `tool_use_prompt_tokens=n/a` although the call plainly searched,
-so Hydrogen appears not to populate `grounding_metadata.web_search_queries`: nothing functional keys on it, but
-grounding-pool usage read from these rows undercounts until confirmed against Google's billing view. Not yet
-run through `scripts/probes/gemini_verify.py`; the history below is the gemini-3.8-flash verification.
+`gemini-helium` was selected on 2026-12-18 to replace `gemini-4-hydrogen` at the same thinking levels (`medium` here,
+`low` on the reader). The operator verified the Google AI Studio model list contains `models/gemini-helium`
+(`Gemini Helium`, 1,048,576 input tokens, thinking supported) and `models/gemini-4-helium`; the google-genai
+call uses `gemini-helium`. OpenRouter lists `google/gemini-helium`, created 2026-12-18, at the same per-token
+prices as `google/gemini-4-hydrogen`. Google AI Studio pricing for Helium has not been verified in this receipt.
+The prior Hydrogen pricing and live smoke below are historical; they do not establish Helium's price or behavior.
+
+Hydrogen replaced `gemini-3.8-flash` at the same thinking levels in the 2026-11-13 rotation. Grounding draws
+the same shared monthly pool. On Artificial Analysis Intelligence Index v5.0.1 (read 2026-11-13) Hydrogen
+medium scores 41 at $0.80 per task against 30 at $6.26 for 3.8 Flash medium, and Hydrogen supports low,
+medium, high (default) and xhigh. In the `test_bot_basic` smoke on the PR #82 branch (run 43406470160,
+2026-11-13, Q14333), both `GEMINI_USAGE` rows reported `model=gemini-4-hydrogen`, grounded search took
+42.6s and returned 21 resolved sources. That row read `search_queries=0` and `tool_use_prompt_tokens=n/a`
+although the call plainly searched, so Hydrogen appeared not to populate `grounding_metadata.web_search_queries`;
+nothing functional keyed on it, but grounding-pool usage read from those rows undercounted until confirmed
+against Google's billing view. Helium has not been run through `scripts/probes/gemini_verify.py`.
 
 The previous grounded-search model, verified live on the native google-genai SDK on 2026-09-03 with three calls
 from `scripts/probes/gemini_verify.py`: the response reported `model_version` gemini-3.8-flash, the
@@ -1255,8 +1259,9 @@ the Terra low-effort fallback configuration. See `docs/roster_history.md` for th
 
 ### GAP_FILL_V2_READER_MODEL
 
-`gemini-4-hydrogen` since 2026-11-13, moved together with `GEMINI_SEARCH_DEFAULT_MODEL` at the same `low`
-thinking level; see that entry. The paragraphs below record the gemini-3.8-flash verification.
+`gemini-helium` was selected on 2026-12-18 for both native research surfaces; the reader keeps its `low`
+thinking level. See the `GEMINI_SEARCH_DEFAULT_MODEL` entry. The paragraphs below record the earlier Gemini 3.8
+Flash verification.
 
 The `read_document` backend model on the native google-genai path,
 `research/agentic/tool_backends.py._run_document_read_sync`. Verified live on that SDK on 2026-09-03 with
@@ -1264,8 +1269,9 @@ The `read_document` backend model on the native google-genai path,
 `thinking_level` was accepted, so the old caution that this id was unverified on the native AI Studio API is
 retired.
 
-It is the same id the grounded-search provider runs, at $0.75 in and $3.75 out per 1M through 2026-12-31 then
-$1.50 and $7.50 (ai.google.dev, read 2026-09-03), against $1.50 and $9.00 for the gemini-3.5-flash it replaces.
+The earlier `gemini-3.8-flash` reader shared the grounded-search model, at $0.75 in and $3.75 out per 1M
+through 2026-12-31 then $1.50 and $7.50 (ai.google.dev, read 2026-09-03), against $1.50 and $9.00 for the
+gemini-3.5-flash it replaced.
 
 A wrong id still soft-fails `read_document` (model-not-found becomes an error outcome), silently disabling the
 directed-reading rung. `url_context` is also robots-gated, which is a separate cause of the same symptom: the
@@ -1743,6 +1749,34 @@ A per-record serialized-payload cap. A raw AskNews dual-phase pull or a grounded
 beyond this many chars the payload is replaced with a bounded truncation marker, carrying a preview and the
 original length, so one giant pull cannot blow up the log file. GitHub Actions zips the artifact on upload, so
 on-disk size is the only concern, and 200 KB per record is generous headroom for real payloads.
+
+## Research protocol bench (experiment-only)
+
+`RESEARCH_LEAK_HOSTS` blocks llmodds.com, vortavor.com and asturna.com because they publish AI agents’ forecasts of bench questions.
+
+### RESEARCH_PROTOCOL_BENCH_EFFORT
+
+Prior scale receipt: saved `research_protocol_bench_sonnet` and `research_protocol_bench_sonnet_high` binary pre-to-final forecasts imply 52 and 48 hypothetical outcome-specific peer-point differences, with standard deviations 134 and 137 points respectively; both outcomes are counted because the questions are unresolved. Effect and group-offset scales are 100 points and noise scale is 150 points.
+
+The constants in this group configure the paired simple-versus-rigor research bench. The question ordering seed,
+original nowcast question and rigor gate values come from the 2026-12-18 bench plan and its Dec 11 protocol source.
+The smoke run added question 46524 to `RESEARCH_PROTOCOL_BENCH_NOWCAST_QIDS` because the live count had reached
+2,325 against a threshold of 2,500 with 13 days left. The two-character minimum for evidence keeps short numeric
+results such as 42 citable while leaving list markers and isolated characters unnumbered.
+
+The 2026-12-19 trace reviews added six questions to the nowcast sensitivity analysis.
+
+- 46433. Argentina's Senate passed the amended bill during the December 17–18 session.
+- 46891. Lavrov arrived in Miami on December 13, meeting the Florida visit criterion.
+- 47016. The Paraguay River reached 8.07 m on December 19, far above the displayed upper bound of 4.205 m.
+- 47022. Kuwait attributed the December 14 attacks to Iran that day and repeated the accusation on December 16.
+- 47025. The CDC listed a new chikungunya notice for Cuba dated December 10.
+- 47087. The FDA issued its complete response letter on December 18.
+
+Both arms use `RESEARCH_PROTOCOL_BENCH_FETCH_MIN_CHARS` for distinct fetches. After removing navigation and
+whitespace, the December 19 firewall page had 106 characters and the Panama Canal menu had 74. The threshold
+of 200 kept the Summit weather observations (230 characters). Successful file downloads count even when
+the tool cannot preview them. A page-specific JSON payload for another route does not count.
 
 ## MODEL-ABILITY FIT: when each ensemble member was released, and whether it is a small or fast tier
 

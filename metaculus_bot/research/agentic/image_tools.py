@@ -8,6 +8,7 @@ from collections.abc import Awaitable, Callable
 from typing import NotRequired, TypedDict
 
 from metaculus_bot.constants import GAP_FILL_IMAGE_MAX_PER_CALL, GAP_FILL_IMAGE_MAX_VIEWS, RESEARCH_FILE_BYTES
+from metaculus_bot.research.agentic.dispatch import _run_tool_handler
 from metaculus_bot.research.agentic.fetch_outcomes import PlainFetchResult
 from metaculus_bot.research.agentic.types import ToolOutcome
 from metaculus_bot.research.fetch_ladder import run_cache, verdict
@@ -38,7 +39,11 @@ async def view_images(
         return ToolOutcome(content_markdown=f"Provide 1 to {GAP_FILL_IMAGE_MAX_PER_CALL} images.", status="error")
 
     tasks = [
-        asyncio.create_task(view_image(image["url"], image.get("crop"), state=state, acquire=acquire))
+        asyncio.create_task(
+            _run_tool_handler(
+                lambda image=image: view_image(image["url"], image.get("crop"), state=state, acquire=acquire)
+            )
+        )
         for image in images
     ]
     try:

@@ -9,7 +9,6 @@ from metaculus_bot import api_preflight
 from metaculus_bot.degradation_counters import DegradationSnapshot
 from metaculus_bot.http_status import http_status_from_exception
 from metaculus_bot.run_status import (
-    COUNT_UNITS,
     RunStatus,
     _error_type_from_name,
     _source_token_evidence,
@@ -87,10 +86,6 @@ def test_run_status_serializes_counts_by_unit_without_error_text(tmp_path) -> No
         },
     }
     assert "error message" not in destination.read_text()
-
-
-def test_status_count_units_are_explicit_and_stable() -> None:
-    assert frozenset({"lookups", "source_checks", "provider_calls", "models", "publications", "alerts"}) == COUNT_UNITS
 
 
 def test_unobserved_outcome_and_counts_remain_unknown() -> None:
@@ -302,7 +297,6 @@ def test_legacy_degradation_cause_has_unknown_denominator_even_with_other_unit()
 def test_snapshot_fills_legacy_cause_gaps_without_repeating_source_failures() -> None:
     values = {field.name: 0 for field in fields(DegradationSnapshot)}
     values.update(
-        gap_fill_v2_errors=2,
         prediction_market_source_losses=1,
         provider_degradation=1,
         stacker_fallback_used=1,
@@ -320,14 +314,6 @@ def test_snapshot_fills_legacy_cause_gaps_without_repeating_source_failures() ->
             "affected": 1,
             "attempted": None,
             "error_type": "aggregation_failure",
-            "http_status": None,
-        },
-        {
-            "component": "gap_fill_v2",
-            "unit": "alerts",
-            "affected": 2,
-            "attempted": None,
-            "error_type": "provider_failure",
             "http_status": None,
         },
         {

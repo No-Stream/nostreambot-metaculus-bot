@@ -6,7 +6,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
 
-from metaculus_bot.constants import BACKTEST_REPORT_PROMPT_TRIM_SEED
+from metaculus_bot.constants import BACKTEST_REPORT_PROMPT_TRIM_SEED, RESEARCH_PROTOCOL_BENCH_ORDER_SEED
 
 if TYPE_CHECKING:
     from metaculus_bot.backtest.manifest import QuestionContext
@@ -48,3 +48,14 @@ class Experiment:
     default_comparisons: tuple[tuple[str, str], ...]
     write_report: Callable[[ReportInputs], None]
     report_seed: int = BACKTEST_REPORT_PROMPT_TRIM_SEED
+
+
+@dataclass(frozen=True)
+class LiveExperiment:
+    name: str
+    arms: tuple[str, ...]
+    model_label: str
+    write_report: Callable[[ReportInputs], None]
+    default_comparisons: tuple[tuple[str, str], ...]
+    ensemble_method: Literal["mean"] = "mean"
+    report_seed: int = RESEARCH_PROTOCOL_BENCH_ORDER_SEED

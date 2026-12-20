@@ -2,7 +2,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from metaculus_bot.research.agentic import loop
+from metaculus_bot.research.agentic import dispatch, loop
 from metaculus_bot.research.agentic.dispatch import _append_tool_messages
 from metaculus_bot.research.agentic.loop_state import _LoopState, _ToolCall, _ToolExecutionResult
 from metaculus_bot.research.agentic.tools import build_gap_fill_tools
@@ -19,10 +19,12 @@ class TestStoredResultCap:
         config = loop_config(max_result_chars=8000)
         state = _LoopState(messages=[], started_at_s=0, deadline_at_s=100)
         monkeypatch.setattr(
-            loop, "_run_tool_handler", AsyncMock(return_value=ToolOutcome(content_markdown="x" * 20000, status=status))
+            dispatch,
+            "_run_tool_handler",
+            AsyncMock(return_value=ToolOutcome(content_markdown="x" * 20000, status=status)),
         )
         calls = [_ToolCall(str(index), name, "{}") for index, name in enumerate(names)]
-        results = [await loop._execute_one_tool_call(call, specs, config) for call in calls]
+        results = [await dispatch.execute_external_call(call, specs, config) for call in calls]
         _append_tool_messages(
             calls, {r.tool_call_id: r for r in results}, state=state, config=config, budget_line="\n[budget]"
         )
@@ -34,7 +36,12 @@ class TestStoredResultCap:
         config = loop_config(max_result_chars=8000)
         state = _LoopState(messages=[], started_at_s=0, deadline_at_s=100)
         call = _ToolCall("1", "run_python", "{}")
-        result = _ToolExecutionResult(tool_call_id="1", tool_name="run_python", content="x" * 20000)
+        result = _ToolExecutionResult(
+            tool_call_id="1",
+            tool_name="run_python",
+            content="x" * 20000,
+            outcome=ToolOutcome(content_markdown="large output"),
+        )
         _append_tool_messages(
             [call],
             {call.id: result},

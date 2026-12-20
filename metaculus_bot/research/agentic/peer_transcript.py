@@ -17,12 +17,13 @@ _FORECAST = re.compile(
 )
 _AUTHORED_FIELD = {"search_news": "query", "search_web": "query", "read_document": "ask", "run_python": "code"}
 _ANSWER_LABEL = re.compile(
-    r"""(?<!["'“])(?<!not )\b(?:my (?:private |initial |current |best |central |final )?"""
+    r"""(?<!["'“\u2018])(?<!not )\b(?:my (?:private |starting |prior |initial |current |rough |best |central |final )?"""
     r"(?:forecast|prediction|guess|estimate(?! of )|median|probability-weighted answer|"
-    r"probabilit(?:y|ies)|odds|distribution|percentiles|expectation|answer)"
+    r"probabilit(?:y|ies)|odds|base[ -]rate|distribution|percentiles|expectation|answer)"
     r"|the final (?:probability|median|forecast)|I (?:would )?(?:forecast|predict)"
-    r"|I (?:assign|give) (?:an? )?[\d.%]+ probability"
-    r"|I(?:['\u2019]d| would)? put (?:it |that |the probability )?at)\b",
+    r"|I (?:assign|give|estimate) (?:an? )?[\d.%]+ probability"
+    r"|I(?: am|['\u2019]m) (?:at|moving to)|I move to"
+    r"|I(?:['\u2019]d| would)? put (?:it |that |the (?:probability|chance|odds|median)(?: of [^.!?]+?)? )?(?:at|near))\b",
     re.IGNORECASE,
 )
 _ANSWER_HEADING = re.compile(
@@ -31,8 +32,15 @@ _ANSWER_HEADING = re.compile(
     re.IGNORECASE,
 )
 _VALUE = re.compile(
-    r"^(?:(?:is|of|at|near|remains|centers? (?:on|around)|(?:up |down )?to) )?"
-    r"(?:a )?(?:(?:median|probability) of )?(?:(?:about|roughly) )?[ *(~≈$+-]*\d",
+    r"^(?:, [^.!?]+?, |(?:for|from) [^.!?]+? (?=was |is ))?"
+    r"(?:(?:is|was|are|of|at|near|remains|centers? (?:on|around)|(?:up |down )?to) )?"
+    r"(?:a (?:[a-z ]+? (?:of|near|at) )?)?(?:(?:median|probability) of )?"
+    r"(?:(?:about|roughly) (?:a )?)?[ *(~≈≤≥$\u2212+-]*(?:\d|one in \w+)",
+    re.IGNORECASE,
+)
+_ODDS_CHECK = re.compile(
+    r"^[-*# \t•]*(?:(?:that is |that's )?odds of (?:about |roughly )?(?:\d+:\d+|one in \w+)"
+    r"|(?:about |roughly )?\d+ out of 100 times\b)",
     re.IGNORECASE,
 )
 _REASON = re.compile(r"( because |, based on |, given )", re.I)
@@ -75,6 +83,8 @@ def _redact_structured(text: str) -> str:
 
 
 def _declares_answer(passage: str) -> bool:
+    if _ODDS_CHECK.match(passage):
+        return True
     heading = _ANSWER_HEADING.match(passage)
     label = heading or _ANSWER_LABEL.search(passage)
     if not label:
@@ -90,8 +100,10 @@ def _declares_answer(passage: str) -> bool:
         return False
     return (
         suffix.startswith(":")
-        or name.startswith(("i assign ", "i give "))
-        or name.endswith(("expectation", " at"))
+        or name.startswith(("i assign ", "i give ", "i estimate "))
+        or name.endswith("expectation")
+        or (" put " in name and name.endswith(" at"))
+        or (name.endswith(("forecast", "prediction", "estimate")) and suffix.lower().startswith("is that "))
         or (heading is not None and ":" in suffix)
         or bool(re.search(r"\d[%*]* is $", prefix))
     )

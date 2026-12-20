@@ -4,7 +4,7 @@ The READ is shared and identical for both callers — the decode, the ARIA rewri
 two-pass extraction, the line-shape metric, the inline-chart read, the meta-refresh detection, the
 pypdf parse, the link collection. What differs is the VERDICT: which branch a body's shape earns,
 and whether what came back counts as content. The resolution-source fetcher publishes only text
-that clears a 400-character chrome floor and the line-shape metric, because its section is
+that clears the chrome checks or carries structured readings, because its section is
 captioned primary grading evidence; the gap-fill v2 driver is handed any non-empty extraction and
 judges it itself, and a short one escalates to the browser.
 
@@ -16,6 +16,7 @@ here rather than in the classifier: ``docs/architecture.md``, "What a verdict de
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 from typing import Literal, Protocol
 from urllib.parse import urlparse
@@ -81,7 +82,7 @@ def looks_like_js_wall(text: str) -> bool:
 
 
 def looks_like_page_chrome(text: str) -> bool:
-    """True when an extraction is too thin to be anything but chrome around the content.
+    """True when the text alone falls below the prose floor. Structured readings qualify separately.
 
     The floor is what the ``no_resolving_content`` verdict rests on; a named embed provider only
     says WHERE the content went (`embed_shell` vs `thin_page`). The 2026-09-02 calibration behind
@@ -91,10 +92,19 @@ def looks_like_page_chrome(text: str) -> bool:
     return len(text.strip()) < RESOLUTION_SOURCE_EMBED_SHELL_MAX_CHARS
 
 
+def is_reading(line: str) -> bool:
+    """A measurement with a unit, a numeric key-value pair or an explicit status."""
+    return bool(
+        re.fullmatch(r"[+\u2212-]?\d+(?:\.\d+)?\s*(?:°[CF]?|%|[mkc]?m|mbar|hPa|[a-zA-Z]+/[a-zA-Z]+)", line)
+        or re.fullmatch(r"(?i)(?!(?:page|copyright|error)\b)[^:\d]+:\s*[+\u2212-]?\d+(?:\.\d+)?(?:\s+\S+)?", line)
+        or re.fullmatch(r"(?i)status:\s*\w[\w -]*", line)
+    )
+
+
 def content_share(text: str) -> float:
     """Share of an extraction's characters that sit in content-shaped lines.
 
-    Content is table rows (lines starting with ``|``, whatever their length: a price-history
+    Content includes measurements, table rows (lines starting with ``|``, whatever their length: a price-history
     table is rows of 10-char cells) and lines of at least
     ``RESOLUTION_SOURCE_CONTENT_LINE_MIN_CHARS``; every other line is chrome-shaped. Lines are
     stripped and blank ones dropped first. One pass over the extracted text, no second parse. What
@@ -107,7 +117,9 @@ def content_share(text: str) -> float:
     if total == 0:
         return 0.0
     content = sum(
-        len(line) for line in lines if line.startswith("|") or len(line) >= RESOLUTION_SOURCE_CONTENT_LINE_MIN_CHARS
+        len(line)
+        for line in lines
+        if line.startswith("|") or len(line) >= RESOLUTION_SOURCE_CONTENT_LINE_MIN_CHARS or is_reading(line)
     )
     return content / total
 
@@ -161,6 +173,7 @@ class PageExtraction:
     text: str | None
     chrome_metric_withheld: bool = False
     precision_rescued: bool = False
+    structured_data: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -236,7 +249,8 @@ class ResolutionSourceVerdict:
 
     def html(self, extraction: PageExtraction, *, chart_block: str, unreadable_embeds: list[str]) -> HtmlVerdict:
         extracted = extraction.text
-        if (extraction.chrome_metric_withheld or looks_like_page_chrome(extracted or "")) and not chart_block:
+        thin = looks_like_page_chrome(extracted or "") and not extraction.structured_data
+        if (extraction.chrome_metric_withheld or thin) and not chart_block:
             status, reason = _no_content_verdict(extracted, unreadable_embeds)
             return HtmlVerdict(status=status, status_reason=reason, published_text="")
         return HtmlVerdict(

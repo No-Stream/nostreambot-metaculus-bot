@@ -36,6 +36,7 @@ from metaculus_bot.constants import (
     GOOGLE_API_KEY_ENV,
 )
 from metaculus_bot.research import providers as research_providers
+from metaculus_bot.research.agentic.types import SourcedText
 from metaculus_bot.research.gemini_client_config import gemini_retry_sleep_allowance_s
 from metaculus_bot.research.url_context_reader import run_url_context_read
 
@@ -100,12 +101,17 @@ def _mapping_or_attrs_get(item: object, *names: str) -> Any:
     return None
 
 
+def _single_line(text: str) -> str:
+    # One-line titles keep each rendered result header unambiguous for downstream parsers.
+    return " ".join(text.split())
+
+
 def _format_asknews_results(articles: list[Any]) -> str:
     if not articles:
         return "No AskNews articles found."
     lines: list[str] = []
     for article in articles:
-        title = _stringify(_mapping_or_attrs_get(article, "eng_title", "title")) or "Untitled article"
+        title = _single_line(_stringify(_mapping_or_attrs_get(article, "eng_title", "title"))) or "Untitled article"
         date = _stringify(_mapping_or_attrs_get(article, "pub_date"))
         source = _stringify(_mapping_or_attrs_get(article, "source_id")) or "unknown"
         url = _stringify(_mapping_or_attrs_get(article, "article_url"))
@@ -123,21 +129,34 @@ def _format_asknews_results(articles: list[Any]) -> str:
     return "\n".join(lines)
 
 
+def _asknews_sourced_texts(articles: list[Any]) -> list[SourcedText]:
+    sourced_texts: list[SourcedText] = []
+    for article in articles:
+        source_url = _stringify(_mapping_or_attrs_get(article, "article_url"))
+        summary = _stringify(_mapping_or_attrs_get(article, "summary"))
+        if source_url and summary:
+            sourced_texts.append(SourcedText(source_url=source_url, text=summary))
+    return sourced_texts
+
+
+def _exa_highlights(result: Any) -> list[str]:
+    highlights_raw = _mapping_or_attrs_get(result, "highlights")
+    if isinstance(highlights_raw, str):
+        return [highlights_raw]
+    if isinstance(highlights_raw, list):
+        return [_stringify(item) for item in highlights_raw if _stringify(item)]
+    return []
+
+
 def _format_exa_results(results: list[Any]) -> str:
     if not results:
         return "No Exa results found."
     lines: list[str] = []
     for result in results:
-        title = _stringify(_mapping_or_attrs_get(result, "title")) or "Untitled result"
+        title = _single_line(_stringify(_mapping_or_attrs_get(result, "title"))) or "Untitled result"
         url = _stringify(_mapping_or_attrs_get(result, "url"))
         published = _stringify(_mapping_or_attrs_get(result, "published_date", "publishedDate"))
-        highlights_raw = _mapping_or_attrs_get(result, "highlights")
-        if isinstance(highlights_raw, str):
-            highlights = [highlights_raw]
-        elif isinstance(highlights_raw, list):
-            highlights = [_stringify(item) for item in highlights_raw if _stringify(item)]
-        else:
-            highlights = []
+        highlights = _exa_highlights(result)
         lines.append(f"### {title}")
         if url:
             lines.append(f"URL: {url}")
@@ -149,6 +168,16 @@ def _format_exa_results(results: list[Any]) -> str:
         lines.append("")
     lines.pop()
     return "\n".join(lines)
+
+
+def _exa_sourced_texts(results: list[Any]) -> list[SourcedText]:
+    sourced_texts: list[SourcedText] = []
+    for result in results:
+        source_url = _stringify(_mapping_or_attrs_get(result, "url"))
+        highlights = _exa_highlights(result)
+        if source_url:
+            sourced_texts.extend(SourcedText(source_url=source_url, text=highlight) for highlight in highlights)
+    return sourced_texts
 
 
 def _is_rate_limited_error(exc: BaseException) -> bool:

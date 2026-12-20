@@ -21,16 +21,34 @@ if TYPE_CHECKING:
     from metaculus_bot.research.workspace import PythonWorkspace
 
 
+class SourcedText(BaseModel):
+    source_url: str
+    text: str
+
+    model_config = {"frozen": True}
+
+
 class ToolOutcome(BaseModel):
     content_markdown: str
     links: list[str] = Field(default_factory=list)
+    sourced_texts: list[SourcedText] = Field(default_factory=list)
     method: str = ""
     status: str = "ok"
+    error_type: str | None = None
     truncated: bool = False
     image_views: list[ImageView] = Field(default_factory=list)
     local_file: str | None = None
 
     model_config = {"arbitrary_types_allowed": True}
+
+
+@dataclass(frozen=True, slots=True)
+class ToolEvent:
+    call_id: str
+    name: str
+    arguments: dict[str, Any] | str
+    status: str
+    method: str
 
 
 @dataclass(slots=True)
@@ -81,6 +99,7 @@ class LoopTelemetry:
     per_call_usage: list[CallUsage] = field(default_factory=list)
     tool_calls: int = 0
     per_tool_counts: dict[str, int] = field(default_factory=dict)
+    tool_errors: dict[str, list[str]] = field(default_factory=dict)
     rendered_fetches: int = 0
     dup_tool_calls: int = 0
     deadline_hit: bool = False
@@ -134,6 +153,16 @@ class ResearchLoopResult:
     phase_interrupted: bool = False
 
 
+@dataclass(frozen=True, slots=True)
+class ProtocolCounters:
+    plan_nudges: int = 0
+    conclude_gate_rejections: int = 0
+    findings_rejections: int = 0
+    lint_rejections: int = 0
+    provenance_rejections: int = 0
+    findings_banked: int = 0
+
+
 @dataclass(slots=True)
 class LoopResult:
     findings_markdown: str
@@ -147,3 +176,8 @@ class LoopResult:
     # Every distinct byte-free source/crop observation, even when multiple inputs normalize to one PNG.
     image_observations: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     initial_files: str = ""
+    pre_research_forecast: dict[str, Any] | None = None
+    protocol_archive: dict[str, Any] = field(default_factory=dict)
+    protocol_counters: ProtocolCounters = field(default_factory=ProtocolCounters)
+    tool_events: list[ToolEvent] = field(default_factory=list)
+    raw_messages: list[dict[str, Any]] = field(default_factory=list)

@@ -23,7 +23,8 @@ import logging
 import os
 import time
 from collections.abc import Callable
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
+from typing import Any
 
 from forecasting_tools import GeneralLlm
 from forecasting_tools.data_models.questions import MetaculusQuestion
@@ -74,11 +75,20 @@ from metaculus_bot.run_status import RUN_STATUS
 from metaculus_bot.time_budget import QuestionTimeBudget
 
 # Re-export for out-of-package callers. See docs/research.md "Orchestrator implementation notes".
-__all__ = ["ResearchOrchestrator", "_demote_inner_headings"]
+__all__ = ["Briefing", "ResearchOrchestrator", "_demote_inner_headings"]
 
 _PROVIDER_ERROR_MESSAGE_MAX_CHARS = 300
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class Briefing:
+    research: str
+    provider_results: list[ProviderResult]
+    asknews_raw: Any
+    resolution_source_urls: list[str]
+    resolution_image_urls: list[str]
 
 
 class ResearchOrchestrator:
@@ -186,40 +196,20 @@ class ResearchOrchestrator:
         *,
         fast_path: bool,
     ) -> tuple[str, ResearchLoopResult | None]:
-        providers = self._select_research_providers(fast_path=fast_path)
-        provider_names = [name for _, name in providers]
-        logger.info(f"Using research providers: {provider_names}")
-
-        research, provider_results, asknews_raw = await self._run_providers_parallel(
-            question, providers, time_budget=time_budget
-        )
-        for provider_result in provider_results:
-            RUN_STATUS.record_provider_result(
-                name=provider_result.name,
-                status=provider_result.status,
-                error_type=provider_result.error_type,
-                details=provider_result.details,
-            )
-        if any(pr.status == "deadline" for pr in provider_results):
-            # Off the fast path nothing else counts this. See docs/research.md "Orchestrator implementation notes".
-            self._record_research_budget_cut(question, fast_path=fast_path)
+        briefing = await self.gather_briefing(question, time_budget, fast_path=fast_path)
+        provider_names = [provider_result.name for provider_result in briefing.provider_results]
 
         research, gap_fill_v2_payload, v2_result = await self._run_gap_fill_passes(
             question,
-            research,
+            briefing.research,
             fast_path=fast_path,
             time_budget=time_budget,
-            resolution_source_urls=next(
-                (r.details.get("fetched_urls", []) for r in provider_results if r.name == "resolution_source"),
-                [],
-            ),
-            resolution_image_urls=next(
-                (r.details.get("image_urls", []) for r in provider_results if r.name == "resolution_source"), []
-            ),
+            resolution_source_urls=briefing.resolution_source_urls,
+            resolution_image_urls=briefing.resolution_image_urls,
         )
 
         # Deliberately kept out of the returned research. See docs/research.md "Orchestrator implementation notes".
-        diagnostics_block = format_provider_diagnostics_block(provider_results)
+        diagnostics_block = format_provider_diagnostics_block(briefing.provider_results)
         qid = getattr(question, "id_of_question", None)
         if diagnostics_block:
             logger.info(f"Provider diagnostics for URL {question.page_url}:\n{diagnostics_block}")
@@ -240,12 +230,14 @@ class ResearchOrchestrator:
                     research_text=research,
                     providers_used=provider_names,
                     gap_fill_used=False,
-                    provider_results=[asdict(r) for r in provider_results],
+                    provider_results=[asdict(r) for r in briefing.provider_results],
                     providers_attempted=provider_names,
-                    providers_succeeded=[r.name for r in provider_results if r.status in SUCCEEDED_STATUSES],
+                    providers_succeeded=[
+                        result.name for result in briefing.provider_results if result.status in SUCCEEDED_STATUSES
+                    ],
                     gap_fill_v2=gap_fill_v2_payload,
                     provider_diagnostics_block=diagnostics_block,
-                    asknews_raw=asknews_raw,
+                    asknews_raw=briefing.asknews_raw,
                 )
             except (
                 Exception
@@ -253,6 +245,43 @@ class ResearchOrchestrator:
                 logger.exception("Research sink failed for qid=%d; continuing", qid)
 
         return research, v2_result
+
+    async def gather_briefing(
+        self,
+        question: MetaculusQuestion,
+        time_budget: QuestionTimeBudget | None = None,
+        *,
+        fast_path: bool = False,
+    ) -> Briefing:
+        providers = self._select_research_providers(fast_path=fast_path)
+        provider_names = [name for _, name in providers]
+        logger.info(f"Using research providers: {provider_names}")
+
+        research, provider_results, asknews_raw = await self._run_providers_parallel(
+            question, providers, time_budget=time_budget
+        )
+        for provider_result in provider_results:
+            RUN_STATUS.record_provider_result(
+                name=provider_result.name,
+                status=provider_result.status,
+                error_type=provider_result.error_type,
+                details=provider_result.details,
+            )
+        if any(result.status == "deadline" for result in provider_results):
+            # Off the fast path nothing else counts this. See docs/research.md "Orchestrator implementation notes".
+            self._record_research_budget_cut(question, fast_path=fast_path)
+
+        resolution_sources = next(
+            (result.details for result in provider_results if result.name == "resolution_source"),
+            {},
+        )
+        return Briefing(
+            research=research,
+            provider_results=provider_results,
+            asknews_raw=asknews_raw,
+            resolution_source_urls=resolution_sources.get("fetched_urls", []),
+            resolution_image_urls=resolution_sources.get("image_urls", []),
+        )
 
     def pop_provider_diagnostics(self, qid: int | None) -> str:
         """Return-and-clear the comment-bound provider-diagnostics block for a question.
@@ -474,6 +503,12 @@ class ResearchOrchestrator:
             resolution_source_urls=resolution_source_urls,
         )
         self.gap_fill_v2_error_count += outcome.v2_errors
+        RUN_STATUS.record_gap_fill(
+            question.id_of_question,
+            outcome.v2_telemetry,
+            completed=outcome.v2_completed,
+            errors=outcome.v2_errors,
+        )
         if outcome.budget_cut:
             self._record_research_budget_cut(question, fast_path=fast_path)
         return outcome.research, outcome.v2_payload, outcome.v2_result

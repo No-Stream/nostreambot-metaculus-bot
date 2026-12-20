@@ -25,6 +25,10 @@ def _tool_schema(name: str, description: str, parameters: dict[str, Any]) -> dic
     }
 
 
+def external_tool_schemas(tools: list[ToolSpec]) -> list[dict[str, Any]]:
+    return [_tool_schema(tool.name, tool.description, tool.parameters) for tool in tools]
+
+
 def _tool_schemas(tools: list[ToolSpec]) -> list[dict[str, Any]]:
     private_forecast = _tool_schema(
         PRIVATE_FORECAST,
@@ -46,4 +50,4 @@ def _tool_schemas(tools: list[ToolSpec]) -> list[dict[str, Any]]:
             "additionalProperties": True,
         },
     )
-    return [private_forecast, *[_tool_schema(tool.name, tool.description, tool.parameters) for tool in tools]]
+    return [private_forecast, *external_tool_schemas(tools)]
