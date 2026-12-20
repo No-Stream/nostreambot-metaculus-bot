@@ -20,7 +20,8 @@ run, surface the exact command and rough cost, then stop.
 | `make run` / `python main.py` in any live mode (`test_questions`, `tournament`, `metaculus_cup`, `minibench`, `mantic`) | measured $1.10/question on the shared key (2026-12-05 smoke, 4 questions, Opus at medium effort before its move to high) plus Gemini on the personal key; Mantic ~$1.50/question estimated, unmeasured; spends credits AND publishes |
 | `make run_mantic`, `make run_mantic_one POST=<id>` (`--mode mantic`, `--only-posts`) | estimated ~$1.50/question pending probes, publishes to Mantic Crucible, PERSONAL keys only: needs `DONATED_OPENROUTER_KEY_ENABLED=false`, fails shut without it |
 | `make backtest ARGS="run --run-dir <dir> --experiment <name> --budget-usd <X> --i-accept-spend"` | forecaster calls on archived research plus salvage-parser calls; no publish; refuses without both flags; the budget caps this one invocation; `--batch-api` costs about half the sync rate and a submitted batch cannot be cancelled; the free `plan` subcommand prints the estimate to quote |
-| `make backtest ARGS="live-run --run-dir <dir> --experiment research_protocol --effort high --budget-usd <X> --i-accept-spend"` | live briefing and both protocol sessions call models and research providers; no publish; uses production key routing; requires per-run approval, and the free `live-plan` prints the OpenRouter estimate plus unpriced provider-call counts; the budget caps reported OpenRouter spend for this invocation |
+| `make backtest ARGS="live-run --run-dir <dir> --experiment research_protocol --effort high --max-usd-per-question <R> --budget-usd <X> --i-accept-spend"` | briefings come from the free archived production research, but both protocol sessions call models and live research tools; no publish; uses production key routing; requires per-run approval, and the free `live-plan` prints the OpenRouter estimate plus unpriced provider-call counts; the budget caps reported OpenRouter spend for this invocation and the per-question cap stops a question once reached |
+| `make backtest ARGS="live-leak-audit --run-dir <dir> --llm-pass --budget-usd <X> --i-accept-spend"` | Haiku reads the external text each session received; no publish; the plain `live-leak-audit` prints its estimate |
 | `make test_live` | the only suite leaving the network; a `:free` slug, so cents, but real calls needing a key |
 | `make probe_forecaster_timing ARGS="--qid <id> --model <name> --i-accept-spend"` | one call to a current roster member; price it from `FORECASTER_BACKTEST_ROUTES` in `llm_configs.py` |
 | `make probe_agent_forecaster ARGS="--qid <id> --i-accept-spend"` | live agent forecaster; plan estimates of about $1.20/question with `--loop-only` and about $2.75/question with all three forecasters; no publish |
@@ -44,7 +45,7 @@ pulls and views: `make sync_all` (which ends by pushing the private artifacts re
 `performance_analysis` package, `aggregation_replay`, `score_ghosts`, `close_margin_watch`, `supply_probe`,
 `supply_probe_mantic`, `dispatch_watch`, a bare `cronjob_dispatch_setup`, `cost_report`, `check_credits`,
 `scripts/probes/fetch_diagnostic.py`, which forces the paid rung off before probing, `make backtest_view`, and
-`make backtest` with `plan`, `live-plan`, `report`, `analyze` or `convert-legacy` (local files only),
+`make backtest` with `plan`, `live-plan`, `live-redact`, `live-leak-audit` without `--llm-pass`, `report`, `analyze` or `convert-legacy` (local files only),
 `manifest` or `live-manifest` (Metaculus reads only), and `refresh-resolutions` (Metaculus reads plus local scoring;
 no model or research-provider calls).
 

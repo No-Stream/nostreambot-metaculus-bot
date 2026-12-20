@@ -34,7 +34,6 @@ from metaculus_bot.constants import (
     GAP_FILL_V2_READER_MODEL,
     GAP_FILL_V2_READER_THINKING_LEVEL,
     GOOGLE_API_KEY_ENV,
-    RESEARCH_PROTOCOL_BENCH_EVIDENCE_PASSAGE_MAX_CHARS,
 )
 from metaculus_bot.research import providers as research_providers
 from metaculus_bot.research.agentic.types import SourcedText
@@ -136,50 +135,17 @@ def _asknews_sourced_texts(articles: list[Any]) -> list[SourcedText]:
         source_url = _stringify(_mapping_or_attrs_get(article, "article_url"))
         summary = _stringify(_mapping_or_attrs_get(article, "summary"))
         if source_url and summary:
-            sourced_texts.extend(
-                SourcedText(source_url=source_url, text=paragraph) for paragraph in _bounded_passages(summary)
-            )
+            sourced_texts.append(SourcedText(source_url=source_url, text=summary))
     return sourced_texts
 
 
-def _bounded_passages(text: str) -> list[str]:
-    passages: list[str] = []
-    for paragraph in text.split("\n\n"):
-        if not paragraph.strip():
-            continue
-        if len(paragraph) <= RESEARCH_PROTOCOL_BENCH_EVIDENCE_PASSAGE_MAX_CHARS:
-            passages.append(paragraph)
-            continue
-        for line in paragraph.splitlines():
-            if line.strip() and len(line) <= RESEARCH_PROTOCOL_BENCH_EVIDENCE_PASSAGE_MAX_CHARS:
-                passages.append(line)
-            elif line.strip():
-                passages.extend(_sentence_passages(line))
-    return passages
-
-
-def _sentence_passages(line: str) -> list[str]:
-    passages: list[str] = []
-    start = 0
-    cap = RESEARCH_PROTOCOL_BENCH_EVIDENCE_PASSAGE_MAX_CHARS
-    while len(line) - start > cap:
-        limit = start + cap
-        window = line[start:limit]
-        for pattern in (r"\n\n", r"\n", r"(?<=[.!?])\s+", r"\s+"):
-            boundary = max((match.end() for match in re.finditer(pattern, window)), default=0)
-            if boundary and window[:boundary].strip():
-                end = start + boundary
-                break
-        else:
-            # A single overlong token stays intact.
-            end = limit
-            while end < len(line) and not line[end].isspace():
-                end += 1
-        passages.append(line[start:end])
-        start = end
-    if start < len(line):
-        passages.append(line[start:])
-    return passages
+def _exa_highlights(result: Any) -> list[str]:
+    highlights_raw = _mapping_or_attrs_get(result, "highlights")
+    if isinstance(highlights_raw, str):
+        return [highlights_raw]
+    if isinstance(highlights_raw, list):
+        return [_stringify(item) for item in highlights_raw if _stringify(item)]
+    return []
 
 
 def _format_exa_results(results: list[Any]) -> str:
@@ -190,13 +156,7 @@ def _format_exa_results(results: list[Any]) -> str:
         title = _single_line(_stringify(_mapping_or_attrs_get(result, "title"))) or "Untitled result"
         url = _stringify(_mapping_or_attrs_get(result, "url"))
         published = _stringify(_mapping_or_attrs_get(result, "published_date", "publishedDate"))
-        highlights_raw = _mapping_or_attrs_get(result, "highlights")
-        if isinstance(highlights_raw, str):
-            highlights = [highlights_raw]
-        elif isinstance(highlights_raw, list):
-            highlights = [_stringify(item) for item in highlights_raw if _stringify(item)]
-        else:
-            highlights = []
+        highlights = _exa_highlights(result)
         lines.append(f"### {title}")
         if url:
             lines.append(f"URL: {url}")
@@ -214,19 +174,9 @@ def _exa_sourced_texts(results: list[Any]) -> list[SourcedText]:
     sourced_texts: list[SourcedText] = []
     for result in results:
         source_url = _stringify(_mapping_or_attrs_get(result, "url"))
-        highlights_raw = _mapping_or_attrs_get(result, "highlights")
-        if isinstance(highlights_raw, str):
-            highlights = [highlights_raw]
-        elif isinstance(highlights_raw, list):
-            highlights = [_stringify(item) for item in highlights_raw if _stringify(item)]
-        else:
-            highlights = []
+        highlights = _exa_highlights(result)
         if source_url:
-            sourced_texts.extend(
-                SourcedText(source_url=source_url, text=passage)
-                for highlight in highlights
-                for passage in _bounded_passages(highlight)
-            )
+            sourced_texts.extend(SourcedText(source_url=source_url, text=highlight) for highlight in highlights)
     return sourced_texts
 
 

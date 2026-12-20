@@ -473,15 +473,10 @@ _role_spend: dict[tuple[str, str], _RoleSpendAccumulator] = {}
 
 spend_owner: ContextVar[str | None] = ContextVar("spend_owner", default=None)
 _owner_costs: dict[str, float] = {}
-_owner_counts: dict[str, dict[str, int]] = {}
 
 
 def owner_spend_usd(owner: str) -> float:
     return _owner_costs.get(owner, 0.0)
-
-
-def owner_call_counts(owner: str) -> dict[str, int]:
-    return _owner_counts.get(owner, {}).copy()
 
 
 def record_llm_call_spend(
@@ -507,9 +502,6 @@ def record_llm_call_spend(
     accumulator.tokens = accumulator.tokens + tokens
     accumulator.max_prompt_tokens = max(accumulator.max_prompt_tokens, tokens.prompt)
     owner = spend_owner.get()
-    if owner is not None:
-        counts = _owner_counts.setdefault(owner, {})
-        counts[role] = counts.get(role, 0) + 1
     if cost_usd is None and byok_upstream_usd is None:
         return
     accumulator.costed_calls += 1
@@ -546,7 +538,6 @@ def reset_role_spend() -> None:
     """Empty the ledger. Used by tests; not for production code."""
     _role_spend.clear()
     _owner_costs.clear()
-    _owner_counts.clear()
 
 
 def _fmt_usd(value: float | None) -> str:

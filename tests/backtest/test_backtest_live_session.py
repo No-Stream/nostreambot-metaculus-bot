@@ -72,6 +72,19 @@ class TestLiveSession:
         for file in ("tool_events.jsonl", "summary.json", "peer_inputs.json", "trace.md"):
             assert (tmp_path / file).is_file()
 
+    async def test_rigor_summary_reports_plan_rejection(self, run):
+        rejected = tool_call("before", "fetch", {"url": "https://example.org/source"})
+        script = [
+            batch(rejected),
+            batch(plan()),
+            response("done"),
+            response("stop"),
+            response(first_reply("binary", "final")),
+        ]
+        result = await run(script, arm="rigor", tools=[tool_spec("fetch", AsyncMock())])
+        assert result.final_row.extra["plan_rejections"] == 1
+        assert result.final_row.extra["findings_banked"] == 0
+
     async def test_session_usage_totals_are_split_by_phase(self, run):
         def paid(content, *, prompt, completion, reasoning, cached, cache_write, cost, tool_calls=None):
             result = response(content, tool_calls)

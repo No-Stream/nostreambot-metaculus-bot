@@ -126,7 +126,7 @@ class TestRunGapFillV2Seam:
     @pytest.mark.asyncio
     async def test_per_bin_dry_run_marker_contains_grid_order(self, monkeypatch, caplog) -> None:
         monkeypatch.setenv("GAP_FILL_V2_ENABLED", "true")
-        caplog.set_level(logging.INFO, logger="metaculus_bot.research.agentic.loop")
+        caplog.set_level(logging.INFO, logger="metaculus_bot.research.agentic")
         question = make_count_question(12).model_copy(
             update={
                 "open_time": datetime(2026, 1, 1, tzinfo=UTC),
@@ -207,7 +207,7 @@ class TestRunGapFillV2Seam:
         running v2 and date questions about 40% of that pool, a date type dropped from the union would
         forecast them with no agentic pass and no test would notice."""
         monkeypatch.setenv("GAP_FILL_V2_ENABLED", "true")
-        caplog.set_level(logging.INFO, logger="metaculus_bot.research.agentic.loop")
+        caplog.set_level(logging.INFO, logger="metaculus_bot.research.agentic")
         question = question_factory()
         fake_llm = _happy_path_llm()
         llm_patch, tools_patch = _patch_loop_internals(fake_llm)
@@ -602,7 +602,8 @@ class TestGapFillV2CrashCounter:
                     "transcript": [],
                     "telemetry": {"steps": 0, "error": "APIConnectionError('boom')"},
                     "ghost": None,
-                }
+                },
+                telemetry=LoopTelemetry(error="APIConnectionError('boom')"),
             )
 
         with (

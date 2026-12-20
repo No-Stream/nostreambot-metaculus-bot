@@ -45,7 +45,7 @@ def score_stored_forecasts(run_dir: Path) -> int:
     path = run_dir / "calls.jsonl"
     count = 0
     for row in load_rows(path):
-        if row.status != STATUS_FORECAST_EXTRACTED:
+        if row.status not in (STATUS_FORECAST_EXTRACTED, STATUS_SCORED):
             continue
         entry = entries[row.question_id]
         if entry.resolution_parsed is None:
@@ -60,6 +60,8 @@ def score_stored_forecasts(run_dir: Path) -> int:
             cdf = row.forecast
         extracted = Extracted(row.forecast, row.rung, row.block_present, cdf, row.stated_percentiles, row.discrete_vote)
         scored = score_extracted(extracted, question, manifest_resolution(entry, question))
+        if row.status == STATUS_SCORED and row.score == scored.score:
+            continue
         append_row(path, replace(row, status=STATUS_SCORED, score=scored.score))
         count += 1
     return count

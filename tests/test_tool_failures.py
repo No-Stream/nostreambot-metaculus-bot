@@ -11,11 +11,16 @@ from metaculus_bot import cli
 from metaculus_bot.aggregation_strategies import AggregationStrategy
 from metaculus_bot.backtest.live.leak_gate import LeakGate
 from metaculus_bot.backtest.live.rigor.protocol import RigorProtocol
+from metaculus_bot.backtest.live.session import _forecast
+from metaculus_bot.backtest.live.trace import Trace
+from metaculus_bot.constants import ASKNEWS_OUT_OF_CREDITS_REASON
 from metaculus_bot.forecaster import ContinuationForecaster
+from metaculus_bot.research.agentic import tools as agentic_tools
+from metaculus_bot.research.agentic.fetch_outcomes import PlainFetchResult
 from metaculus_bot.research.agentic.image_tools import ImageViewState, view_images
 from metaculus_bot.research.agentic.loop import run_agentic_loop
+from metaculus_bot.research.agentic.python_tool import run_python
 from metaculus_bot.research.agentic.types import ContinuationContext, ToolOutcome
-from metaculus_bot.research.gap_fill_stages import run_gap_fill_passes
 from metaculus_bot.research.known_api import backends
 from metaculus_bot.research.known_api.result import KnownApiResult
 from metaculus_bot.research.known_api.tools import build_known_api_tools
@@ -28,6 +33,109 @@ from tests.test_run_status_integration import _record_successful_model_and_publi
 
 
 class TestToolFailures:
+    @pytest.mark.asyncio
+    async def test_routine_research_outcomes_leave_gap_fill_clean(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("GAP_FILL_V2_ENABLED", "true")
+        question = make_real_binary_question()
+        python_workspace = PythonWorkspace(tmp_path / "python")
+        observed: dict[str, tuple[str, str | None]] = {}
+
+        async def run_broken_code(code: str) -> ToolOutcome:
+            outcome = await run_python(code, python_workspace)
+            observed["run_python"] = (outcome.status, outcome.error_type)
+            return outcome
+
+        async def failed_fetch(url: str) -> ToolOutcome:
+            outcome = await agentic_tools.fetch(url)
+            observed["fetch"] = (outcome.status, outcome.error_type)
+            return outcome
+
+        async def depleted_search(query: str) -> ToolOutcome:
+            outcome = await agentic_tools.search_news(query)
+            observed["search_news"] = (outcome.status, outcome.error_type)
+            return outcome
+
+        fetch_url = "https://example.org/unavailable"
+        tools = [
+            tool_spec(
+                "run_python", run_broken_code, timeout_s=30.0
+            ),  # a real interpreter starts slower than 0.1s under load
+            tool_spec("fetch", failed_fetch),
+            tool_spec("search_news", depleted_search),
+        ]
+        calls = [
+            tool_call("python", "run_python", {"code": "raise RuntimeError('research code failed')"}),
+            tool_call("fetch", "fetch", {"url": fetch_url}),
+            tool_call("asknews", "search_news", {"query": "recent developments"}),
+        ]
+        bot = make_e2e_bot(AggregationStrategy.MEAN, is_benchmarking=False)
+        RUN_STATUS.reset(stage="runtime")
+        try:
+            with (
+                patch(
+                    "metaculus_bot.research.agentic.loop.build_default_llm_call",
+                    return_value=FakeLlm([response(tool_calls=calls), response("report")]),
+                ),
+                patch(
+                    "metaculus_bot.research.agentic.tools._fetch_via_ladder",
+                    return_value=PlainFetchResult("error", "plain", "HTTP 503 response", [], fetch_url),
+                ),
+                patch(
+                    "metaculus_bot.research.agentic.tools.research_providers.asknews_out_of_credits", return_value=True
+                ),
+                patch("metaculus_bot.research.agentic_gap_fill.build_gap_fill_tools", return_value=tools),
+            ):
+                _, payload, result = await bot._research._run_gap_fill_passes(
+                    question, "brief", fast_path=False, time_budget=None
+                )
+            assert payload is not None
+            assert payload["telemetry"]["tool_errors"] == {}
+            assert observed == {
+                "run_python": ("error", None),
+                "fetch": ("error", None),
+                "search_news": ("error", ASKNEWS_OUT_OF_CREDITS_REASON),
+            }
+            assert result is not None
+            assert result.findings
+            assert bot._gap_fill_v2_error_count == 0
+            assert RUN_STATUS.payload()["causes"] == []
+        finally:
+            await python_workspace.aclose()
+
+    @pytest.mark.asyncio
+    async def test_failed_tool_without_report_still_reaches_forecast_continuation(self):
+        result = await run_agentic_loop(
+            "",
+            "",
+            [
+                tool_spec(
+                    "fetch",
+                    AsyncMock(
+                        return_value=ToolOutcome(
+                            content_markdown="temporary transport failure",
+                            method="plain",
+                            status="error",
+                            error_type="ReadError",
+                        )
+                    ),
+                )
+            ],
+            loop_config(),
+            llm_call=FakeLlm([response(tool_calls=[tool_call("one", "fetch")]), response(""), response("forecast")]),
+        )
+        assert result.telemetry.tool_errors == {"fetch": ["ReadError"]}
+        assert result.telemetry.error is None
+        assert result.continuation_context
+        forecast, error = await _forecast(
+            make_real_binary_question(),
+            result,
+            Trace(),
+            LeakGate("Question"),
+        )
+        assert forecast == "forecast"
+        assert error is None
+        await result.continuation_context.cleanup()
+
     @pytest.mark.asyncio
     async def test_locked_cache_does_not_abort_report(self):
         def history(ticker, **kwargs):
@@ -132,22 +240,21 @@ class TestToolFailures:
             ]
         )
         tool = tool_spec("fetch", AsyncMock(side_effect=httpx.ReadError("reset")))
+        bot = make_e2e_bot(AggregationStrategy.MEAN, is_benchmarking=False)
+        RUN_STATUS.reset(stage="runtime")
         with (
             patch("metaculus_bot.research.agentic.loop.build_default_llm_call", return_value=llm),
             patch("metaculus_bot.research.agentic_gap_fill.build_gap_fill_tools", return_value=[tool]),
         ):
-            outcome = await run_gap_fill_passes(
-                question, "brief", fast_path=False, is_benchmarking=False, time_budget=None
+            _, _, v2_result = await bot._research._run_gap_fill_passes(
+                question, "brief", fast_path=False, time_budget=None
             )
-        assert outcome.v2_result
-        assert outcome.v2_result.continuation_context
-        await outcome.v2_result.continuation_context.cleanup()
-        assert bool(outcome.v2_result.findings) is not abort
-        assert outcome.v2_errors == int(abort)
+        assert v2_result
+        assert v2_result.continuation_context
+        await v2_result.continuation_context.cleanup()
+        assert bool(v2_result.findings) is not abort
+        assert bot._gap_fill_v2_error_count == int(abort)
         if abort:
-            bot = make_e2e_bot(AggregationStrategy.MEAN)
-            bot._gap_fill_v2_error_count = outcome.v2_errors
-            RUN_STATUS.reset(stage="runtime")
             _record_successful_model_and_publication_counts()
             RUN_STATUS.record_degradation_snapshot(bot._degradation_snapshot())
             with pytest.raises(SystemExit) as exit_info:
@@ -161,6 +268,7 @@ class TestToolFailures:
             assert exit_info.value.code == 1
             status = RUN_STATUS.payload()
             assert status["outcome"] == "degraded"
+            assert status["causes"][0]["error_type"] == "gap_fill_tool_failure"
             assert all(counts["succeeded"] == 1 for counts in status["publishing"].values())
         markers = parse_log_text(caplog.text, run_id="1", workflow="test", artifact="", run_date="", log_file="")
         (event,) = markers["research_tool_failure"]

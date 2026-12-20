@@ -659,7 +659,6 @@ class _Store:
 
 _DEFAULT_STORE = _Store()
 _STORE = ContextVar("run_cache", default=_DEFAULT_STORE)
-_DIGEST_WAITERS = _DEFAULT_STORE.waiters
 
 
 @contextmanager

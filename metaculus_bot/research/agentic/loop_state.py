@@ -9,6 +9,7 @@ from typing import Any
 from metaculus_bot.research.agentic.types import (
     LoopConfig,
     LoopTelemetry,
+    ToolEvent,
     ToolOutcome,
 )
 from metaculus_bot.research.image_assets import ImageView
@@ -30,6 +31,7 @@ class _LoopState:
     image_sources_by_id: dict[str, set[str]] = field(default_factory=dict)
     image_observations_by_id: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     delivered_image_ids: set[str] = field(default_factory=set)
+    tool_events: list[ToolEvent] = field(default_factory=list)
 
 
 @dataclass(slots=True)
@@ -44,10 +46,16 @@ class _ToolExecutionResult:
     tool_call_id: str
     tool_name: str
     content: str
-    method: str = ""
-    image_views: list[ImageView] = field(default_factory=list)
-    outcome: ToolOutcome | None = None
-    arguments: dict[str, Any] | None = None
+    outcome: ToolOutcome
+    arguments: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def method(self) -> str:
+        return self.outcome.method
+
+    @property
+    def image_views(self) -> list[ImageView]:
+        return self.outcome.image_views
 
 
 def _get_field(value: Any, field: str) -> Any:

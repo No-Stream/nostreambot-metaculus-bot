@@ -103,7 +103,7 @@ def _inputs(tmp_path: Path) -> ReportInputs:
         )
     )
     return ReportInputs(
-        [RunData("run", manifest, rows, {"run_dir": str(run_dir)})],
+        [RunData("run", manifest, rows, run_dir=run_dir)],
         "rigor",
         "simple",
         ("haiku",),
@@ -167,9 +167,23 @@ class TestLeakAwareLiveReport:
         assert report["accuracy"]["status"] == "pending"
         assert report["process"]["simple"]["sessions"] == 3
 
+    def test_only_excluded_questions_resolved_keeps_accuracy_pending(self, tmp_path: Path) -> None:
+        inputs = _inputs(tmp_path)
+        run = inputs.runs[0]
+        run.manifest.questions = [
+            replace(entry, resolution_parsed=None, resolution_raw="", api_resolution_string=None)
+            if entry.question_id in (2, 3)
+            else entry
+            for entry in run.manifest.questions
+        ]
+        report = _read(inputs)
+        assert report["accuracy"]["status"] == "pending"
+        assert report["accuracy"]["resolution_counts"] == {"resolved": 0, "clean": 2}
+
     def test_question_selection_intersects_confirmed_leak_ids(self, tmp_path: Path) -> None:
         inputs = _inputs(tmp_path)
-        run_dir = Path(inputs.runs[0].metadata["run_dir"])
+        run_dir = inputs.runs[0].run_dir
+        assert run_dir is not None
         (run_dir / "confirmed_leaks.json").write_text(json.dumps([1, 3]))
         selected = replace(inputs, question_ids=(2, 3))
 
@@ -204,6 +218,7 @@ class TestLeakAwareLiveReport:
         async def unexpected_session(*args, **kwargs):
             pytest.fail("market-screened questions must not start a session")
 
+        monkeypatch.setattr(runner, "refresh_resolutions", lambda _: {})
         monkeypatch.setattr(runner, "live_question", lambda _: object())
         monkeypatch.setattr(runner, "_reviewed_snapshot", lambda *_, **__: snapshot)
         (run_dir / "briefings" / "42").mkdir(parents=True)

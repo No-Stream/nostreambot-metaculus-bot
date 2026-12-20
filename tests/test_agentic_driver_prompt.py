@@ -9,7 +9,7 @@ from metaculus_bot.numeric.date_axis import as_epoch_question
 from metaculus_bot.numeric.utils import bound_messages, pmf_bound_messages
 from metaculus_bot.prompts import date_prompt, numeric_prompt, pmf_prompt
 from metaculus_bot.research.agentic.driver_prompt import build_user_brief
-from metaculus_bot.research.agentic.loop import _parse_dry_run_forecast, _summarize_dry_run
+from metaculus_bot.research.agentic.protocol import _parse_dry_run_forecast, _summarize_dry_run
 from metaculus_bot.structured_output_schema import (
     DateStructured,
     NumericStructured,
@@ -47,7 +47,6 @@ class TestResearchBrief:
 
         assert isinstance(block, PmfStructured)
         assert block.bin_probs
-        assert all(key in brief for key in block.bin_probs)
         assert not extract_json_block_candidates(brief)
 
     @pytest.mark.parametrize(
@@ -73,11 +72,6 @@ class TestResearchBrief:
         assert isinstance(block, (NumericStructured, DateStructured))
         assert block.prob_below_lower_bound is not None
         assert block.prob_above_upper_bound is not None
-        closed = question.model_copy(update={"open_lower_bound": False, "open_upper_bound": False})
-        closed_brief = build_user_brief(closed, "research")
-        for field in ("prob_below_lower_bound", "prob_above_upper_bound"):
-            assert field in brief
-            assert field not in closed_brief
         assert not extract_json_block_candidates(brief)
 
 

@@ -153,7 +153,7 @@ class TestLiveReport:
         assert [q["question_id"] for q in report["sensitivity"]["exclude_flagged"]["questions"]] == [1, 3]
 
     def test_archived_session_uses_saved_calls(self, inputs: ReportInputs, tmp_path: Path) -> None:
-        inputs.runs[0].metadata["run_dir"] = str(tmp_path / "original")
+        inputs.runs[0] = replace(inputs.runs[0], run_dir=tmp_path / "original")
         directory = tmp_path / "original/sessions/1/simple"
         directory.mkdir(parents=True)
         calls = [

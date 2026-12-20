@@ -8,7 +8,6 @@ import random
 import time
 from collections import Counter
 from collections.abc import Coroutine, Sequence
-from contextvars import ContextVar
 from dataclasses import asdict, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -19,6 +18,7 @@ from metaculus_bot.backtest.live.archive import build_archive
 from metaculus_bot.backtest.live.briefing import BriefingSnapshot, load_snapshot
 from metaculus_bot.backtest.live.estimate import estimate_live
 from metaculus_bot.backtest.live.manifest import live_question
+from metaculus_bot.backtest.live.resolutions import refresh_resolutions
 from metaculus_bot.backtest.live.session import LiveDeps, LiveOptions, run_session
 from metaculus_bot.backtest.live.trace import QuestionSpend, install_key_tracker, question_spend
 from metaculus_bot.backtest.manifest import Manifest, ManifestQuestion, load_manifest
@@ -37,29 +37,13 @@ from metaculus_bot.backtest.spend import build_parser_llm
 from metaculus_bot.config import load_environment
 from metaculus_bot.constants import RESEARCH_PROTOCOL_BENCH_ORDER_SEED, STATUS_MARKET_EXCLUDED
 from metaculus_bot.credit_telemetry import install_role_spend_tracker, owner_spend_usd
-from metaculus_bot.fallback_openrouter import get_generic_key_fallback_count
+from metaculus_bot.fallback_openrouter import fallback_owner, fallback_owner_counts
 from metaculus_bot.research.agentic import build_gap_fill_tools
 from metaculus_bot.research.agentic.driver_prompt import SupportedQuestion
 from metaculus_bot.research.agentic.llm import build_default_llm_call
 from metaculus_bot.research.production_flags import apply_production_research_flags
 
 logger = logging.getLogger(__name__)
-_fallback_owner: ContextVar[tuple[int, str]] = ContextVar("bench_fallback_owner")
-
-
-class _FallbackHandler(logging.Handler):
-    """Attribute counter increments at the synchronous warning before the next task can run."""
-
-    def __init__(self) -> None:
-        super().__init__(logging.WARNING)
-        self.initial = self.previous = get_generic_key_fallback_count()
-        self.counts: Counter[tuple[int, str]] = Counter()
-
-    def emit(self, record: logging.LogRecord) -> None:
-        current = get_generic_key_fallback_count()
-        if current != self.previous:
-            self.counts[_fallback_owner.get()] += current - self.previous
-            self.previous = current
 
 
 def _production() -> LiveDeps:
@@ -195,7 +179,7 @@ class _Run:
         self.limit = asyncio.Semaphore(options.question_concurrency)
         self.funds = asyncio.Condition()
         self.stopped = False
-        self.fallbacks = _FallbackHandler()
+        self.initial_fallbacks = fallback_owner_counts()
         self.reviewed: dict[int, BriefingSnapshot] = {}
         self.saved = {(row.question_id, row.arm): row for row in load_rows(self.path)}
 
@@ -232,7 +216,7 @@ class _Run:
         qid = entry.question_id
         question = cast(SupportedQuestion, live_question(entry))
         directory = self.directory / "briefings" / str(qid)
-        _fallback_owner.set((qid, BRIEFING_ARM))
+        fallback_owner.set((qid, BRIEFING_ARM))
         snapshot = self.reviewed[qid]
         if (qid, BRIEFING_ARM) not in self.saved:
             pending = directory / "briefing.md.tmp"
@@ -252,7 +236,7 @@ class _Run:
                 extra={
                     **snapshot.flags(),
                     "unpriced_calls": snapshot.unpriced_calls,
-                    "personal_key_fallbacks": self.fallbacks.counts[qid, BRIEFING_ARM],
+                    "personal_key_fallbacks": (fallback_owner_counts() - self.initial_fallbacks)[qid, BRIEFING_ARM],
                 },
             )
             append_row(self.path, row)
@@ -283,7 +267,7 @@ class _Run:
 
         async def session(arm: str) -> None:
             starts[arm] = datetime.now(UTC).isoformat()
-            _fallback_owner.set((qid, arm))
+            fallback_owner.set((qid, arm))
             result = await run_session(
                 question,
                 snapshot,
@@ -294,7 +278,9 @@ class _Run:
             )
             final = result.final_row
             final.extra.update(
-                resumed=bool(previous), pair_start_times=starts, personal_key_fallbacks=self.fallbacks.counts[qid, arm]
+                resumed=bool(previous),
+                pair_start_times=starts,
+                personal_key_fallbacks=(fallback_owner_counts() - self.initial_fallbacks)[qid, arm],
             )
             append_row(self.path, result.pre_row)
             append_row(self.path, final)
@@ -311,6 +297,7 @@ async def run_live(run_dir: Path, options: LiveOptions, *, deps: LiveDeps | None
     if options.question_concurrency < 1:
         raise ValueError("Question concurrency must be positive")
     with RunLock(run_dir), run_logging(run_dir):
+        refresh_resolutions(run_dir)
         manifest = load_manifest(run_dir / "manifest.json")
         install_role_spend_tracker()
         install_key_tracker()
@@ -326,19 +313,12 @@ async def run_live(run_dir: Path, options: LiveOptions, *, deps: LiveDeps | None
             qid: _reviewed_snapshot(run_dir / "briefings" / str(qid), qid, resumed=(qid, BRIEFING_ARM) in run.saved)
             for qid in order
         }
-        fallback_logger = logging.getLogger("metaculus_bot.fallback_openrouter")
-        handler = run.fallbacks
-        fallback_logger.addHandler(handler)
-        try:
-            await _together(*(run.question(entries[qid]) for qid in order))
-        finally:
-            fallback_logger.removeHandler(handler)
-        fallbacks = get_generic_key_fallback_count() - handler.initial
+        await _together(*(run.question(entries[qid]) for qid in order))
+        owner_counts = fallback_owner_counts() - run.initial_fallbacks
+        fallbacks = owner_counts.total()
         by_question = {
-            qid: sum(handler.counts[qid, arm] for arm in (BRIEFING_ARM, *options.experiment.arms)) for qid in order
+            qid: sum(owner_counts[qid, arm] for arm in (BRIEFING_ARM, *options.experiment.arms)) for qid in order
         }
-        if sum(by_question.values()) != fallbacks:
-            raise RuntimeError(f"Unattributed personal key fallbacks: {fallbacks=}, {by_question=}")
         counts = Counter(row.status for row in run.saved.values() if row.arm in options.experiment.arms)
         excluded_markets = sum(row.status == STATUS_MARKET_EXCLUDED for row in run.saved.values())
         meta["summary"] = {
@@ -348,6 +328,7 @@ async def run_live(run_dir: Path, options: LiveOptions, *, deps: LiveDeps | None
             "spent_usd": run.spent_usd,
             "personal_key_fallbacks": fallbacks,
             "personal_key_fallbacks_by_question": by_question,
+            "unattributed_personal_key_fallbacks": owner_counts[None],
             "budget_stopped": run.stopped,
         }
         write_run_meta(run_dir, meta)

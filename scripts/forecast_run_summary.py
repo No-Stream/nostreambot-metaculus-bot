@@ -68,7 +68,7 @@ ERROR_LABELS = {
     "http_error": "HTTP error",
     "gap_fill_aborted": "aborted",
     "gap_fill_degraded": "degraded",
-    "gap_fill_tool_failure": "report completed with a failed tool",
+    "gap_fill_tool_failure": "tool failure before report",
     "provider_failure": "provider failure",
     "publish_failure": "publication failure",
     "summary_error": "summary error",
@@ -102,11 +102,19 @@ GAP_FILL_ERRORS = {
     "OperationalError",
     "OSError",
     "FileNotFoundError",
+    "ValidationError",
     "RuntimeError",
     "ValueError",
     "TypeError",
     "KeyError",
     "HTTPStatusError",
+    "ClientError",
+    "ClientConnectorError",
+    "ClientOSError",
+    "ClientResponseError",
+    "ClientPayloadError",
+    "ServerDisconnectedError",
+    "ServerTimeoutError",
 }
 DROP_CAUSES = {
     "continuation_fallback",
@@ -503,7 +511,7 @@ def _clean_title(status: RunStatus) -> str:
 def _primary_cause(status: RunStatus) -> Cause | None:
     if status.outcome == "degraded":
         for cause in status.causes:
-            if cause.error_type == "gap_fill_aborted":
+            if cause.error_type in {"gap_fill_aborted", "gap_fill_tool_failure"}:
                 return cause
     return status.causes[0] if status.causes else None
 

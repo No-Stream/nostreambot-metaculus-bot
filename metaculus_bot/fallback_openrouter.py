@@ -3,6 +3,8 @@ import logging
 import os
 import sys
 import time
+from collections import Counter
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any
 
@@ -136,6 +138,12 @@ def reset_donated_404_fallback_count() -> None:
 
 # Every donated-to-personal fallback, all causes: the alerting input. See docs/operations.md "The fallback counters".
 _generic_key_fallback_count: int = 0
+fallback_owner: ContextVar[tuple[int, str] | None] = ContextVar("fallback_owner", default=None)
+_fallback_owner_counts: Counter[tuple[int, str] | None] = Counter()
+
+
+def fallback_owner_counts() -> Counter[tuple[int, str] | None]:
+    return _fallback_owner_counts.copy()
 
 
 def get_generic_key_fallback_count() -> int:
@@ -147,6 +155,7 @@ def reset_generic_key_fallback_count() -> None:
     """Reset the counter to zero. Used by tests; not for production code."""
     global _generic_key_fallback_count  # noqa: PLW0603  # module-global run counter is the design (AGENTS.md)
     _generic_key_fallback_count = 0
+    _fallback_owner_counts.clear()
 
 
 # Credit-caused subset, subtracted only while alerting is suppressed. See docs/operations.md "The fallback counters".
@@ -386,6 +395,7 @@ async def record_donated_key_fallback(model: str, exc: Exception) -> None:
     # No await below: the increments are only bytecode-atomic, so a checkpoint would lose events.
     global _generic_key_fallback_count  # noqa: PLW0603  # no await below; increments stay bytecode-atomic
     _generic_key_fallback_count += 1
+    _fallback_owner_counts[fallback_owner.get()] += 1
     if suppressible:
         global _credit_key_fallback_count  # noqa: PLW0603  # no await below; increments stay bytecode-atomic
         _credit_key_fallback_count += 1

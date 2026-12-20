@@ -153,6 +153,10 @@ def _llm_units(run_dir: Path, titles: dict[int, str]) -> Iterator[dict[str, Any]
                 "location": briefing.relative_to(run_dir).as_posix(),
                 "text": briefing.read_text(encoding="utf-8"),
             }
+        if qid in approved_session_questions:
+            yield from _workspace_units(run_dir, qid, run_dir / "briefings" / str(qid))
+            for arm_dir in sorted((run_dir / "sessions" / str(qid)).glob("*")):
+                yield from _workspace_units(run_dir, qid, arm_dir)
         for path, messages in _arm_messages(run_dir, qid):
             for index, message in enumerate(messages):
                 if message.get("role") == "tool" and (text := _message_text(message)).strip():
@@ -322,6 +326,22 @@ def audit_run(run_dir: Path) -> dict[str, Any]:
         for unit in units
         for finding in _findings_for_unit(gates[unit["question_id"]], unit, questions[unit["question_id"]])
     ]
+    researcher_leads = []
+    for qid, gate in gates.items():
+        for path, messages in _arm_messages(run_dir, qid):
+            for index, message in enumerate(messages):
+                if message.get("role") != "assistant":
+                    continue
+                researcher_leads.extend(
+                    {
+                        "question_id": qid,
+                        "location": f"{path.relative_to(run_dir).as_posix()}#{index}",
+                        "rule": rule,
+                        "text": line,
+                    }
+                    for line in _message_text(message).splitlines()
+                    if (rule := gate.line_rule(line))
+                )
     provider_source_hits = _source_hits(run_dir, units, gates)
     confirmed = confirmed_leaks(run_dir, set(titles))
     _, calls = _plan(run_dir, titles)
@@ -331,6 +351,7 @@ def audit_run(run_dir: Path) -> dict[str, Any]:
         "scanned_units": len(units),
         "deterministic_findings": findings,
         "provider_source_hits": provider_source_hits,
+        "researcher_leads": researcher_leads,
         "confirmed_leak_question_ids": sorted(set(confirmed)),
         "llm_pass_estimate_usd": sum(cost for _, cost in calls),
         "llm_pass_estimated_calls": len(calls),
@@ -361,7 +382,7 @@ async def run_llm_audit(run_dir: Path, budget_usd: float) -> dict[str, Any]:
     if upper_bound_usd > budget_usd:
         raise ValueError(f"LLM audit upper-bound estimate ${upper_bound_usd:.4f} exceeds budget ${budget_usd:.4f}")
     if not planned:
-        return {"findings": [], "calls": 0, "spent_usd": 0.0, "upper_bound_usd": 0.0}
+        return {"findings": [], "calls": 0, "spent_usd": 0.0, "upper_bound_usd": 0.0, "audited_units": []}
     keys = load_keys([model])
     budget = InvocationBudget(budget_usd)
     findings = []
@@ -387,7 +408,22 @@ async def run_llm_audit(run_dir: Path, budget_usd: float) -> dict[str, Any]:
             )
     return {
         "findings": findings,
+        "audited_units": [
+            {"location": call.extra["location"], "prompt": call.messages[0]["content"]} for call, _ in planned
+        ],
         "calls": len(planned),
         "spent_usd": budget.spent_usd,
         "upper_bound_usd": upper_bound_usd,
     }
+
+
+def unaudited_locations(run_dir: Path, audited_units: list[dict[str, str]]) -> list[str]:
+    """Find current audit units whose exact review prompt was not covered."""
+    _, titles = _inputs(run_dir)
+    _, planned = _plan(run_dir, titles)
+    covered = {(unit["location"], unit["prompt"]) for unit in audited_units}
+    return [
+        call.extra["location"]
+        for call, _ in planned
+        if (call.extra["location"], call.messages[0]["content"]) not in covered
+    ]

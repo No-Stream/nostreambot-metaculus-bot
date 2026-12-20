@@ -15,6 +15,7 @@ from litellm.utils import async_pre_call_deployment_hook
 
 from metaculus_bot.backtest.cli import main
 from metaculus_bot.backtest.experiments.research_protocol import RESEARCH_PROTOCOL
+from metaculus_bot.backtest.live import leak_audit
 from metaculus_bot.backtest.live.manifest import build_prospective_manifest
 from metaculus_bot.backtest.live.resolutions import refresh_resolutions, score_stored_forecasts
 from metaculus_bot.backtest.live.runner import LiveDeps, LiveOptions, run_live
@@ -69,7 +70,7 @@ def _script(qtype, arm):
 
 class TestLiveBench:
     @pytest.fixture
-    def bench(self, tmp_path: Path):
+    def bench(self, tmp_path: Path, monkeypatch):
         types = {101: "binary", 102: "multiple_choice", 103: "numeric"}
         now = datetime.now(UTC)
 
@@ -80,6 +81,10 @@ class TestLiveBench:
             q.close_time = now + timedelta(days=1)
             return q
 
+        monkeypatch.setattr(
+            "metaculus_bot.backtest.live.runner.refresh_resolutions",
+            lambda directory: refresh_resolutions(directory, fetch=question),
+        )
         history = tmp_path / "by_qid"
         history.mkdir()
         latest = tmp_path / "latest"
@@ -536,3 +541,55 @@ class TestLiveBench:
         assert summary["personal_key_fallbacks_by_question"] == {"101": 0, "102": 1, "103": 0}
         assert await run_live(tmp_path, options, deps=deps) == 0
         assert summary["spent_usd"] == pytest.approx(6 * (0.1 + 0.01))
+
+    async def test_tool_events_use_outcomes_when_rendered_headers_are_absent(self, bench, tmp_path, monkeypatch):
+        options, deps, _ = bench
+        self.review_all(tmp_path)
+        options = replace(options, question_ids=(101,))
+
+        async def blocked(**arguments):
+            return ToolOutcome(content_markdown="blocked by test", method="blocked", status="blocked")
+
+        def tools(*args, **kwargs):
+            return [
+                replace(tool, handler=blocked) if tool.name == "run_python" else tool
+                for tool in deps.build_tools(*args, **kwargs)
+            ]
+
+        def body_only(tool_name, outcome, max_chars):
+            return outcome.content_markdown[:max_chars]
+
+        monkeypatch.setattr("metaculus_bot.research.agentic.dispatch.format_tool_content", body_only)
+        monkeypatch.setattr("metaculus_bot.backtest.live.rigor.protocol.format_tool_content", body_only)
+        assert await run_live(tmp_path, options, deps=replace(deps, build_tools=tools)) == 0
+
+        for arm in options.experiment.arms:
+            directory = tmp_path / "sessions" / "101" / arm
+            messages = json.loads((directory / "messages.json").read_text())
+            event_rows = [json.loads(line) for line in (directory / "tool_events.jsonl").read_text().splitlines()]
+            blocked_events = [event for event in event_rows if event["status"] == "blocked"]
+            assert blocked_events
+            assert leak_audit._blocked_tool_ids(directory) == {event["call_id"] for event in blocked_events}
+            message_contents = {
+                message["tool_call_id"]: message["content"] for message in messages if message["role"] == "tool"
+            }
+            assert all("status: blocked" not in message_contents[event["call_id"]] for event in blocked_events)
+            if arm == "simple":
+                private_forecast = next(event for event in event_rows if event["name"] == "private_forecast")
+                assert private_forecast["status"] == "ok"
+                assert private_forecast["method"] == "internal"
+
+    async def test_refresh_blocks_question_resolved_since_manifest(self, bench, tmp_path, monkeypatch):
+        options, deps, _ = bench
+
+        def refresh(directory):
+            def fetch(post, qid):
+                question = _question(qid, post, {101: "binary", 102: "multiple_choice", 103: "numeric"}[qid], str(qid))
+                question.resolution_string = "yes" if qid == 101 else None
+                return question
+
+            return refresh_resolutions(directory, fetch=fetch)
+
+        monkeypatch.setattr("metaculus_bot.backtest.live.runner.refresh_resolutions", refresh)
+        with pytest.raises(ValueError, match="resolved question"):
+            await run_live(tmp_path, options, deps=deps)

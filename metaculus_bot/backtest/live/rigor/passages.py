@@ -12,7 +12,6 @@ from metaculus_bot.constants import (
     RESEARCH_PROTOCOL_BENCH_EVIDENCE_SHORT_LABEL_WORD_CHARS,
     RESEARCH_PROTOCOL_BENCH_FETCH_MIN_CHARS,
 )
-from metaculus_bot.research.agentic.tool_backends import _sentence_passages
 from metaculus_bot.research.agentic.types import ToolOutcome
 from metaculus_bot.research.image_leads import _IMAGE_LEAD_LINE_PREFIX
 
@@ -159,6 +158,26 @@ def passages_for(
             for offset, section, url in _search_segments(body, outcome)
             for start, text in _content_segments(section, offset)
         ]
+    if method == "known_api" and outcome.sourced_texts:
+        segments: list[EvidencePassage] = []
+        cursor = 0
+        for sourced_text in outcome.sourced_texts:
+            start = body.find(sourced_text.text, cursor)
+            if start < 0:
+                continue
+            cursor = start + len(sourced_text.text)
+            segments.extend(
+                EvidencePassage(
+                    source_url=sourced_text.source_url,
+                    text=text,
+                    retrieval_method=method,
+                    content_origin="structured_data",
+                    source_start_char=segment_start,
+                    source_end_char=segment_start + len(text),
+                )
+                for segment_start, text in _content_segments(sourced_text.text, start)
+            )
+        return segments
 
     sources: dict[str, str] = {}
     code = ""
@@ -211,6 +230,29 @@ def _search_segments(body: str, outcome: ToolOutcome) -> Iterator[tuple[int, str
 
 def _heading(line: str) -> bool:
     return bool(re.match(r"(?:[-*]|\d+\.)?\s*#{1,6}\s", line.lstrip()))
+
+
+def _sentence_passages(line: str) -> list[str]:
+    passages: list[str] = []
+    start = 0
+    cap = RESEARCH_PROTOCOL_BENCH_EVIDENCE_PASSAGE_MAX_CHARS
+    while len(line) - start > cap:
+        limit = start + cap
+        window = line[start:limit]
+        for pattern in (r"\n\n", r"\n", r"(?<=[.!?])\s+", r"\s+"):
+            boundary = max((match.end() for match in re.finditer(pattern, window)), default=0)
+            if boundary and window[:boundary].strip():
+                end = start + boundary
+                break
+        else:
+            end = limit
+            while end < len(line) and not line[end].isspace():
+                end += 1
+        passages.append(line[start:end])
+        start = end
+    if start < len(line):
+        passages.append(line[start:])
+    return passages
 
 
 def _content_segments(body: str, offset: int, *, page: bool = False) -> Iterator[tuple[int, str]]:

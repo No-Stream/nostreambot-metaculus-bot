@@ -93,7 +93,7 @@ def _private_tool_fields(question: SupportedQuestion) -> str:
     return f"{_scoring_grid_clause(view)}\n{'; '.join(fields)}".lstrip()
 
 
-def _template_skeleton(question: SupportedQuestion) -> str:
+def _question_and_evidence_guidance(question: SupportedQuestion) -> str:
     """Render the question and evidence guidance shared with the forecasters."""
     guidance = [_SOURCE_PROVENANCE_LADDER, _NULL_RESULT_READING, _COUNT_IN_PERIOD_REFERENCE_CLASS]
     if isinstance(question, BinaryQuestion):
@@ -121,8 +121,8 @@ def _template_skeleton(question: SupportedQuestion) -> str:
 
 
 def build_user_brief(question: SupportedQuestion, bundle_markdown: str) -> str:
-    """Keep the full forecast instructions for the private continuation."""
-    return f"{_template_skeleton(question)}\n\n## Current briefing (research bundle)\n{bundle_markdown}"
+    """Render the question, private tool fields and evidence guidance, then the briefing."""
+    return f"{_question_and_evidence_guidance(question)}\n\n## Current briefing (research bundle)\n{bundle_markdown}"
 
 
 __all__ = [

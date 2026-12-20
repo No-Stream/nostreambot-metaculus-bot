@@ -9,6 +9,7 @@ from typing import Any, cast
 
 import numpy as np
 
+from metaculus_bot.backtest.live.arms import BRIEFING_ARM, PRE_SUFFIX, RIGOR_ARM, SIMPLE_ARM
 from metaculus_bot.backtest.live.leak_gate import confirmed_leaks as read_confirmed_leaks
 from metaculus_bot.backtest.live.usage import session_usage
 from metaculus_bot.backtest.manifest import ManifestQuestion
@@ -20,7 +21,10 @@ from metaculus_bot.backtest.run_dir import CallRow
 from metaculus_bot.bootstrap import bootstrap_means
 from metaculus_bot.constants import (
     BACKTEST_REPORT_BOOTSTRAP_RESAMPLES,
+    RESEARCH_PROTOCOL_BENCH_EFFECT_PRIOR_SD,
+    RESEARCH_PROTOCOL_BENCH_NOISE_PRIOR_SD,
     RESEARCH_PROTOCOL_BENCH_NOWCAST_QIDS,
+    RESEARCH_PROTOCOL_BENCH_OFFSET_PRIOR_SD,
     STATUS_MARKET_EXCLUDED,
 )
 from metaculus_bot.performance_analysis.paired_comparison import PairedScoreRow, compare_paired
@@ -87,8 +91,8 @@ def _question(entry: ManifestQuestion, rows: dict[str, CallRow], *, substitute: 
     substituted = []
     gains = {}
     briers = {}
-    for arm in ("simple", "rigor"):
-        pre = arm + "_pre"
+    for arm in (SIMPLE_ARM, RIGOR_ARM):
+        pre = arm + PRE_SUFFIX
         if substitute and arm in rows and _failed(rows[arm]) and pre in scores:
             scores[arm] = scores[pre]
             substituted.append(arm)
@@ -106,7 +110,7 @@ def _question(entry: ManifestQuestion, rows: dict[str, CallRow], *, substitute: 
         "gain": gains,
         "brier": briers,
         "substituted": substituted,
-        "difference": scores["rigor"] - scores["simple"] if "rigor" in scores and "simple" in scores else None,
+        "difference": scores[RIGOR_ARM] - scores[SIMPLE_ARM] if RIGOR_ARM in scores and SIMPLE_ARM in scores else None,
     }
 
 
@@ -126,12 +130,12 @@ def _accuracy(questions: list[dict[str, Any]], seed: int, *, has_resolved_questi
         "by_type": by_type,
         "brier": {
             "n": len(binary),
-            **{arm: fmean(b[arm] for b in binary) if binary else None for arm in ("simple", "rigor")},
-            "difference": fmean(b["rigor"] - b["simple"] for b in binary) if binary else None,
+            **{arm: fmean(b[arm] for b in binary) if binary else None for arm in (SIMPLE_ARM, RIGOR_ARM)},
+            "difference": fmean(b[RIGOR_ARM] - b[SIMPLE_ARM] for b in binary) if binary else None,
         },
         "gain": {
-            **{arm: _summary([g[arm] for g in gains if arm in g]) for arm in ("simple", "rigor")},
-            "difference": _difference([g["rigor"] - g["simple"] for g in gains if len(g) == 2], seed),
+            **{arm: _summary([g[arm] for g in gains if arm in g]) for arm in (SIMPLE_ARM, RIGOR_ARM)},
+            "difference": _difference([g[RIGOR_ARM] - g[SIMPLE_ARM] for g in gains if len(g) == 2], seed),
         },
     }
 
@@ -140,11 +144,11 @@ def _divergence(entries: list[ManifestQuestion], rows: dict[int, dict[str, CallR
     distances: dict[str, dict[str, list[float]]] = {}
     for entry in entries:
         batch = rows[entry.question_id]
-        groups = distances.setdefault(entry.qtype, {"final": [], "simple": [], "rigor": []})
+        groups = distances.setdefault(entry.qtype, {"final": [], SIMPLE_ARM: [], RIGOR_ARM: []})
         for key, left, right in (
-            ("final", "rigor", "simple"),
-            ("simple", "simple", "simple_pre"),
-            ("rigor", "rigor", "rigor_pre"),
+            ("final", RIGOR_ARM, SIMPLE_ARM),
+            (SIMPLE_ARM, SIMPLE_ARM, SIMPLE_ARM + PRE_SUFFIX),
+            (RIGOR_ARM, RIGOR_ARM, RIGOR_ARM + PRE_SUFFIX),
         ):
             if any(arm not in batch or _failed(batch[arm]) for arm in (left, right)):
                 continue
@@ -173,13 +177,13 @@ def _paired(questions: list[dict[str, Any]], inputs: ReportInputs) -> dict[str, 
         uid = str(q["question_id"])
         gains = q["gain"]
         differences = {"final": q["difference"]}
-        for arm in ("simple", "rigor"):
+        for arm in (SIMPLE_ARM, RIGOR_ARM):
             key = f"{arm}_gain"
             differences[key] = gains.get(arm)
             if arm in q["scores"] and arm not in gains:
                 missing[key] += 1
         if len(gains) == 2:
-            differences["gain_difference"] = gains["rigor"] - gains["simple"]
+            differences["gain_difference"] = gains[RIGOR_ARM] - gains[SIMPLE_ARM]
         for key, delta in differences.items():
             if delta is not None:
                 comparisons[key].append(PairedScoreRow(uid, uid, q["qtype"], 0, delta))
@@ -203,6 +207,9 @@ def _compare(records: list[PairedScoreRow], inputs: ReportInputs) -> dict[str, A
             chains=inputs.mcmc_chains,
             seed=inputs.mcmc_seed,
             allow_diagnostics_warnings=False,
+            effect_prior_sd=RESEARCH_PROTOCOL_BENCH_EFFECT_PRIOR_SD,
+            noise_prior_sd=RESEARCH_PROTOCOL_BENCH_NOISE_PRIOR_SD,
+            offset_prior_sd=RESEARCH_PROTOCOL_BENCH_OFFSET_PRIOR_SD,
             thresholds=(2.0,),
             group_weights=inputs.type_weights,
         )
@@ -218,6 +225,7 @@ def _paired_markdown(paired: dict[str, Any]) -> list[str]:
         return []
     rows = []
     influence = []
+    disagreements = []
     for key, label in (
         ("final", "Final rigor minus simple"),
         ("simple_gain", "Simple gain"),
@@ -228,21 +236,25 @@ def _paired_markdown(paired: dict[str, Any]) -> list[str]:
         fit = comparison["fit"]
         for kind, bootstrap in {"All": comparison["bootstrap"], **comparison["by_type"]}.items():
             summary = {}
+            robust = {}
             if fit:
-                posterior = fit["student_t"]
-                summary = posterior["effect"] if kind == "All" else posterior["groups"][kind]
+                summary = fit["normal"]["effect"] if kind == "All" else fit["normal"]["groups"][kind]
+                robust = fit["student_t"]["effect"] if kind == "All" else fit["student_t"]["groups"][kind]
             rows.append(
                 [
                     label,
                     kind,
                     bootstrap["n"],
                     summary.get("mean"),
+                    robust.get("mean"),
                     summary.get("interval_95"),
                     summary.get("p_above_zero"),
                     bootstrap["interval_95"],
                 ]
             )
         if fit:
+            if fit["fits_disagree"]:
+                disagreements.append(f"Normal and Student-t fits disagree for {label}.")
             largest = {r["unit_id"]: r["mean"] for r in fit["influential_units"]}
             influence.extend(
                 [label, r["cluster"], r["mean_without"], r["shift"], largest.get(r["cluster"])]
@@ -255,7 +267,7 @@ def _paired_markdown(paired: dict[str, Any]) -> list[str]:
         "A gain is the final score minus the pre-research score on the same question.",
         f"Among scored finals, {paired['simple_gain']['missing_pre']} simple and {paired['rigor_gain']['missing_pre']} rigor forecasts lacked a scored pre-research forecast.",
         "The gain comparison uses only questions with both gains.",
-        "The Student-t model estimates mean differences by type and combines them using the requested weights or observed question shares.",
+        "The normal model estimates mean differences; the Student-t location is a robustness comparison. Both combine types using the requested weights or observed question shares.",
         "The credible interval contains the central 95% of posterior draws. P(positive) is the probability that rigor did better, or that research helped for a single arm.",
         "The bootstrap interval resamples questions with equal weight. The paired model requires at least two questions overall.",
         "",
@@ -264,7 +276,8 @@ def _paired_markdown(paired: dict[str, Any]) -> list[str]:
                 "Comparison",
                 "Type",
                 "Pairs",
-                "Posterior mean",
+                "Normal mean",
+                "Student-t location",
                 "95% credible interval",
                 "P(positive)",
                 "Bootstrap 95% interval",
@@ -272,6 +285,7 @@ def _paired_markdown(paired: dict[str, Any]) -> list[str]:
             rows,
         ),
         "",
+        *disagreements,
         "### Question influence",
         "",
         "Each row omits one question. The shift is the change in the observed mean with type weights renormalized over remaining types.",
@@ -292,8 +306,8 @@ def _markdown(report: dict[str, Any]) -> str:
     ]
     process = report["process"]
     measures = []
-    for key in process["simple"]:
-        cells = [process[arm][key] for arm in ("simple", "rigor")]
+    for key in process[SIMPLE_ARM]:
+        cells = [process[arm][key] for arm in (SIMPLE_ARM, RIGOR_ARM)]
         if key in ("sessions", "completions", "failures", "leak_count", "rungs", "unpriced_calls"):
             measures.append([key.replace("_", " "), *cells])
         else:
@@ -320,7 +334,10 @@ def _markdown(report: dict[str, Any]) -> str:
             *markdown_table(
                 ["Type", "Final distance (n)", "Simple movement (n)", "Rigor movement (n)"],
                 [
-                    [kind, *(f"{display(group[k]['mean'])} ({group[k]['n']})" for k in ("final", "simple", "rigor"))]
+                    [
+                        kind,
+                        *(f"{display(group[k]['mean'])} ({group[k]['n']})" for k in ("final", SIMPLE_ARM, RIGOR_ARM)),
+                    ]
                     for kind, group in report["divergence"].items()
                 ],
             ),
@@ -334,6 +351,9 @@ def _markdown(report: dict[str, Any]) -> str:
         ]
     )
     accuracy = report["accuracy"]
+    counts = accuracy["resolution_counts"]
+    interim = " (interim)" if counts["resolved"] < counts["clean"] else ""
+    lines.append(f"{counts['resolved']} of {counts['clean']} clean questions resolved{interim}.")
     if accuracy["status"] == "pending":
         lines.append("Accuracy is pending resolution.")
     else:
@@ -360,11 +380,11 @@ def _markdown(report: dict[str, Any]) -> str:
                     [
                         q["question_id"],
                         q["qtype"],
-                        q["scores"].get("simple"),
-                        q["scores"].get("rigor"),
+                        q["scores"].get(SIMPLE_ARM),
+                        q["scores"].get(RIGOR_ARM),
                         q["difference"],
-                        q["gain"].get("simple"),
-                        q["gain"].get("rigor"),
+                        q["gain"].get(SIMPLE_ARM),
+                        q["gain"].get(RIGOR_ARM),
                     ]
                     for q in accuracy["questions"]
                 ],
@@ -385,15 +405,15 @@ def _markdown(report: dict[str, Any]) -> str:
                     [
                         [
                             "Mean binary Brier",
-                            accuracy["brier"]["simple"],
-                            accuracy["brier"]["rigor"],
+                            accuracy["brier"][SIMPLE_ARM],
+                            accuracy["brier"][RIGOR_ARM],
                             accuracy["brier"]["difference"],
                             accuracy["brier"]["n"],
                         ],
                         [
                             "Mean gain",
-                            accuracy["gain"]["simple"]["mean"],
-                            accuracy["gain"]["rigor"]["mean"],
+                            accuracy["gain"][SIMPLE_ARM]["mean"],
+                            accuracy["gain"][RIGOR_ARM]["mean"],
                             accuracy["gain"]["difference"]["mean"],
                             accuracy["gain"]["difference"]["n"],
                         ],
@@ -406,9 +426,8 @@ def _markdown(report: dict[str, Any]) -> str:
 
 
 def _run_directory(inputs: ReportInputs, run: RunData) -> Path | None:
-    directory = run.metadata.get("run_dir")
-    if directory is not None:
-        return Path(directory)
+    if run.run_dir is not None:
+        return run.run_dir
     return inputs.output_dir if len(inputs.runs) == 1 else None
 
 
@@ -447,7 +466,7 @@ def _report_rows(inputs: ReportInputs, runs: list[RunData]) -> dict[int, dict[st
             if row.arm in batch:
                 raise ValueError(f"duplicate arm {row.arm} for question {row.question_id}")
             batch[row.arm] = row
-            if row.usage is None and row.arm in ("simple", "rigor") and directory is not None:
+            if row.usage is None and row.arm in (SIMPLE_ARM, RIGOR_ARM) and directory is not None:
                 calls = directory / "sessions" / str(row.question_id) / row.arm / "llm_calls.jsonl"
                 if calls.is_file():
                     usage, _ = session_usage(read_jsonl(calls))
@@ -480,9 +499,10 @@ def write_live_report(inputs: ReportInputs) -> None:
     provider_source_hits = {
         qid for qid, batch in rows.items() if any(r.extra.get("provider_source_hit", False) for r in batch.values())
     }
-    briefings = [batch["briefing"] for batch in rows.values() if "briefing" in batch]
+    briefings = [batch[BRIEFING_ARM] for batch in rows.values() if BRIEFING_ARM in batch]
     seed = inputs.mcmc_seed
-    accuracy = _accuracy(questions, seed, has_resolved_questions=bool(resolved))
+    accuracy = _accuracy(questions, seed, has_resolved_questions=bool(clean_resolved))
+    accuracy["resolution_counts"] = {"resolved": len(clean_resolved), "clean": len(clean_entries)}
     accuracy["paired"] = _paired(questions, inputs) if questions else {}
     report = {
         "briefing": {
@@ -491,7 +511,7 @@ def write_live_report(inputs: ReportInputs) -> None:
             "unpriced_calls": _unpriced(briefings),
         },
         "process": {
-            arm: _process([batch[arm] for batch in rows.values() if arm in batch]) for arm in ("simple", "rigor")
+            arm: _process([batch[arm] for batch in rows.values() if arm in batch]) for arm in (SIMPLE_ARM, RIGOR_ARM)
         },
         "accuracy": accuracy,
         "divergence": _divergence(clean_entries, rows),
@@ -507,26 +527,26 @@ def write_live_report(inputs: ReportInputs) -> None:
             "substitute_pre": _accuracy(
                 [_question(q, rows[q.question_id], substitute=True) for q in clean_resolved],
                 seed,
-                has_resolved_questions=bool(resolved),
+                has_resolved_questions=bool(clean_resolved),
             ),
             "exclude_flagged": _accuracy(
                 [q for q in questions if q["question_id"] not in flagged],
                 seed,
-                has_resolved_questions=bool(resolved),
+                has_resolved_questions=bool(clean_resolved),
             ),
             "exclude_provider_source_hits": _accuracy(
                 [q for q in questions if q["question_id"] not in provider_source_hits],
                 seed,
-                has_resolved_questions=bool(resolved),
+                has_resolved_questions=bool(clean_resolved),
             ),
             "include_confirmed_leaks": _accuracy(
                 [_question(q, rows[q.question_id], substitute=False) for q in analysis_resolved],
                 seed,
-                has_resolved_questions=bool(resolved),
+                has_resolved_questions=bool(clean_resolved),
             ),
         },
         "limitations": [
-            "With 28 pairs the approximate 95% margin is 0.37 paired standard deviations. Type breakdowns are descriptive.",
+            "Type breakdowns are descriptive.",
             "Each arm draws once. Only the researcher forecasts. A peer panel could also benefit from curated findings, and stronger models may use the simple protocol differently.",
             "Failures or exhausted gates may be more frequent under rigor. Complete pairs can therefore be selective.",
             "Research ran after the production window, closer to resolution. Screening covered Polymarket, Manifold, Kalshi, PredictIt and Metaculus. Good Judgment Open and INFER were outside the screen.",

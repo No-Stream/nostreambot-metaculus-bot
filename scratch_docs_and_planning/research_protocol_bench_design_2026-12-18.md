@@ -149,7 +149,7 @@ The live briefing providers (native search, Gemini grounded search) run their ow
 - Redaction before any spend: the question-keyed leak gate runs over the briefing (logged drops), then a reviewer agent (Luna or Haiku, subscription) reads each briefing in full and records any further lines to remove in a reviewed redaction file per question. The runner refuses a question without a reviewed redaction file.
 - Market flags come from the archived snapshot (what selection screened); a same-quantity market reached live in the loop is caught by the audit.
 - The researcher model is a run option (`--model`); the full run is planned on Sonnet 5.5 at medium effort, after a Haiku smoke of this pipeline.
-- The live-gather briefing path stays available as a source option (for a possible open-window watcher later).
+- The live-gather briefing path was removed during the build (2026-12-19); an open-window watcher would need its own task.
 
 ## Spend and approvals
 

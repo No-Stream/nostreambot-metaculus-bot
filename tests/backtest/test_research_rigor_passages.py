@@ -2,17 +2,33 @@ import re
 
 import pytest
 
-from metaculus_bot.backtest.live.rigor.passages import UNTIERED_METHODS, mark_passages, passages_for, tier_updates
+from metaculus_bot.backtest.live.rigor.findings import bank_findings, validate_findings
+from metaculus_bot.backtest.live.rigor.passages import (
+    UNTIERED_METHODS,
+    _sentence_passages,
+    mark_passages,
+    passages_for,
+    tier_updates,
+)
+from metaculus_bot.backtest.live.rigor.types import DeliveredEvidence, RigorState
 from metaculus_bot.backtest.live.trace import Trace
 from metaculus_bot.constants import (
     RESEARCH_PROTOCOL_BENCH_EVIDENCE_MARKUP_RESERVE_CHARS,
     RESEARCH_PROTOCOL_BENCH_EVIDENCE_PASSAGE_MAX_CHARS,
 )
 from metaculus_bot.research.agentic import ladder_adapter, local_document
-from metaculus_bot.research.agentic.tool_backends import _exa_sourced_texts, _format_exa_results, _sentence_passages
+from metaculus_bot.research.agentic.tool_backends import (
+    _asknews_sourced_texts,
+    _exa_sourced_texts,
+    _format_asknews_results,
+    _format_exa_results,
+)
 from metaculus_bot.research.agentic.types import SourcedText, ToolOutcome
+from metaculus_bot.research.known_api import adapters as known_api_adapters
+from metaculus_bot.research.known_api import backends as known_api_backends
 from metaculus_bot.research.known_api.adapters import KNOWN_API_METHOD
 from tests.backtest.test_research_rigor_protocol import SUPPLY_REPORT
+from tests.test_known_api_backends_market import _match
 
 
 @pytest.fixture
@@ -73,6 +89,36 @@ class TestPassages:
         assert [(p.text, p.source_url) for p in items] == [("first", url), ("second", url), ("third", url + "/other")]
         assert all(p.content_origin == "provider_summary" for p in items)
 
+    def test_asknews_articles_become_passages_with_their_own_urls(self, url):
+        articles = [
+            {
+                "eng_title": "First article",
+                "pub_date": "2026-12-18",
+                "source_id": "First source",
+                "article_url": url,
+                "summary": "First article reported 42 observations.",
+            },
+            {
+                "eng_title": "Second article",
+                "pub_date": "2026-12-17",
+                "source_id": "Second source",
+                "article_url": url + "/second",
+                "summary": "Second article reported 57 observations.",
+            },
+        ]
+        outcome = ToolOutcome(
+            content_markdown=_format_asknews_results(articles),
+            sourced_texts=_asknews_sourced_texts(articles),
+            method="news",
+        )
+
+        items = passages_for("search_news", {}, outcome, workspace_sources={})
+
+        assert [(item.source_url, item.text) for item in items] == [
+            (url, articles[0]["summary"]),
+            (url + "/second", articles[1]["summary"]),
+        ]
+
     def test_long_search_highlights_are_split_and_bound_to_the_result_url(self, url):
         highlight = "\n\n".join(
             f"Paragraph {index}. " + ("Evidence supports the reported result. " * 45) for index in range(3)
@@ -86,6 +132,7 @@ class TestPassages:
 
         items = passages_for("search_web", {}, outcome, workspace_sources={})
 
+        assert outcome.sourced_texts == [SourcedText(source_url=url, text=highlight)]
         assert len(items) > 1
         assert all(item.source_url == url for item in items)
         assert all(len(item.text) <= RESEARCH_PROTOCOL_BENCH_EVIDENCE_PASSAGE_MAX_CHARS for item in items)
@@ -107,6 +154,43 @@ class TestPassages:
         assert all(item.source_url == url for item in items)
         assert all(len(item.text) <= RESEARCH_PROTOCOL_BENCH_EVIDENCE_PASSAGE_MAX_CHARS for item in items)
         assert all(item.text in outcome.content_markdown for item in items)
+
+    def test_known_api_markets_keep_each_market_url_on_its_passages(self):
+        matches = [_match("First market", 0.4), _match("Second market", 0.6)]
+        result = known_api_backends._render_matches(matches, "polymarket")
+        outcome = known_api_adapters.to_tool_outcome(result)
+
+        items = passages_for("market_snapshot", {}, outcome, workspace_sources={})
+
+        second_url = matches[1].market_url
+        second_market_passages = [item for item in items if item.source_url == second_url]
+        assert second_market_passages
+        evidence = next(item for item in second_market_passages if "Second market" in item.text)
+        assert all(source.text in outcome.content_markdown for source in outcome.sourced_texts)
+
+        state = RigorState(
+            delivered_evidence={
+                "ev_1": DeliveredEvidence(**evidence.model_dump(), ref="ev_1", tool_call_id="market_snapshot")
+            }
+        )
+        validation = validate_findings(
+            [
+                {
+                    "claim": "The second market listed an implied probability.",
+                    "source_url": second_url,
+                    "evidence_refs": ["ev_1"],
+                }
+            ],
+            state,
+            label="proposal",
+            delivered_image_ids=set(),
+            image_sources={},
+        )
+
+        assert validation.accepted
+        assert not validation.rejected
+        bank_findings(state, validation.accepted)
+        assert state.findings[0].source_url == second_url
 
     def test_unbroken_long_highlight_stays_whole(self, url):
         highlight = "x" * (RESEARCH_PROTOCOL_BENCH_EVIDENCE_PASSAGE_MAX_CHARS * 2 + 17)

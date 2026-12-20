@@ -33,8 +33,10 @@ from metaculus_bot.constants import (
 from metaculus_bot.research.agentic.dispatch import (
     ToolObserver,
     _append_tool_messages,
-    _normalized_call_key,
+    _count_admitted,
+    _record_tool_event,
     _tool_error_result,
+    budget_status_line,
     execute_external_call,
     format_tool_content,
     parse_arguments,
@@ -42,13 +44,17 @@ from metaculus_bot.research.agentic.dispatch import (
 from metaculus_bot.research.agentic.loop_state import (
     _LoopState,
     _must_conclude,
-    _remaining_s,
     _ToolCall,
     _ToolExecutionResult,
 )
-from metaculus_bot.research.agentic.protocol import Finalization, _summarize_dry_run
+from metaculus_bot.research.agentic.protocol import Finalization, _drop_unsupported_fields, _summarize_dry_run
 from metaculus_bot.research.agentic.tool_schemas import external_tool_schemas
-from metaculus_bot.research.agentic.types import LoopConfig, ToolOutcome, ToolSpec
+from metaculus_bot.research.agentic.types import (
+    LoopConfig,
+    ProtocolCounters,
+    ToolOutcome,
+    ToolSpec,
+)
 from metaculus_bot.research.workspace import workspace
 
 logger = logging.getLogger(__name__)
@@ -79,6 +85,7 @@ class RigorProtocol:
     def __init__(self) -> None:
         self.state = RigorState()
         self.external_calls = 0
+        self._opening_forecast: dict[str, Any] | None = None
 
     def tool_specs(self, tools: list[ToolSpec]) -> list[ToolSpec]:
         return [_python_spec(tool) if tool.name == "run_python" else tool for tool in tools]
@@ -125,13 +132,7 @@ class RigorProtocol:
                         call, f"Tool call rejected: {PLAN_REQUIRED_NUDGE}.", config.max_result_chars
                     )
                     continue
-            telemetry.tool_calls += 1
-            counts = telemetry.per_tool_counts
-            counts[call.name] = counts.get(call.name, 0) + 1
-            key = _normalized_call_key(call)
-            if key in state.seen_tool_calls:
-                telemetry.dup_tool_calls += 1
-            state.seen_tool_calls.add(key)
+            _count_admitted(call, state)
             admitted.append(call)
         if gated:
             self.state.plan_nudges += 1
@@ -150,18 +151,20 @@ class RigorProtocol:
         sensitive = arguments.get("sensitive_assumptions")
         assumptions = [item for item in sensitive if isinstance(item, str)] if isinstance(sensitive, list) else []
         raw = arguments.get("dry_run_forecast")
-        plan = ResearchPlan(
-            gaps=gaps, sensitive_assumptions=assumptions, dry_run_forecast=raw if isinstance(raw, dict) else None
-        )
+        payload = raw.copy() if isinstance(raw, dict) else None
+        if payload is not None:
+            _drop_unsupported_fields(payload)
+        plan = ResearchPlan(gaps=gaps, sensitive_assumptions=assumptions, dry_run_forecast=payload)
         self.state.research_plan = plan
         forecast = _summarize_dry_run(plan.dry_run_forecast)
         logger.info("%sGHOST_PRE: gaps=%s sensitive_assumptions=%s", state.log_prefix, len(gaps), len(assumptions))
-        if forecast is not None:
+        if forecast is not None and self._opening_forecast is None and self.external_calls == 0:
+            self._opening_forecast = payload
             state.telemetry.pre_forecast = "recorded"
             if forecast["qtype"] == "pmf" and config.bin_labels is not None:
                 forecast["bin_labels"] = config.bin_labels
             logger.info("%sGHOST_PRE_JSON: %s", state.log_prefix, json.dumps(forecast, separators=(",", ":")))
-        else:
+        elif self._opening_forecast is None and self.external_calls == 0:
             state.telemetry.pre_forecast = "missing" if raw is None else "invalid"
         lines = [f"Research plan set: {len(gaps)} gap(s), {len(assumptions)} sensitive assumption(s)."]
         if raw is not None and forecast is None:
@@ -239,18 +242,20 @@ class RigorProtocol:
                     )
                     return self._reject(call, reason, limit)
             outcome = self._findings(call, arguments, state)
-        return _ToolExecutionResult(call.id, call.name, format_tool_content(call.name, outcome, limit))
+        return _ToolExecutionResult(
+            call.id,
+            call.name,
+            format_tool_content(call.name, outcome, limit),
+            outcome,
+            arguments,
+        )
 
     def _deliver(self, call: _ToolCall, result: _ToolExecutionResult, config: LoopConfig) -> None:
         outcome = result.outcome
-        if outcome is None:
-            self._record_rejection(call, result.content)
-            return
         if outcome.status == "error" and outcome.method == "internal":
             self._record_rejection(call, outcome.content_markdown)
         if outcome.error_type != ASKNEWS_OUT_OF_CREDITS_REASON:
             self.external_calls += 1
-        assert result.arguments is not None
         for url, tier in tier_updates(call.name, result.arguments, outcome).items():
             if self.state.url_best_tier.get(url) != "fetched":
                 self.state.url_best_tier[url] = tier
@@ -323,6 +328,7 @@ class RigorProtocol:
 
     def on_interrupted_response(self, state: _LoopState, tool_calls: list[_ToolCall], config: LoopConfig) -> None:
         for call in tool_calls:
+            _record_tool_event(state, call)
             state.messages.append(
                 {"role": "tool", "tool_call_id": call.id, "name": call.name, "content": "Tool call cancelled."}
             )
@@ -339,16 +345,9 @@ class RigorProtocol:
     def budget_line(self, state: _LoopState, config: LoopConfig, now: Callable[[], float]) -> str:
         if self.state.explicit_conclude:
             return "" if self.should_stop(state) else f"\n{CLOSING_INSTRUCTION}"
-        remaining = int(_remaining_s(state, now))
         plan = self.state.research_plan
         gaps = f" plan_gaps=[{', '.join(gap.id for gap in plan.gaps)}]" if plan else ""
-        if _must_conclude(state, config, now):
-            return f"\n[budget: {remaining}s remaining — you must conclude now{gaps}]"
-        return (
-            f"\n[budget: {remaining}s remaining, "
-            f"{state.telemetry.tool_calls}/{config.max_tool_calls} tool calls used, "
-            f"{state.telemetry.steps}/{config.max_steps} turns used{gaps}]"
-        )
+        return budget_status_line(state, config, now, conclude_text="you must conclude now", suffix=gaps)
 
     def finalize(self, state: _LoopState) -> Finalization:
         telemetry = state.telemetry
@@ -365,8 +364,18 @@ class RigorProtocol:
         return Finalization(render_findings(self.state.findings, self.state.pending_leads), None, messages)
 
     def pre_research_forecast(self) -> dict[str, Any] | None:
-        plan = self.state.research_plan
-        return plan.dry_run_forecast if plan else None
+        return self._opening_forecast
+
+    def counters(self) -> ProtocolCounters:
+        state = self.state
+        return ProtocolCounters(
+            plan_nudges=state.plan_nudges,
+            conclude_gate_rejections=state.conclude_gate_rejections,
+            findings_rejections=sum(item["tool"] == "record_findings" for item in state.rejections),
+            lint_rejections=state.lint_rejections,
+            provenance_rejections=state.provenance_rejections,
+            findings_banked=len(state.findings),
+        )
 
     def archive(self) -> dict[str, Any]:
         state = self.state

@@ -21,7 +21,7 @@ from metaculus_bot.backtest.experiments import EXPERIMENTS, LIVE_EXPERIMENTS
 from metaculus_bot.backtest.experiments.prompt_trim import PRODUCTION_PROMPT_ARM_NAME
 from metaculus_bot.backtest.legacy import convert_benchmarker, convert_legacy_run
 from metaculus_bot.backtest.live.estimate import estimate_live
-from metaculus_bot.backtest.live.leak_audit import audit_run, run_llm_audit
+from metaculus_bot.backtest.live.leak_audit import audit_run, run_llm_audit, unaudited_locations
 from metaculus_bot.backtest.live.manifest import build_prospective_manifest
 from metaculus_bot.backtest.live.report import leak_free_inputs
 from metaculus_bot.backtest.live.resolutions import refresh_resolutions, score_stored_forecasts
@@ -35,7 +35,6 @@ from metaculus_bot.backtest.runner import RunOptions, run_experiment
 from metaculus_bot.constants import (
     BACKTEST_SYNC_CONCURRENCY,
     RESEARCH_PROTOCOL_BENCH_EFFORT,
-    RESEARCH_PROTOCOL_BENCH_ORDER_SEED,
 )
 from metaculus_bot.performance_analysis.posterior_summary import DEFAULT_CHAINS, DEFAULT_DRAWS, DEFAULT_TUNE
 
@@ -160,11 +159,15 @@ def _live_leak_audit(args: argparse.Namespace) -> int:
                 saved = json.loads(existing_path.read_text(encoding="utf-8"))
                 if "llm_audit" in saved:
                     result["llm_audit"] = saved["llm_audit"]
+                    result["llm_audit"]["unaudited_locations"] = unaudited_locations(
+                        args.run_dir, result["llm_audit"].get("audited_units", [])
+                    )
         rendered = json.dumps(result, indent=2, ensure_ascii=False)
         (args.run_dir / "leak_audit.json").write_text(rendered + "\n", encoding="utf-8")
     sys.stdout.write(rendered + "\n")
     llm_findings = result.get("llm_audit", {}).get("findings", [])
-    return 1 if result["deterministic_findings"] or llm_findings else 0
+    unaudited = result.get("llm_audit", {}).get("unaudited_locations", [])
+    return 1 if result["deterministic_findings"] or llm_findings or unaudited else 0
 
 
 def _add_manifest_parser(subs: argparse._SubParsersAction) -> None:
@@ -225,6 +228,8 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     convert.add_argument("--prompt-trim-dir", type=Path)
     convert.add_argument("--out", type=Path, required=True)
     args = parser.parse_args(argv)
+    if args.command == "report" and args.experiment in LIVE_EXPERIMENTS and (args.compare or args.models):
+        parser.error("live reports do not support --compare or --models")
     _validate_report_args(parser, args)
     if getattr(args, "models", None) and len(args.models) != len(set(args.models)):
         parser.error("--models must not contain duplicates")
@@ -324,22 +329,19 @@ def _plan_or_run(args: argparse.Namespace) -> int:
 
 def _report(args: argparse.Namespace) -> int:
     experiment = LIVE_EXPERIMENTS.get(args.experiment) or EXPERIMENTS[args.experiment]
-    labels: tuple[str, ...] = ()
-    if isinstance(experiment, LiveExperiment):
-        comparisons = [(experiment.arms[1], experiment.arms[0])]
-        method = "mean"
-        seed = RESEARCH_PROTOCOL_BENCH_ORDER_SEED
-    else:
-        labels = tuple(args.models or experiment.default_models)
-        comparisons = experiment.default_comparisons
-        method = experiment.ensemble_method
-        seed = experiment.report_seed
+    labels: tuple[str, ...] = (
+        () if isinstance(experiment, LiveExperiment) else tuple(args.models or experiment.default_models)
+    )
+    comparisons = experiment.default_comparisons
+    method = experiment.ensemble_method
+    seed = experiment.report_seed
     runs = [
         RunData(
             read_run_meta(path)["label"],
             load_manifest(path / "manifest.json"),
             load_rows(path / "calls.jsonl"),
-            {**read_run_meta(path), "run_dir": str(path)},
+            read_run_meta(path),
+            path,
         )
         for path in args.run_dir
     ]

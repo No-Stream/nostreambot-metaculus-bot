@@ -103,3 +103,9 @@ class TestResolutions:
         rows = load_rows(path)
         assert {row.question_id: row.score for row in rows if row.status == STATUS_SCORED} == expected
         assert {row.question_id for row in rows if row.status == STATUS_FORECAST_EXTRACTED} == {105, 106}
+        old_score = next(row.score for row in rows if row.question_id == 101)
+        answers[101] = "no"
+        refresh_resolutions(tmp_path, fetch=fetch)
+        assert score_stored_forecasts(tmp_path) == 1
+        assert next(row.score for row in load_rows(path) if row.question_id == 101) != old_score
+        assert score_stored_forecasts(tmp_path) == 0

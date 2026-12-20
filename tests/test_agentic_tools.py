@@ -26,7 +26,6 @@ from PIL import Image
 from pypdf import PdfWriter
 
 from metaculus_bot.constants import (
-    DOCUMENT_DIGEST_TOP_K,
     DOCUMENT_TEXT_PDF_MAX_BYTES,
     GAP_FILL_V2_READER_HTTP_ATTEMPTS,
     GAP_FILL_V2_READER_MODEL,
@@ -510,7 +509,7 @@ async def test_search_news_happy_path_uses_gate_and_semaphore(monkeypatch: pytes
                             "pub_date": "2026-07-16",
                             "source_id": "reuters",
                             "article_url": "https://example.com/story",
-                            "summary": "Short summary.",
+                            "summary": "Short summary.\n\nA second paragraph stays with the article.",
                         },
                         {
                             "eng_title": "Second article",
@@ -535,7 +534,10 @@ async def test_search_news_happy_path_uses_gate_and_semaphore(monkeypatch: pytes
     assert "Article title" in outcome.content_markdown
     assert "Second article" in outcome.content_markdown
     assert [(source.source_url, source.text) for source in outcome.sourced_texts] == [
-        ("https://example.com/story", "Short summary."),
+        (
+            "https://example.com/story",
+            "Short summary.\n\nA second paragraph stays with the article.",
+        ),
         ("https://example.com/second-story", "Another summary."),
     ]
     assert all(source.text in outcome.content_markdown for source in outcome.sourced_texts)
@@ -2681,16 +2683,16 @@ class TestUrlContextSizeGate:
         assert len(outcome.content_markdown) <= agentic_tools._FETCH_WINDOW_CHARS
         reader.assert_not_called()
 
-    def test_the_digest_width_is_the_configured_one(self) -> None:
-        # The digest's width is a knob in constants.py, not a literal at the call site.
+    def test_digest_returns_the_requested_number_of_passages(self) -> None:
+        requested_passages = 3
         digest = local_document.digest_held(
             local_document.HeldDocument(text="\n\n".join(f"paragraph {i} about revisions. " * 30 for i in range(20))),
             ask="revisions",
-            top_k=DOCUMENT_DIGEST_TOP_K,
+            top_k=requested_passages,
             max_chars=8000,
             source_url="https://example.gov/a",
         )
-        assert digest.passages == DOCUMENT_DIGEST_TOP_K
+        assert digest.passages == requested_passages
 
 
 class TestGapFillV2RendersThePlainRungsFinalUrl:

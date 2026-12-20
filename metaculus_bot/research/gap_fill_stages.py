@@ -19,7 +19,7 @@ from metaculus_bot.research.agentic_gap_fill import GapFillResult
 from metaculus_bot.time_budget import QuestionTimeBudget
 
 if TYPE_CHECKING:
-    from metaculus_bot.research.agentic.types import ResearchLoopResult
+    from metaculus_bot.research.agentic.types import LoopTelemetry, ResearchLoopResult
 
 logger = logging.getLogger(__name__)
 
@@ -33,6 +33,8 @@ class GapFillOutcome:
     v2_errors: int
     budget_cut: bool
     v2_result: ResearchLoopResult | None = None
+    v2_telemetry: LoopTelemetry | None = None
+    v2_completed: bool = False
 
 
 def _remaining_research_phase_s(time_budget: QuestionTimeBudget | None) -> float | None:
@@ -147,10 +149,10 @@ async def run_gap_fill_passes(
     v2_result = v2.research_loop_result
     v2_findings = v2.findings
     budget_cut = budget_cut or v2_cut
-    # Path (a): the loop's soft-fail leaves telemetry["error"] on the payload; checked here so it cannot double-count.
-    if gap_fill_v2_payload is not None:
-        v2_telemetry = gap_fill_v2_payload.get("telemetry")
-        if v2_errors == 0 and isinstance(v2_telemetry, dict) and v2_telemetry.get("error") is not None:
+    v2_telemetry = v2.telemetry
+    if v2_errors == 0 and v2_telemetry is not None:
+        failed_without_report = bool(v2_telemetry.tool_errors) and not v2.completed and not v2_telemetry.deadline_hit
+        if v2_telemetry.error is not None or failed_without_report:
             v2_errors += 1
     if v2_findings:
         research = f"{research}\n\n---\n\n{v2_findings}"
@@ -160,4 +162,6 @@ async def run_gap_fill_passes(
         v2_errors=v2_errors,
         budget_cut=budget_cut,
         v2_result=v2_result,
+        v2_telemetry=v2_telemetry,
+        v2_completed=v2.completed,
     )

@@ -169,8 +169,9 @@ def _in_flight_costs(options: LiveOptions) -> dict[str, Any]:
         "max_output_tokens": model.max_tokens,
         "max_in_flight_call_usd": max_call,
         "overshoot": (
-            "Both limits may be exceeded by calls already in flight, at most one per arm plus any parser call "
-            "per active question. The per-call estimate assumes full tool growth and the model's output allowance."
+            "Both limits may be exceeded by calls already in flight: a model or parser call and concurrent "
+            "tool-side page-digest calls from each arm per active question. The per-call estimate assumes "
+            "full tool growth and the model's output allowance; tool-side charges are not included."
         ),
     }
 

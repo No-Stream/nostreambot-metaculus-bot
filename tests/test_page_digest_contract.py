@@ -224,7 +224,7 @@ async def test_clearing_the_run_cache_cancels_a_pending_digest_without_masking_c
         await pending
 
     assert cancelled.is_set()
-    assert not run_cache._DIGEST_WAITERS
+    assert not run_cache._STORE.get().waiters
 
 
 @pytest.mark.asyncio
@@ -336,7 +336,7 @@ async def _wait_for_digest_waiters(
     await asyncio.sleep(0.01)
     waiters = [
         count
-        for (_, url, _, waited_query, waited_digest), count in run_cache._DIGEST_WAITERS.items()
+        for (_, url, _, waited_query, waited_digest), count in run_cache._STORE.get().waiters.items()
         if url == artifact.url and waited_query == query and waited_digest is digest
     ]
     assert waiters == [expected]

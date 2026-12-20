@@ -17,7 +17,7 @@ from metaculus_bot.research.agentic import tools as agentic_tools
 from metaculus_bot.research.agentic.fetch_outcomes import PlainFetchResult
 from metaculus_bot.research.agentic.loop import run_agentic_loop
 from metaculus_bot.research.agentic.types import LoopConfig
-from metaculus_bot.research.agentic_gap_fill import _resolution_image_views
+from metaculus_bot.research.agentic_gap_fill import resolution_image_views
 from metaculus_bot.research.fetch_ladder import guard, run_cache
 from metaculus_bot.research.fetch_ladder.context import LadderContext
 from metaculus_bot.research.fetch_ladder.ladder import fetch_url
@@ -45,7 +45,7 @@ class TestResolutionLoopImages:
             run_cache.ImageRead(run_cache.ImageSource(initial_url, _png("red"), "image/png"), 200),
             route="direct",
         )
-        initial = await _resolution_image_views([initial_url])
+        initial = await resolution_image_views([initial_url])
         urls = [f"https://example.com/{index}.png" for index in range(GAP_FILL_IMAGE_MAX_VIEWS)]
         for index, url in enumerate(urls):
             body = _png(f"#{index + 1:02x}0000")
@@ -99,7 +99,7 @@ class TestResolutionLoopImages:
         run_cache.put(
             url, run_cache.ImageRead(run_cache.ImageSource(final_url, _png("red"), "image/png"), 200), route="direct"
         )
-        views = await _resolution_image_views([url, url])
+        views = await resolution_image_views([url, url])
         fake = FakeLlm([response(tool_calls=[prior_call()]), response("Report"), response()])
         result = await run_agentic_loop("system", "brief", [], loop_config(), llm_call=fake, initial_images=views)
         first = fake.calls[0]["messages"]
@@ -138,7 +138,7 @@ class TestResolutionLoopImages:
             run_cache.put(
                 url, run_cache.ImageRead(run_cache.ImageSource(url, _png(color), "image/png"), 200), route="direct"
             )
-        views = await _resolution_image_views(["https://example.com/missing", urls[0], urls[0], *urls[1:]])
+        views = await resolution_image_views(["https://example.com/missing", urls[0], urls[0], *urls[1:]])
         assert [view.source_url for view in views] == urls[:2]
 
     @pytest.mark.asyncio
@@ -148,7 +148,7 @@ class TestResolutionLoopImages:
         run_cache.put(
             url, run_cache.ImageRead(run_cache.ImageSource(url, _png("red"), "image/png"), 200), route="direct"
         )
-        views = await _resolution_image_views([url])
+        views = await resolution_image_views([url])
         monkeypatch.setenv("PERSONAL_ANT_KEY", "test")
         monkeypatch.setenv("OPENROUTER_API_KEY", "test")
         completion = AsyncMock(return_value={"choices": [{"message": {"role": "assistant", "content": "done"}}]})
@@ -210,7 +210,7 @@ class TestResolutionLoopImages:
             ctx=LadderContext(session=session, host_sems={}, query="value"),
         )
         assert result.status_reason == "image_reader_failed"
-        assert len(await _resolution_image_views([url])) == 1
+        assert len(await resolution_image_views([url])) == 1
 
     @pytest.mark.asyncio
     async def test_missing_cached_image_emits_warning_and_retains_other_images(self, caplog):
@@ -220,7 +220,7 @@ class TestResolutionLoopImages:
             url, run_cache.ImageRead(run_cache.ImageSource(url, _png("red"), "image/png"), 200), route="direct"
         )
         with caplog.at_level("WARNING"):
-            views = await _resolution_image_views([missing, url])
+            views = await resolution_image_views([missing, url])
         assert [view.source_url for view in views] == [url]
         assert any(record.levelname == "WARNING" and missing in record.getMessage() for record in caplog.records)
         harvested = parse_log_text(

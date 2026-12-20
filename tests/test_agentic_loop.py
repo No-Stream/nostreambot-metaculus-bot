@@ -2,7 +2,8 @@ import logging
 
 import pytest
 
-from metaculus_bot.research.agentic.loop import _parse_dry_run_forecast, run_agentic_loop
+from metaculus_bot.research.agentic.loop import run_agentic_loop
+from metaculus_bot.research.agentic.protocol import _parse_dry_run_forecast
 from tests.agentic_fakes import FakeLlm
 from tests.agentic_fakes import loop_config as _config
 from tests.agentic_fakes import response as _response

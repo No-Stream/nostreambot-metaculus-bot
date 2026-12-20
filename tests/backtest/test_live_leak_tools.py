@@ -198,7 +198,11 @@ class TestLeakGateTools:
             result = await gate.wrap(make_tool("market_snapshot", outcome)).handler()
             assert (ws.cwd / name).read_text() == result.content_markdown
             assert result.links == [related.market_url]
-            assert result.sourced_texts == [SourcedText(source_url=related.market_url, text=result.content_markdown)]
+            assert [source.source_url for source in result.sourced_texts] == [
+                related.market_url,
+                related.market_url,
+            ]
+            assert all(source.text in result.content_markdown for source in result.sourced_texts)
             assert "0.62" not in result.content_markdown
         finally:
             workspace.reset(token)
@@ -277,3 +281,16 @@ class TestLeakGateTools:
 
         assert result.content_markdown == refusal
         assert result.status == "blocked"
+
+
+def test_removing_and_rewriting_inputs_preserves_workspace_accounting(tmp_path: Path) -> None:
+    ws = PythonWorkspace(tmp_path / "workspace")
+    first = ws.publish("https://example.org/first/data.csv", b"first", "text/csv")
+    second = ws.publish("https://example.org/second/data.csv", b"second", "text/csv")
+    ws.rewrite(ws.cwd / second, "longer content")
+    ws.remove(first)
+    third = ws.publish("https://example.org/third/data.csv", b"third", "text/csv")
+    assert third != second
+    assert (ws.cwd / second).read_text() == "longer content"
+    assert ws.used == len(b"longer content") + len(b"third")
+    assert first not in ws.sources

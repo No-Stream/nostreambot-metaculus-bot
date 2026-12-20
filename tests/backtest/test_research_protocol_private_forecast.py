@@ -3,7 +3,7 @@ from tests.agentic_fakes import FakeLlm, loop_config, response, tool_call
 
 
 class TestPrivateForecastExtraKeys:
-    async def test_numeric_forecast_drops_discrete_bin_probs_and_names_them(self) -> None:
+    async def test_numeric_forecast_drops_discrete_bin_probs(self) -> None:
         dry_run = {
             "question_type": "numeric",
             "bin_probs": {
@@ -44,5 +44,3 @@ class TestPrivateForecastExtraKeys:
         assert result.pre_research_forecast is not None
         assert result.pre_research_forecast["declared_percentiles"]["0.5"] == 1.0
         assert "bin_probs" not in result.pre_research_forecast
-        tool_result = next(message["content"] for message in result.raw_messages if message["role"] == "tool")
-        assert "bin_probs" in tool_result

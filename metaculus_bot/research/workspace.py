@@ -33,6 +33,7 @@ class PythonWorkspace:
     content_types: dict[str, str] = field(default_factory=dict)
     used: int = 0
     output_count: int = 0
+    input_count: int = 0
     process: asyncio.subprocess.Process | None = None
     spill_path: Path | None = None
 
@@ -47,6 +48,13 @@ class PythonWorkspace:
     def __post_init__(self) -> None:
         for name in ("work", "inputs", "outputs"):
             (self.path / name).mkdir(parents=True, exist_ok=True)
+        self.input_count = max(
+            self.input_count,
+            max(
+                (int(match.group(1)) for name in self.sources if (match := re.match(r"^\.\./inputs/(\d+)-", name))),
+                default=0,
+            ),
+        )
 
     @property
     def cwd(self) -> Path:
@@ -62,7 +70,8 @@ class PythonWorkspace:
         self, url: str, data: bytes | Path, content_type: str, *, date: str = "", filename: str | None = None
     ) -> str:
         stem = re.sub(r"[^\w.-]", "_", filename or Path(urlparse(url).path).name)[-72:] or "source"
-        name = f"../inputs/{len(self.sources) + 1}-{stem}"
+        self.input_count += 1
+        name = f"../inputs/{self.input_count}-{stem}"
         if not Path(name).suffix:
             name += mimetypes.guess_extension(content_type.partition(";")[0].strip().lower()) or ".bin"
         target = self.cwd / name
@@ -107,6 +116,22 @@ class PythonWorkspace:
     def discard(self, path: Path, reserved: int | None = None) -> None:
         self.used -= path.stat().st_size if reserved is None else reserved
         path.unlink()
+
+    def rewrite(self, path: Path, text: str) -> None:
+        tracked = any((self.cwd / name).resolve() == path.resolve() for name in self.sources)
+        before = path.stat().st_size
+        path.write_text(text)
+        if tracked:
+            self.used += path.stat().st_size - before
+
+    def remove(self, name: str) -> None:
+        self.discard(self.cwd / name)
+        url = self.sources.pop(name)
+        if self.latest.get(url) == name:
+            del self.latest[url]
+        self.dates.pop(name, None)
+        self.content_types.pop(name, None)
+        self.preview_errors.pop(name, None)
 
     def publish_staged(self, url: str, path: Path, content_type: str, *, date: str = "") -> str:
         self.used -= path.stat().st_size

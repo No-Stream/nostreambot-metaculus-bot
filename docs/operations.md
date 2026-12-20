@@ -2325,7 +2325,7 @@ price for this question or an equivalent. Only reviewed briefings with a session
 make backtest ARGS="live-leak-audit --run-dir <dir> --llm-pass --budget-usd <X> --i-accept-spend"
 ```
 
-Review every positive by hand, including references in the researcher's own writing. A deterministic match in
+Review every positive by hand, including the `researcher_leads` from the researcher's own writing. A deterministic match in
 delivered evidence indicates that the filter missed a path. Inspect the source and the complete conversation.
 Record confirmed question IDs in `<dir>/confirmed_leaks.json` as a JSON array of integers. The primary accuracy
 analysis excludes both arms and their initial forecasts for each confirmed question. Process measures retain

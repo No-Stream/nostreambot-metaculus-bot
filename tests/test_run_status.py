@@ -297,7 +297,6 @@ def test_legacy_degradation_cause_has_unknown_denominator_even_with_other_unit()
 def test_snapshot_fills_legacy_cause_gaps_without_repeating_source_failures() -> None:
     values = {field.name: 0 for field in fields(DegradationSnapshot)}
     values.update(
-        gap_fill_v2_errors=2,
         prediction_market_source_losses=1,
         provider_degradation=1,
         stacker_fallback_used=1,
@@ -315,14 +314,6 @@ def test_snapshot_fills_legacy_cause_gaps_without_repeating_source_failures() ->
             "affected": 1,
             "attempted": None,
             "error_type": "aggregation_failure",
-            "http_status": None,
-        },
-        {
-            "component": "gap_fill_v2",
-            "unit": "alerts",
-            "affected": 2,
-            "attempted": None,
-            "error_type": "gap_fill_degraded",
             "http_status": None,
         },
         {

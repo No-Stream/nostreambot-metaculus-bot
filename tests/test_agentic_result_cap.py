@@ -36,7 +36,12 @@ class TestStoredResultCap:
         config = loop_config(max_result_chars=8000)
         state = _LoopState(messages=[], started_at_s=0, deadline_at_s=100)
         call = _ToolCall("1", "run_python", "{}")
-        result = _ToolExecutionResult(tool_call_id="1", tool_name="run_python", content="x" * 20000)
+        result = _ToolExecutionResult(
+            tool_call_id="1",
+            tool_name="run_python",
+            content="x" * 20000,
+            outcome=ToolOutcome(content_markdown="large output"),
+        )
         _append_tool_messages(
             [call],
             {call.id: result},

@@ -17,20 +17,20 @@ from metaculus_bot.research.agentic.dispatch import (
 from metaculus_bot.research.agentic.dispatch import (
     _admit_tool_calls,
     _append_tool_messages,
+    _record_tool_event,
     _tool_error_result,
+    budget_status_line,
     execute_external_call,
     parse_arguments,
 )
 from metaculus_bot.research.agentic.loop_state import (
     _LoopState,
-    _must_conclude,
-    _remaining_s,
     _ToolCall,
     _ToolExecutionResult,
 )
 from metaculus_bot.research.agentic.peer_transcript import shareable_text
 from metaculus_bot.research.agentic.tool_schemas import PRIVATE_FORECAST, _tool_schemas
-from metaculus_bot.research.agentic.types import LoopConfig, ToolSpec
+from metaculus_bot.research.agentic.types import LoopConfig, ProtocolCounters, ToolOutcome, ToolSpec
 from metaculus_bot.structured_output_schema import (
     _QUESTION_TYPE_TO_MODEL,
     BinaryStructured,
@@ -43,7 +43,7 @@ from metaculus_bot.structured_output_schema import (
     parse_structured_block,
 )
 
-logger = logging.getLogger("metaculus_bot.research.agentic.loop")
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -77,6 +77,7 @@ class ResearchProtocol(Protocol):
     def finalize(self, state: _LoopState) -> Finalization: ...
     def pre_research_forecast(self) -> dict[str, Any] | None: ...  # the structured payload as submitted
     def archive(self) -> dict[str, Any]: ...
+    def counters(self) -> ProtocolCounters: ...
 
 
 def _summarize_dry_run(dry_run_forecast: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -143,6 +144,16 @@ def _parse_dry_run_forecast(raw_text: str) -> dict[str, Any] | None:
     return None
 
 
+def _drop_unsupported_fields(payload: dict[str, Any]) -> list[str]:
+    declared = payload.get("question_type")
+    dropped = []
+    if declared in _GHOST_DRY_RUN_TYPES:
+        dropped = sorted(payload.keys() - _QUESTION_TYPE_TO_MODEL[declared].model_fields.keys())
+        for key in dropped:
+            del payload[key]
+    return dropped
+
+
 class SimpleProtocol:
     name = "simple"
 
@@ -170,15 +181,17 @@ class SimpleProtocol:
         if state.telemetry.steps != 1 or state.telemetry.pre_forecast != "missing":
             if not payload:
                 return _tool_error_result(call, "Provide a forecast update or explanation.", config.max_result_chars)
-            return _ToolExecutionResult(call.id, call.name, "Update saved privately.")
+            outcome = ToolOutcome(content_markdown="Update saved privately.", method="internal")
+            return _ToolExecutionResult(
+                tool_call_id=call.id,
+                tool_name=call.name,
+                content=outcome.content_markdown,
+                outcome=outcome,
+                arguments=payload,
+            )
 
         payload.pop("explanation", None)
-        declared = payload.get("question_type")
-        dropped = []
-        if declared in _GHOST_DRY_RUN_TYPES:
-            dropped = sorted(payload.keys() - _QUESTION_TYPE_TO_MODEL[declared].model_fields.keys())
-            for key in dropped:
-                del payload[key]
+        dropped = _drop_unsupported_fields(payload)
         notice = f" Ignored unsupported forecast fields: {', '.join(dropped)}." if dropped else ""
         forecast = _summarize_dry_run(payload)
         if forecast is None:
@@ -191,7 +204,14 @@ class SimpleProtocol:
         self._opening_forecast = payload
         state.telemetry.pre_forecast = "recorded"
         logger.info("%sGHOST_PRE_JSON: %s", state.log_prefix, json.dumps(forecast, separators=(",", ":")))
-        return _ToolExecutionResult(call.id, call.name, "Initial estimate saved privately." + notice)
+        outcome = ToolOutcome(content_markdown="Initial estimate saved privately." + notice, method="internal")
+        return _ToolExecutionResult(
+            tool_call_id=call.id,
+            tool_name=call.name,
+            content=outcome.content_markdown,
+            outcome=outcome,
+            arguments=payload,
+        )
 
     async def execute_batch(
         self,
@@ -233,8 +253,10 @@ class SimpleProtocol:
     def on_interrupted_response(self, state: _LoopState, tool_calls: list[_ToolCall], config: LoopConfig) -> None:
         self.before_tools(state, "", tool_calls)
         for call in tool_calls:
+            result = None
             if call.name == PRIVATE_FORECAST:
-                self._private_forecast(state, call, config)
+                result = self._private_forecast(state, call, config)
+            _record_tool_event(state, call, result)
             state.messages.append(
                 {"role": "tool", "tool_call_id": call.id, "name": call.name, "content": "Response interrupted."}
             )
@@ -251,14 +273,7 @@ class SimpleProtocol:
         return False
 
     def budget_line(self, state: _LoopState, config: LoopConfig, now: Callable[[], float]) -> str:
-        remaining = int(_remaining_s(state, now))
-        if _must_conclude(state, config, now):
-            return f"\n[budget: {remaining}s remaining — finish with your report now]"
-        return (
-            f"\n[budget: {remaining}s remaining, "
-            f"{state.telemetry.tool_calls}/{config.max_tool_calls} tool calls used, "
-            f"{state.telemetry.steps}/{config.max_steps} turns used]"
-        )
+        return budget_status_line(state, config, now, conclude_text="finish with your report now")
 
     def finalize(self, state: _LoopState) -> Finalization:
         t = state.telemetry
@@ -276,3 +291,6 @@ class SimpleProtocol:
 
     def archive(self) -> dict[str, Any]:
         return {}
+
+    def counters(self) -> ProtocolCounters:
+        return ProtocolCounters()

@@ -28,12 +28,13 @@ _STATUS_TO_FETCH_STATUS: dict[str, str] = {
 
 def to_tool_outcome(result: KnownApiResult) -> ToolOutcome:
     """The gap-fill loop's outcome for a known-API result; ``method=known_api``, status verbatim."""
+    sourced_texts = [SourcedText(source_url=item.source_url, text=item.text) for item in result.sourced_texts]
+    if result.status == "ok" and not sourced_texts and result.source_url:
+        sourced_texts.append(SourcedText(source_url=result.source_url, text=result.content_markdown))
     outcome = ToolOutcome(
         content_markdown=result.content_markdown,
         links=list(result.links),
-        sourced_texts=(
-            [SourcedText(source_url=result.source_url, text=result.content_markdown)] if result.status == "ok" else []
-        ),
+        sourced_texts=sourced_texts if result.status == "ok" else [],
         method=KNOWN_API_METHOD,
         status=result.status,
         error_type=result.error_type,

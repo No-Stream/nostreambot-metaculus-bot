@@ -59,11 +59,16 @@ class QuestionSpend:
 
 
 question_spend: ContextVar[QuestionSpend | None] = ContextVar("bench_question_spend", default=None)
+# The parser ladder can convert the cap exception into an extraction failure.
+spend_cap_rejections: ContextVar[list[None] | None] = ContextVar("bench_spend_cap_rejections", default=None)
 
 
 def check_spend() -> None:
     spend = question_spend.get()
     if spend is not None and spend.exhausted:
+        rejections = spend_cap_rejections.get()
+        if rejections is not None:
+            rejections.append(None)
         raise QuestionSpendCap("question_spend_cap")
 
 
@@ -175,7 +180,10 @@ class Trace:
 
         messages = result.raw_messages + self.continuation
         save("messages.json", messages)
-        for name, entries in (("llm_calls", self.calls), ("tool_events", _tool_events(messages))):
+        for name, entries in (
+            ("llm_calls", self.calls),
+            ("tool_events", [asdict(event) for event in result.tool_events]),
+        ):
             (directory / f"{name}.jsonl").write_text(
                 "".join(json.dumps(entry, ensure_ascii=False) + "\n" for entry in entries)
             )
@@ -321,32 +329,3 @@ def _remove_dry_runs(transcript: list[dict[str, Any]]) -> None:
                     args = {}
                 args.pop("dry_run_forecast", None)
                 function["arguments"] = json.dumps(args)
-
-
-def _tool_events(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    # Protocol gates and private forecasts bypass the external tool observer.
-    pending = {}
-    events = []
-    for message in messages:
-        for call in message.get("tool_calls", []):
-            pending[call["id"]] = call["function"]
-        if message["role"] != "tool":
-            continue
-        key = message["tool_call_id"]
-        function = pending.pop(key)
-        header = message["content"].partition("\n\n")[0]
-        fields = dict(line.split(": ", 1) for line in header.splitlines() if ": " in line)
-        try:
-            arguments = parse_arguments(function["arguments"])
-        except ValueError:
-            arguments = function["arguments"]
-        events.append(
-            {
-                "call_id": key,
-                "name": function["name"],
-                "arguments": arguments,
-                "status": fields.get("status", "ok" if function["name"] == "private_forecast" else "interrupted"),
-                "method": fields.get("method", "internal"),
-            }
-        )
-    return events

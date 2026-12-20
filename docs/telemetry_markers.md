@@ -28,8 +28,9 @@ incidents behind the design.
 | `RESEARCH_LOOP_FALLBACK` | `research/agentic_gap_fill.py` | The primary loop failed and the fallback ran or was skipped for budget. |
 | `MANTIC_SOLO_FALLBACK` | `forecaster.py` | The sole Mantic member failed and the substitute was invoked. |
 | `RESEARCH_SESSION` | `research/agentic/loop.py:_log_completion` | One research attempt including its stop reason and prior availability. |
+| `RESEARCH_TOOL_FAILURE` | `research/agentic_gap_fill.py` | Per failed research tool, including whether the loop produced a report. |
 | `GAP_FILL_V2` | Historical | Counters for the retired structured research loop. |
-| `RESOLUTION_IMAGE_CACHE_MISS` | `research/agentic_gap_fill.py:_resolution_image_views` | A resolution-source image could not be attached because its bytes were absent from the run cache; `url` identifies the source. |
+| `RESOLUTION_IMAGE_CACHE_MISS` | `research/agentic_gap_fill.py:resolution_image_views` | A resolution-source image could not be attached because its bytes were absent from the run cache; `url` identifies the source. |
 | `GHOST_PRE` / `GHOST_PRE_JSON` | `research/agentic/loop.py:_private_forecast` | The JSON event carries the private initial estimate. The summary event is historical. |
 | `GHOST_FORECAST` / `GHOST_FORECAST_JSON` | `research/agentic/loop.py:_run_ghost_phase` | Historical concluding ghost-forecast summary and its full-fidelity JSON companion (retired). |
 | `GHOST_FORECAST_V1` / `GHOST_FORECAST_V1_JSON` | `research/agentic/loop.py:run_ghost_v1`, issued from `research/gap_fill_stages.py` | Historical v1 ghost with the plain ghost shapes under a `_V1` token (retired). |
@@ -53,6 +54,7 @@ incidents behind the design.
 | `FINANCIAL_STALE_LATEST` | `research/financial_data.py:_fetch_yfinance_data` and `research/ts_render.py:_render_single` | Per-identifier stale "latest" disclosure. |
 | `FINANCIAL_NOISE_FLAG` | `research/financial_data.py:_volatility_lines` and `research/ts_render.py:_realized_vol_lines` | Per-identifier vendor-noise disclosure. |
 | `FRED_UNKNOWN_SERIES` | `research/fred_rendering.py:_fetch_fred_data` and `research/known_api/backends.py:fred_series` | A FRED series id that does not exist, as FRED itself reports it. |
+| `YAHOO_CACHE` | `research/known_api/backends.py:yahoo_history` | A Yahoo Finance SQLite timezone-cache lock retry that recovered or exhausted its attempts. |
 | `ASKNEWS_OUT_OF_CREDITS` | `research/providers.py:mark_asknews_out_of_credits` | Once per process when AskNews reports an empty wallet. |
 | `ASKNEWS_NO_ARTICLES` | `research/providers.py:_asknews_provider` | Per-question: both AskNews phases came back empty. |
 | `RESOLUTION_SOURCE_FETCH` | `research/resolution_source.py:_log_fetch_outcome_markers` | Per-URL Tier-1 page fetch and Tier-2 Datawrapper dataset-hop outcome. |
@@ -220,6 +222,16 @@ invalid. `stop` distinguishes report, briefing_only, deadline, step_limit, refus
 empty and error. Tool counts exclude the private estimate. Model, fallback configuration,
 time, cache and tool counters describe this attempt. Membership and publication have their
 own markers. A completed report alone implies neither.
+
+### RESEARCH_TOOL_FAILURE
+
+`research/agentic_gap_fill.py` emits one WARN for each failed research tool outcome after the loop
+finishes. `question` is the Metaculus question id, `tool` is the tool name, `error` is the error
+type, and `report` is `completed` when the loop returned a report or `absent` otherwise. A failed
+tool outcome does not cancel its sibling calls. Tool failures are recorded separately from loop
+exceptions. Run status uses an unsuccessful loop with tool failures as the
+`gap_fill_tool_failure` cause; this marker retains the per-tool detail.
+`qid_kind` is `question_id` because the emitter logs `question.id_of_question`.
 
 ### GAP_FILL_V2
 
@@ -608,6 +620,14 @@ gap-fill path was given an unknown id.
 No question ref: the fetch runs in a per-identifier `to_thread` worker with no question in scope,
 the same limitation its `FINANCIAL_STALE_LATEST` / `FINANCIAL_NOISE_FLAG` siblings carry, so one
 question can fire several lines and `qid_kind` stays None.
+
+### YAHOO_CACHE
+
+Emitted when Yahoo Finance's SQLite timezone cache reports a lock during initialization or a
+history fetch, and the bounded retry sequence ends. `ticker` identifies the symbol, `status` is
+`recovered` when a later attempt succeeds and `exhausted` when it does not, and `error` names the
+cache lock as `sqlite_cache_locked`. This gives a structured record of whether the retry recovered
+the Yahoo read; a later unrelated error also ends the retry as exhausted.
 
 ### ASKNEWS_OUT_OF_CREDITS
 

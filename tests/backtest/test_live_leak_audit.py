@@ -127,6 +127,7 @@ class TestLiveLeakAudit:
             for finding in report["deterministic_findings"]
         )
         assert any(finding["unit"] == "tool_reply" for finding in report["deterministic_findings"])
+        assert any(lead["location"].endswith("#3") for lead in report["researcher_leads"])
 
     def test_splits_three_hash_provider_headings(self, run_dir: Path) -> None:
         briefing = run_dir / "briefings/47018/briefing.md"
@@ -227,6 +228,28 @@ class TestLiveLeakAudit:
         assert json.loads(artifact.read_text())["llm_audit"]["findings"] == [{"question_id": 47018}]
         capsys.readouterr()
 
+    def test_free_audit_detects_new_units_after_paid_review(self, run_dir: Path, monkeypatch, capsys) -> None:
+        async def reviewed(directory, budget):
+            _, titles = leak_audit._inputs(directory)
+            _, planned = leak_audit._plan(directory, titles)
+            return {
+                "findings": [],
+                "audited_units": [
+                    {"location": call.extra["location"], "prompt": call.messages[0]["content"]} for call, _ in planned
+                ],
+            }
+
+        monkeypatch.setattr(cli, "run_llm_audit", reviewed)
+        cli.main(["live-leak-audit", "--run-dir", str(run_dir), "--llm-pass", "--budget-usd", "1", "--i-accept-spend"])
+        path = run_dir / "sessions/47018/simple/messages.json"
+        messages = json.loads(path.read_text())
+        messages.append({"role": "tool", "name": "fetch", "content": "new evidence"})
+        path.write_text(json.dumps(messages))
+        assert cli.main(["live-leak-audit", "--run-dir", str(run_dir)]) == 1
+        result = json.loads((run_dir / "leak_audit.json").read_text())
+        assert any(location.endswith("#6#chunk-0") for location in result["llm_audit"]["unaudited_locations"])
+        capsys.readouterr()
+
     @pytest.mark.parametrize(
         "extra",
         [
@@ -311,18 +334,50 @@ class TestLiveLeakAudit:
 
 
 class TestAuditWorkspace:
-    def test_workspace_is_scanned_only_by_deterministic_audit(self, tmp_path):
+    async def test_workspace_is_scanned_by_both_audits(self, tmp_path, monkeypatch):
         run_dir = _write_run(tmp_path / "run")
+        (run_dir / "briefings/47018/redaction_review.json").write_text(json.dumps({"status": "reviewed"}))
+        (run_dir / "calls.jsonl").write_text(
+            json.dumps(
+                {
+                    "question_id": 47018,
+                    "qtype": "binary",
+                    "arm": "simple",
+                    "model": "haiku",
+                    "draw": 1,
+                    "status": "forecast_extracted",
+                    "prompt_sha256": "",
+                }
+            )
+            + "\n"
+        )
         before = audit_run(run_dir)
         for directory in ("briefings/47018", "sessions/47018/simple"):
             workspace_dir = run_dir / directory / "workspace"
             workspace_dir.mkdir(exist_ok=True)
             (workspace_dir / "data.txt").write_text("1 2 3 4 5\n" * 10000 + EXA_FORECAST)
         after = audit_run(run_dir)
-        assert after["llm_pass_estimate_usd"] == before["llm_pass_estimate_usd"]
-        assert after["llm_pass_estimated_calls"] == before["llm_pass_estimated_calls"]
+        assert after["llm_pass_estimate_usd"] > before["llm_pass_estimate_usd"]
+        assert after["llm_pass_estimated_calls"] > before["llm_pass_estimated_calls"]
         hits = {hit["location"] for hit in after["deterministic_findings"] if hit["unit"] == "workspace_text"}
         assert len(hits) == 2
+
+        async def review(model, keys, call):
+            content = call.messages[0]["content"]
+            leaked = EXA_FORECAST in content and "/workspace/" in call.extra["location"]
+            return SimpleNamespace(
+                pricing_error=None,
+                reply=SimpleNamespace(
+                    text=json.dumps({"leaked": leaked, "evidence": "forecast" if leaked else ""}),
+                    charged_usd=0.001,
+                    tokens=SimpleNamespace(prompt=1, completion=1),
+                ),
+            )
+
+        monkeypatch.setattr(leak_audit, "load_keys", lambda models: object())
+        monkeypatch.setattr(leak_audit, "sync_call", review)
+        audited = await leak_audit.run_llm_audit(run_dir, 1)
+        assert {finding["location"].split("#chunk-")[0] for finding in audited["findings"]} == hits
 
     async def test_later_page_of_download_survives_session_cleanup(self, tmp_path):
         run_dir = _write_run(tmp_path / "run")

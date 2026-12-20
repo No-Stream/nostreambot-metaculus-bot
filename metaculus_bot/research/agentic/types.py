@@ -42,6 +42,15 @@ class ToolOutcome(BaseModel):
     model_config = {"arbitrary_types_allowed": True}
 
 
+@dataclass(frozen=True, slots=True)
+class ToolEvent:
+    call_id: str
+    name: str
+    arguments: dict[str, Any] | str
+    status: str
+    method: str
+
+
 @dataclass(slots=True)
 class ToolSpec:
     name: str
@@ -144,6 +153,16 @@ class ResearchLoopResult:
     phase_interrupted: bool = False
 
 
+@dataclass(frozen=True, slots=True)
+class ProtocolCounters:
+    plan_nudges: int = 0
+    conclude_gate_rejections: int = 0
+    findings_rejections: int = 0
+    lint_rejections: int = 0
+    provenance_rejections: int = 0
+    findings_banked: int = 0
+
+
 @dataclass(slots=True)
 class LoopResult:
     findings_markdown: str
@@ -159,4 +178,6 @@ class LoopResult:
     initial_files: str = ""
     pre_research_forecast: dict[str, Any] | None = None
     protocol_archive: dict[str, Any] = field(default_factory=dict)
+    protocol_counters: ProtocolCounters = field(default_factory=ProtocolCounters)
+    tool_events: list[ToolEvent] = field(default_factory=list)
     raw_messages: list[dict[str, Any]] = field(default_factory=list)

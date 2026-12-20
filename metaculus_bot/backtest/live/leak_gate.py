@@ -186,14 +186,7 @@ class LeakGate:
         if ws and outcome.local_file:
             path = (ws.cwd / outcome.local_file).resolve()
             if path.is_relative_to(ws.path.resolve()) and path.is_file():
-                before = path.stat().st_size
-                path.write_text(content)
-                ws.used += path.stat().st_size - before
-        # The known-API adapter attributes the full snapshot to its first market.
-        if len(outcome.sourced_texts) == 1 and outcome.sourced_texts[0].text == outcome.content_markdown:
-            retained = [url for url in outcome.links if url not in blocked]
-            sources = [SourcedText(source_url=retained[0], text=content)] if retained else []
-            outcome = outcome.model_copy(update={"sourced_texts": sources})
+                ws.rewrite(path, content)
         return outcome.model_copy(update={"content_markdown": content})
 
     def market_rows(
@@ -292,29 +285,18 @@ class LeakGate:
                 self.drop(rule, location, f"{url}\n{text or ''}")
             else:
                 if text:
-                    self._filter_file_text(ws, path, text, location, tracked=tracked, archive=archive)
+                    self._filter_file_text(ws, path, text, location, archive=archive)
                 return True
         if name and tracked:
-            ws.discard(path)
-            url = ws.sources.pop(name)
-            if ws.latest.get(url) == name:
-                del ws.latest[url]
-            ws.dates.pop(name, None)
-            ws.content_types.pop(name, None)
-            ws.preview_errors.pop(name, None)
+            ws.remove(name)
         else:
             path.unlink()
         return False
 
-    def _filter_file_text(
-        self, ws: PythonWorkspace, path: Path, text: str, location: str, *, tracked: bool, archive: bool
-    ) -> None:
+    def _filter_file_text(self, ws: PythonWorkspace, path: Path, text: str, location: str, *, archive: bool) -> None:
         filtered = self.lines(text, location)
         if filtered != text:
-            before = path.stat().st_size
-            path.write_text(filtered)
-            if tracked:
-                ws.used += path.stat().st_size - before
+            ws.rewrite(path, filtered)
         if archive and self.log:
             directory = self.log.parent / "workspace"
             directory.mkdir(exist_ok=True)

@@ -46,7 +46,7 @@ from metaculus_bot.constants import (
     YAHOO_SQLITE_CACHE_RETRY_DELAY_S,
 )
 from metaculus_bot.research import document_text, fred_rendering, sec_edgar, ts_fetch
-from metaculus_bot.research.known_api.result import KnownApiResult
+from metaculus_bot.research.known_api.result import KnownApiResult, KnownApiSourcedText
 from metaculus_bot.research.known_api.translate import KnownApiCall
 from metaculus_bot.research.market_retrieval import generation, queries, rendering, venues
 from metaculus_bot.research.market_retrieval.http import PLATFORM_HTTP_TIMEOUT, read_json_capped
@@ -387,7 +387,13 @@ def _initialize_yahoo_timezone_cache() -> None:
     with _YAHOO_CACHE_INIT_LOCK:
         timezone_cache = yfinance_cache.get_tz_cache()
         assert timezone_cache is not None
-        timezone_cache.initialise()
+        try:
+            timezone_cache.initialise()
+        except _YAHOO_SQLITE_OPERATIONAL_ERRORS:
+            db = timezone_cache.db
+            if db is not None and not db.is_closed():
+                db.close()
+            raise
 
 
 def _yahoo_history_sync(ticker: str, *, start: date | None, end: date | None, column: str) -> KnownApiResult:
@@ -484,7 +490,7 @@ async def yahoo_history(
         result = await _bounded(_run, label=f"Yahoo {ticker}", timeout_s=deadline - loop.time())
         if result.error_type != "sqlite_cache_locked":
             break
-    status = "exhausted" if result.error_type == "sqlite_cache_locked" else "recovered"
+    status = "recovered" if result.status == "ok" else "exhausted"
     logger.warning("YAHOO_CACHE: ticker=%s status=%s error=sqlite_cache_locked", ticker, status)
     return result
 
@@ -570,12 +576,56 @@ def _render_matches(matches: list[MarketMatch], venue: str) -> KnownApiResult:
         return KnownApiResult(status="not_found", content_markdown=f"No {venue} market matched.", source_url="")
     snapshot = MarketSnapshot(matches=rows, pool_size=len(rows), forecast_time=datetime.now(tz=UTC))
     links = [row.market_url for row in rows if row.market_url]
+    content_markdown = rendering.render_snapshot(snapshot, rules_char_limit=None)
     return KnownApiResult(
         status="ok",
-        content_markdown=rendering.render_snapshot(snapshot, rules_char_limit=None),
+        content_markdown=content_markdown,
         source_url=links[0] if links else "",
         links=links,
+        sourced_texts=_snapshot_sourced_texts(rows, content_markdown),
     )
+
+
+def _snapshot_sourced_texts(matches: list[MarketMatch], content_markdown: str) -> list[KnownApiSourcedText]:
+    lines = content_markdown.splitlines()
+    table_header = next(
+        index
+        for index, line in enumerate(lines)
+        if line.startswith("|") and line.strip().strip("|").split("|")[0].strip() == "platform"
+    )
+    market_rows: list[list[str]] = []
+    current_rows: list[str] = []
+    for line in lines[table_header + 2 :]:
+        if not line.startswith("|"):
+            break
+        platform = line.strip().strip("|").split("|")[0].strip()
+        if platform != rendering.CHILD_ROW_MARKER:
+            if current_rows:
+                market_rows.append(current_rows)
+            current_rows = [line]
+        else:
+            current_rows.append(line)
+    if current_rows:
+        market_rows.append(current_rows)
+    if len(market_rows) != len(matches):
+        raise ValueError("Market snapshot rows do not match its rendered market groups")
+
+    sourced_texts = [
+        KnownApiSourcedText(source_url=match.market_url, text="\n".join(rendered_rows))
+        for match, rendered_rows in zip(matches, market_rows, strict=True)
+        if match.market_url
+    ]
+    rules_heading = "### Resolution criteria / rules"
+    rules_section = content_markdown.partition(rules_heading)[2]
+    rule_lines = [line for line in rules_section.splitlines() if line.startswith("- **")]
+    if len(rule_lines) != len(matches):
+        raise ValueError("Market snapshot rules do not match its rendered markets")
+    sourced_texts.extend(
+        KnownApiSourcedText(source_url=match.market_url, text=rule_line)
+        for match, rule_line in zip(matches, rule_lines, strict=True)
+        if match.market_url
+    )
+    return sourced_texts
 
 
 async def market_snapshot(

@@ -81,9 +81,6 @@ async def resolution_image_views(urls: list[str]) -> list[ImageView]:
     return views
 
 
-_resolution_image_views = resolution_image_views
-
-
 # Broad by design, v1's policy (targeted.py _GAP_FILL_SOFT_FAIL_EXCEPTIONS): an enrichment layer never costs the forecast.
 _GAP_FILL_V2_SOFT_FAIL_EXCEPTIONS: tuple[type[BaseException], ...] = (Exception,)
 
@@ -203,6 +200,8 @@ class GapFillResult:
     findings: str = ""
     archive_payload: dict[str, Any] | None = None
     research_loop_result: ResearchLoopResult | None = None
+    telemetry: LoopTelemetry | None = None
+    completed: bool = False
 
 
 async def run_gap_fill_v2(
@@ -261,7 +260,8 @@ async def run_gap_fill_v2(
                 resolution_source_urls=resolution_source_urls or [],
                 bin_labels=loop_inputs.bin_labels,
             )
-        report = "completed" if result.telemetry.stop_reason == "report" and result.findings_markdown else "absent"
+        completed = result.telemetry.stop_reason in {"report", "briefing_only"} and bool(result.findings_markdown)
+        report = "completed" if completed else "absent"
         for tool, errors in result.telemetry.tool_errors.items():
             for error in errors:
                 logger.warning(
@@ -293,7 +293,13 @@ async def run_gap_fill_v2(
             peer_images=result.peer_images,
             briefing=bundle_markdown,
         )
-        output = GapFillResult(result.findings_markdown, archive_payload, research_result)
+        output = GapFillResult(
+            findings=result.findings_markdown,
+            archive_payload=archive_payload,
+            research_loop_result=research_result,
+            telemetry=result.telemetry,
+            completed=completed,
+        )
         transferred = True
         return output
     except _GAP_FILL_V2_SOFT_FAIL_EXCEPTIONS as exc:

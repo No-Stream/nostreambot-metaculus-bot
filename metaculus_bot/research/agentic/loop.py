@@ -33,12 +33,6 @@ from metaculus_bot.research.agentic.protocol import (
     SimpleProtocol,
     ToolObserver,
 )
-from metaculus_bot.research.agentic.protocol import (
-    _parse_dry_run_forecast as _parse_dry_run_forecast,
-)
-from metaculus_bot.research.agentic.protocol import (
-    _summarize_dry_run as _summarize_dry_run,
-)
 from metaculus_bot.research.agentic.tools import materialize_cached_file
 from metaculus_bot.research.agentic.types import (
     CallUsage,
@@ -66,6 +60,8 @@ def _freeze_result(
         raw_messages=state.messages,
         pre_research_forecast=protocol.pre_research_forecast(),
         protocol_archive=protocol.archive(),
+        protocol_counters=protocol.counters(),
+        tool_events=list(state.tool_events),
         transcript=[
             parse_replay_message(message) if message["role"] == "assistant" else copy.deepcopy(message)
             for message in state.messages
@@ -201,8 +197,6 @@ def _finalize_loop_exit(
     elif t.error:
         t.stop_reason = "error"
     final = protocol.finalize(state)
-    if t.tool_errors and not (final.findings_markdown or t.deadline_hit or t.error) and final.interruption_note:
-        t.error = f"No report after tool failures: {t.tool_errors}"
     messages = copy.deepcopy(final.continuation_messages)
     if final.interruption_note is not None:
         note = {"role": "user", "content": final.interruption_note}

@@ -208,6 +208,63 @@ class TestFredSearch:
 
 
 class TestYahooHistory:
+    @pytest.mark.parametrize(
+        ("fetch_error", "expected_result", "expected_marker_status"),
+        [(None, "ok", "recovered"), (OSError("network failed"), "error", "exhausted")],
+    )
+    async def test_timezone_cache_lock_closes_connection_before_retry(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+        fetch_error: OSError | None,
+        expected_result: str,
+        expected_marker_status: str,
+    ):
+        class _FakeDatabase:
+            closed = True
+            close_calls = 0
+
+            def is_closed(self) -> bool:
+                return self.closed
+
+            def close(self) -> None:
+                self.closed = True
+                self.close_calls += 1
+
+        class _PoisonedTzCache:
+            def __init__(self) -> None:
+                self.db = _FakeDatabase()
+                self.initialise_calls = 0
+
+            def initialise(self) -> None:
+                self.initialise_calls += 1
+                if not self.db.is_closed():
+                    raise yfinance_cache._peewee.OperationalError("Connection already opened.")
+                self.db.closed = False
+                if self.initialise_calls == 1:
+                    raise yfinance_cache._peewee.OperationalError("database is locked")
+
+        timezone_cache = _PoisonedTzCache()
+        data = _series({"2026-09-08": 12.3})
+
+        def _fetch(spec, ceiling, **kw):
+            if fetch_error is not None:
+                raise fetch_error
+            return data
+
+        monkeypatch.setattr(backends.yfinance_cache, "get_tz_cache", lambda: timezone_cache)
+        monkeypatch.setattr(backends, "YAHOO_SQLITE_CACHE_RETRY_DELAY_S", 0)
+        monkeypatch.setattr(ts_fetch, "fetch_series", _fetch)
+        caplog.set_level(logging.WARNING, logger=backends.__name__)
+
+        result = await backends.yahoo_history(ticker="^GSPC")
+
+        assert result.status == expected_result
+        assert timezone_cache.initialise_calls == 2
+        assert timezone_cache.db.close_calls == 1
+        (event,) = _yahoo_cache_events(caplog)
+        assert event["status"] == expected_marker_status
+
     async def test_renders_a_windowed_history(self, monkeypatch: pytest.MonkeyPatch):
         data = _series({"2026-09-05": 7600.0, "2026-09-08": 7636.36})
         monkeypatch.setattr(ts_fetch, "fetch_series", lambda spec, ceiling, **kw: data)

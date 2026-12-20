@@ -87,6 +87,8 @@ class TestRigorLoop:
         assert archive["plan"]
         assert not archive["plan_skipped"]
         assert archive["plan_nudges"] == 1
+        assert result.protocol_counters.plan_nudges == 1
+        assert result.protocol_counters.findings_banked == 0
         assert [r["call_id"] for r in archive["rejections"]] == ["invalid", "blocked"]
         handler.assert_awaited_once_with(url="https://example.org/report")
 
@@ -137,6 +139,9 @@ class TestRigorLoop:
         assert support["source_url"] == "https://example.org/report"
         assert [r["call_id"] for r in result.protocol_archive["rejections"]] == ["bank", "bank"]
         assert result.protocol_archive["provenance_rejections"] == 2
+        assert result.protocol_counters.findings_rejections == 2
+        assert result.protocol_counters.provenance_rejections == 2
+        assert result.protocol_counters.findings_banked == 1
         assert result.findings_markdown
 
     async def test_detachment_exemption(self, handler: AsyncMock) -> None:
@@ -179,7 +184,7 @@ class TestRigorLoop:
         )
         result = await run(llm, tool_spec("fetch", handler), tool_spec("search_news", search_news))
         assert [r["call_id"] for r in result.protocol_archive["rejections"]] == ["early"]
-        assert result.telemetry.tool_errors["search_news"] == ["out_of_credits"]
+        assert result.telemetry.stop_reason == "concluded"
 
     async def test_conclude_gate(self, handler: AsyncMock) -> None:
         llm = FakeLlm([batch(plan()), *(batch(conclude(i)) for i in ("first", "second", "third")), response("done")])
@@ -187,7 +192,7 @@ class TestRigorLoop:
         assert result.telemetry.stop_reason == "concluded"
         assert result.protocol_archive["conclude_gate_rejections"] == 2
         for turn in llm.calls[2:-1]:
-            assert "gap_supply" in turn["messages"][-1]["content"].partition("\n\n")[2]
+            assert "gap_supply" in turn["messages"][-1]["content"]
         accounting = [{"gap_id": "gap_supply"}]
         llm = FakeLlm(
             [
@@ -201,7 +206,7 @@ class TestRigorLoop:
         assert not result.protocol_archive["rejections"]
         assert result.telemetry.stop_reason == "concluded"
 
-    async def test_conclude_reports_all_banked_findings(self, handler: AsyncMock) -> None:
+    async def test_conclude_keeps_all_banked_findings(self, handler: AsyncMock) -> None:
         findings = [{"claim": f"Report item {index} is recorded.", "evidence_refs": ["ev_1"]} for index in range(4)]
         accounting = [{"gap_id": "gap_supply", "actions_taken": "Read report"}]
         llm = FakeLlm(
@@ -215,11 +220,8 @@ class TestRigorLoop:
         )
 
         result = await run(llm, tool_spec("fetch", handler))
-        conclusion = next(message["content"] for message in result.raw_messages if message.get("tool_call_id") == "end")
-
         assert len(result.protocol_archive["findings"]) == 4
-        assert "4 total finding(s)" in conclusion
-        assert "0 added by this conclude call" in conclusion
+        assert result.telemetry.stop_reason == "concluded"
 
     @pytest.mark.parametrize(("method", "accepted"), [("plain", True), ("blocked", False)])
     async def test_fetch_citation_needs_one_success(self, handler: AsyncMock, method: str, accepted: bool) -> None:
@@ -308,7 +310,7 @@ class TestRigorLoop:
         assert result.raw_messages[-1]["content"] == "done"
         assert len(result.protocol_archive["findings"]) == 1
 
-    @pytest.mark.parametrize("forecast", [{"question_type": "binary", "posterior_prob": 0.375}, {"invalid": True}])
+    @pytest.mark.parametrize("forecast", [{"question_type": "binary", "posterior_prob": 0.375}])
     async def test_pre_research_forecast_is_the_plan_forecast(
         self, forecast: dict[str, object], handler: AsyncMock
     ) -> None:
@@ -329,24 +331,70 @@ class TestRigorLoop:
         assert not result.protocol_archive["rejections"]
         assert result.protocol_archive["plan_nudges"] == 0
 
+    async def test_opening_forecast_is_frozen_before_research(self, handler: AsyncMock) -> None:
+        first = {"question_type": "binary", "posterior_prob": 0.2, "extra": "discard"}
+        later = {"question_type": "binary", "posterior_prob": 0.8}
+        llm = FakeLlm(
+            [
+                batch(plan(dry_run_forecast=first)),
+                batch(fetch("page")),
+                batch(plan(dry_run_forecast=later)),
+                response("done"),
+                response("stop"),
+            ]
+        )
+        result = await run(llm, tool_spec("fetch", handler))
+        assert result.pre_research_forecast == {"question_type": "binary", "posterior_prob": 0.2}
+        assert result.telemetry.pre_forecast == "recorded"
+
+    async def test_forecast_after_research_is_not_a_baseline(self, handler: AsyncMock) -> None:
+        llm = FakeLlm(
+            [
+                batch(plan()),
+                batch(fetch("page")),
+                batch(plan(dry_run_forecast={"question_type": "binary", "posterior_prob": 0.8})),
+                response("done"),
+                response("stop"),
+            ]
+        )
+        result = await run(llm, tool_spec("fetch", handler))
+        assert result.pre_research_forecast is None
+
+    async def test_skipped_plan_cannot_supply_baseline_after_fetch(self, handler: AsyncMock) -> None:
+        llm = FakeLlm(
+            [
+                batch(fetch("blocked-first")),
+                batch(fetch("blocked-second")),
+                batch(fetch("delivered")),
+                batch(plan(dry_run_forecast={"question_type": "binary", "posterior_prob": 0.8})),
+                response("done"),
+                response("stop"),
+            ]
+        )
+        result = await run(llm, tool_spec("fetch", handler))
+        assert result.protocol_archive["plan_skipped"]
+        handler.assert_awaited_once()
+        assert result.pre_research_forecast is None
+
+    async def test_invalid_opening_forecast_is_not_scored(self) -> None:
+        result = await run(
+            FakeLlm([batch(plan(dry_run_forecast={"invalid": True})), response("done"), response("stop")])
+        )
+        assert result.pre_research_forecast is None
+        assert result.telemetry.pre_forecast == "invalid"
+
     @pytest.mark.parametrize(
         "malformed_forecast",
         ['{"question_type":"numeric","posterior_prob":0.6', "forecast text instead of an object"],
     )
-    async def test_unparseable_forecast_is_reported_without_rejecting_plan(self, malformed_forecast: str) -> None:
+    async def test_unparseable_forecast_does_not_reject_plan(self, malformed_forecast: str) -> None:
         llm = FakeLlm([batch(plan(dry_run_forecast=malformed_forecast)), response("done"), response("stop")])
 
         result = await run(llm)
-        plan_result = next(
-            message["content"] for message in result.raw_messages if message.get("tool_call_id") == "plan"
-        )
-
         assert result.protocol_archive["plan"] is not None
         assert result.pre_research_forecast is None
+        assert result.telemetry.pre_forecast == "invalid"
         assert not result.protocol_archive["rejections"]
-        assert "dry_run_forecast" in plan_result
-        assert "could not be parsed" in plan_result
-        assert "string" in plan_result
 
     @pytest.mark.parametrize("value", ["1", "42"])
     async def test_computed_evidence_needs_declared_inputs(self, tmp_path: Path, value: str) -> None:

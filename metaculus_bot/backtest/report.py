@@ -368,6 +368,7 @@ class RunData:
     manifest: Manifest
     rows: list[CallRow]
     metadata: dict[str, Any] = field(default_factory=dict)
+    run_dir: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -403,7 +404,9 @@ def _selected_runs(inputs: ReportInputs) -> list[RunData]:
         chosen = ids if inputs.question_ids is None else ids.intersection(inputs.question_ids)
         manifest = replace(run.manifest, questions=[q for q in run.manifest.questions if q.question_id in chosen])
         selected.append(
-            RunData(run.label, manifest, [row for row in run.rows if row.question_id in chosen], run.metadata)
+            RunData(
+                run.label, manifest, [row for row in run.rows if row.question_id in chosen], run.metadata, run.run_dir
+            )
         )
     if inputs.question_ids is not None and set(inputs.question_ids) - seen:
         raise ValueError("question selection contains ids absent from the manifests")

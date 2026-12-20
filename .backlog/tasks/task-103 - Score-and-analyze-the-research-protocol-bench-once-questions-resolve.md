@@ -15,7 +15,7 @@ ordinal: 132000
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-The Sonnet 5.5 research protocol bench (rigor vs simple arm, branch bench-bitter-vs-simple-research) has two runs awaiting resolution (~2027-01-01): scratch/backtest_runs/research_protocol_bench_sonnet_high (high effort, 25 questions, $9.19) and scratch/backtest_runs/research_protocol_bench_sonnet (medium effort, 27 questions, 46432 and 46732 confirmed leaks). Trace reads: scratch/research_harness_bench_2026-12/high_qual_*.md, sonnet_qual_*.md, sonnet_root_cause.md and the full-depth reads. Caveats: many questions were near-decided by public facts on the run date (2026-12-19), so accuracy mostly rewards fetching the resolution source; 47016 is clamped identically in both arms; a few pre-research forecasts are missing.
+The Sonnet 5.5 research protocol bench (rigor vs simple arm, branch bench-bitter-vs-simple-research) has two runs awaiting resolution (~2027-01-01): scratch/backtest_runs/research_protocol_bench_sonnet_high (high effort, 25 questions, $9.19) and scratch/backtest_runs/research_protocol_bench_sonnet (medium effort, 27 questions, 46432 and 46732 confirmed leaks). Trace reads: scratch/research_harness_bench_2026-12/high_qual_*.md, sonnet_qual_*.md, sonnet_root_cause.md and the full-depth reads. Caveats: many questions were near-decided by public facts on the run date (2026-12-19), so accuracy mostly rewards fetching the resolution source; 47016 is clamped identically in both arms; a few pre-research forecasts are missing; both runs predate the research brief that ships at this merge (commit 67a7fbf4 removed the forecasting template from the brief), so the comparison is paired but uses the earlier brief.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria

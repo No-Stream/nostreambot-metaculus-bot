@@ -1756,6 +1756,8 @@ on-disk size is the only concern, and 200 KB per record is generous headroom for
 
 ### RESEARCH_PROTOCOL_BENCH_EFFORT
 
+Prior scale receipt: saved `research_protocol_bench_sonnet` and `research_protocol_bench_sonnet_high` binary pre-to-final forecasts imply 52 and 48 hypothetical outcome-specific peer-point differences, with standard deviations 134 and 137 points respectively; both outcomes are counted because the questions are unresolved. Effect and group-offset scales are 100 points and noise scale is 150 points.
+
 The constants in this group configure the paired simple-versus-rigor research bench. The question ordering seed,
 original nowcast question and rigor gate values come from the 2026-12-18 bench plan and its Dec 11 protocol source.
 The smoke run added question 46524 to `RESEARCH_PROTOCOL_BENCH_NOWCAST_QIDS` because the live count had reached
@@ -1775,11 +1777,6 @@ Both arms use `RESEARCH_PROTOCOL_BENCH_FETCH_MIN_CHARS` for distinct fetches. Af
 whitespace, the December 19 firewall page had 106 characters and the Panama Canal menu had 74. The threshold
 of 200 kept the Summit weather observations (230 characters). Successful file downloads count even when
 the tool cannot preview them. A page-specific JSON payload for another route does not count.
-
-`RESEARCH_PROTOCOL_BENCH_BRIEFING_USD_ASSUMED` uses the mean per-question spend of production telemetry roles other
-than `forecaster:*` and `gap_fill_v2_driver`. The free `make cost_report` read on 2026-12-18 covered the 30-day
-window from 2026-11-18 through 2026-12-18 and 243 questions. Those roles totaled $61.6147, giving $0.253558436214
-per question; the constant stores $0.2536. This is an estimate from reported model spend and excludes unpriced calls.
 
 ## MODEL-ABILITY FIT: when each ensemble member was released, and whether it is a small or fast tier
 

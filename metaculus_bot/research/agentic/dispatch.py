@@ -10,14 +10,19 @@ from aiohttp import ClientError
 from httpx import HTTPError
 from pydantic import ValidationError
 
-from metaculus_bot.constants import GAP_FILL_V2_TOOL_BUDGET_LINE_RESERVE_CHARS
+from metaculus_bot.constants import (
+    ASKNEWS_OUT_OF_CREDITS_REASON,
+    GAP_FILL_V2_TOOL_BUDGET_LINE_RESERVE_CHARS,
+)
 from metaculus_bot.research.agentic.image_messages import image_reference_message, image_source_urls
 from metaculus_bot.research.agentic.loop_state import (
     _LoopState,
+    _must_conclude,
+    _remaining_s,
     _ToolCall,
     _ToolExecutionResult,
 )
-from metaculus_bot.research.agentic.types import LoopConfig, ToolOutcome, ToolSpec
+from metaculus_bot.research.agentic.types import LoopConfig, ToolEvent, ToolOutcome, ToolSpec
 
 ToolObserver = Callable[[str, dict[str, Any], ToolOutcome], None]
 
@@ -101,6 +106,7 @@ def _tool_error_result(tool_call: _ToolCall, message: str, max_result_chars: int
         tool_call_id=tool_call.id,
         tool_name=tool_call.name,
         content=format_tool_content(tool_call.name, outcome, max_result_chars),
+        outcome=outcome,
     )
 
 
@@ -167,8 +173,6 @@ async def execute_external_call(
         tool_call_id=call.id,
         tool_name=call.name,
         content=format_tool_content(call.name, outcome, limit),
-        method=outcome.method,
-        image_views=outcome.image_views,
     )
 
 
@@ -194,6 +198,30 @@ def _budget_rejected_content(tool_name: str, config: LoopConfig) -> str:
     return format_tool_content(tool_name, outcome, config.max_result_chars)
 
 
+def _count_admitted(call: _ToolCall, state: _LoopState) -> None:
+    telemetry = state.telemetry
+    telemetry.tool_calls += 1
+    counts = telemetry.per_tool_counts
+    counts[call.name] = counts.get(call.name, 0) + 1
+    key = _normalized_call_key(call)
+    if key in state.seen_tool_calls:
+        telemetry.dup_tool_calls += 1
+    state.seen_tool_calls.add(key)
+
+
+def budget_status_line(
+    state: _LoopState, config: LoopConfig, now: Callable[[], float], *, conclude_text: str, suffix: str = ""
+) -> str:
+    remaining = int(_remaining_s(state, now))
+    if _must_conclude(state, config, now):
+        return f"\n[budget: {remaining}s remaining — {conclude_text}{suffix}]"
+    return (
+        f"\n[budget: {remaining}s remaining, "
+        f"{state.telemetry.tool_calls}/{config.max_tool_calls} tool calls used, "
+        f"{state.telemetry.steps}/{config.max_steps} turns used{suffix}]"
+    )
+
+
 def _admit_tool_calls(
     tool_calls: list[_ToolCall], state: _LoopState, config: LoopConfig, *, must_conclude: bool
 ) -> list[_ToolCall]:
@@ -201,13 +229,7 @@ def _admit_tool_calls(
     for call in tool_calls:
         if must_conclude or state.telemetry.tool_calls >= config.max_tool_calls:
             break
-        state.telemetry.tool_calls += 1
-        counts = state.telemetry.per_tool_counts
-        counts[call.name] = counts.get(call.name, 0) + 1
-        key = _normalized_call_key(call)
-        if key in state.seen_tool_calls:
-            state.telemetry.dup_tool_calls += 1
-        state.seen_tool_calls.add(key)
+        _count_admitted(call, state)
         accepted.append(call)
     return accepted
 
@@ -215,8 +237,8 @@ def _admit_tool_calls(
 def _absorb_tool_results(state: _LoopState, results: Sequence[_ToolExecutionResult]) -> None:
     for result in results:
         outcome = result.outcome
-        if outcome and outcome.status in {"error", "timeout"}:
-            state.telemetry.tool_errors.setdefault(result.tool_name, []).append(outcome.error_type or outcome.status)
+        if outcome.error_type and outcome.error_type != ASKNEWS_OUT_OF_CREDITS_REASON:
+            state.telemetry.tool_errors.setdefault(result.tool_name, []).append(outcome.error_type)
         if result.method == "rendered":
             state.telemetry.rendered_fetches += 1
         for image_view in result.image_views:
@@ -233,6 +255,22 @@ def _absorb_tool_results(state: _LoopState, results: Sequence[_ToolExecutionResu
             state.image_sources_by_id.setdefault(image_view.image_id, set()).update(image_source_urls(image_view))
 
 
+def _record_tool_event(state: _LoopState, call: _ToolCall, result: _ToolExecutionResult | None = None) -> None:
+    try:
+        arguments = parse_arguments(call.arguments)
+    except (json.JSONDecodeError, ValueError):
+        arguments = call.arguments
+    state.tool_events.append(
+        ToolEvent(
+            call_id=call.id,
+            name=call.name,
+            arguments=arguments,
+            status=result.outcome.status if result else "interrupted",
+            method=result.outcome.method if result else "internal",
+        )
+    )
+
+
 def _append_tool_messages(
     calls: list[_ToolCall],
     results: dict[str, _ToolExecutionResult],
@@ -245,6 +283,7 @@ def _append_tool_messages(
     delivered = []
     for call in calls:
         result = results.get(call.id)
+        _record_tool_event(state, call, result)
         if result and result.method == "throttled":
             state.seen_tool_calls.discard(_normalized_call_key(call))
         content = result.content if result else _budget_rejected_content(call.name, config)

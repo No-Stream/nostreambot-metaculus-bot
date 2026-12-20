@@ -40,7 +40,6 @@ from metaculus_bot.credit_telemetry import (
     llm_call_metadata,
     log_role_spend,
     log_run_summary,
-    owner_call_counts,
     owner_spend_usd,
     plain_llm_key_alias,
     record_llm_call_spend,
@@ -540,7 +539,6 @@ class TestRoleSpendTracker:
             spend_owner.reset(token)
         await drain_litellm_callbacks()
 
-        assert owner_call_counts("42:briefing") == {"parser": 1}
         (row,) = role_spend_rows()
         # The mock body carries token counts but no OpenRouter usage.cost: counted, dollars unknown, never a zero.
         assert (row.role, row.key_alias, row.calls, row.costed_calls, row.usd) == (
@@ -572,8 +570,6 @@ class TestRoleSpendTracker:
         await drain_litellm_callbacks()
         assert owner_spend_usd("42:simple") == 0.25
         assert owner_spend_usd("42:rigor") == 0.5
-        for arm in ("simple", "rigor"):
-            assert owner_call_counts(f"42:{arm}") == {"digest": 1}
         (row,) = role_spend_rows()
         assert (row.calls, row.charged_usd) == (2, 0.75)
 
@@ -596,7 +592,6 @@ class TestRoleSpendTracker:
         finally:
             spend_owner.reset(token)
         assert owner_spend_usd("42:rigor") == 0.75
-        assert owner_call_counts("42:rigor") == {"digest": 1}
 
     async def test_drain_is_bounded_and_a_no_op_with_no_pending_callbacks(self) -> None:
         """cli.main's finally must never stall on telemetry; with nothing queued this returns

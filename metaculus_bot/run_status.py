@@ -14,13 +14,16 @@ import re
 import threading
 from collections import Counter
 from pathlib import Path
-from typing import Literal, NotRequired, TypedDict
+from typing import TYPE_CHECKING, Literal, NotRequired, TypedDict
 
 from requests import Timeout as RequestsTimeout
 
 from metaculus_bot.degradation_counters import DegradationSnapshot
 from metaculus_bot.http_status import http_status_from_exception, iter_cause_chain
 from metaculus_bot.research.provider_diagnostics import is_lost_source
+
+if TYPE_CHECKING:
+    from metaculus_bot.research.agentic.types import LoopTelemetry
 
 logger = logging.getLogger(__name__)
 
@@ -158,11 +161,19 @@ GAP_FILL_ERRORS = {
     "OperationalError",
     "OSError",
     "FileNotFoundError",
+    "ValidationError",
     "RuntimeError",
     "ValueError",
     "TypeError",
     "KeyError",
     "HTTPStatusError",
+    "ClientError",
+    "ClientConnectorError",
+    "ClientOSError",
+    "ClientResponseError",
+    "ClientPayloadError",
+    "ServerDisconnectedError",
+    "ServerTimeoutError",
 }
 STATUS_DROP_CAUSES: frozenset[str] = frozenset(
     {
@@ -447,19 +458,18 @@ class RunStatus:
         with self._lock:
             self._failures[signature] += affected
 
-    def record_gap_fill(self, question_id: int | None, telemetry: dict, *, completed: bool, errors: int) -> None:
+    def record_gap_fill(
+        self,
+        question_id: int | None,
+        telemetry: LoopTelemetry | None,
+        *,
+        completed: bool,
+        errors: int,
+    ) -> None:
         """Keep one cause per question, including non-alerting tool failures."""
-        failures = telemetry.get("tool_errors", {})
+        failures = telemetry.tool_errors if telemetry is not None else {}
         if not failures and not errors:
             return
-        # Before tool-level telemetry, the loop stored the exception repr and admitted tool counts.
-        if (
-            "tool_errors" not in telemetry
-            and telemetry.get("error")
-            in ("OperationalError('database is locked')", "OperationalError('database table is locked')")
-            and telemetry.get("per_tool_counts", {}).get("yahoo_history")
-        ):
-            failures = {"yahoo_history": ["sqlite_cache_locked"]}
         tool_errors: dict[str, list[str]] = {}
         for tool, reasons in failures.items():
             safe_tool = tool if tool in GAP_FILL_TOOLS else "unknown"
@@ -467,7 +477,7 @@ class RunStatus:
                 safe_reason = reason if reason in GAP_FILL_ERRORS else "unknown"
                 tool_errors.setdefault(safe_tool, []).append(safe_reason)
         error_type = "gap_fill_degraded" if completed else "gap_fill_aborted"
-        if completed and failures:
+        if not completed and failures:
             error_type = "gap_fill_tool_failure"
         with self._lock:
             self._gap_fill.append(
@@ -490,12 +500,6 @@ class RunStatus:
             component="aggregation",
             error_type="aggregation_failure",
         )
-        with self._lock:
-            recorded = sum(item["affected"] for item in self._gap_fill if item["unit"] == "alerts")
-        if snapshot.gap_fill_v2_errors > recorded:
-            self._record_snapshot_cause(
-                snapshot.gap_fill_v2_errors - recorded, component="gap_fill_v2", error_type="gap_fill_degraded"
-            )
         self._record_snapshot_cause(
             snapshot.provider_degradation,
             component="provider_health",

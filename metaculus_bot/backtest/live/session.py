@@ -18,7 +18,7 @@ from metaculus_bot.backtest.experiment import LiveExperiment
 from metaculus_bot.backtest.experiments.research_protocol import PRE_SUFFIX, protocol_for, system_prompt_for
 from metaculus_bot.backtest.live.briefing import BriefingSnapshot, arm_workspace
 from metaculus_bot.backtest.live.leak_gate import LeakGate
-from metaculus_bot.backtest.live.trace import ContinuationFailure, QuestionSpendCap, Trace, question_spend
+from metaculus_bot.backtest.live.trace import ContinuationFailure, QuestionSpendCap, Trace, spend_cap_rejections
 from metaculus_bot.backtest.live.usage import session_usage
 from metaculus_bot.backtest.manifest import _question_type
 from metaculus_bot.backtest.models import model_by_label
@@ -103,6 +103,8 @@ async def _forecast(
     question: SupportedQuestion, result: LoopResult, trace: Trace, gate: LeakGate
 ) -> tuple[str | None, str | None]:
     if result.telemetry.error:
+        if result.telemetry.error == repr(QuestionSpendCap("question_spend_cap")):
+            return None, "question_spend_cap"
         return None, result.telemetry.error
     if result.telemetry.refusal:
         return None, "refusal"
@@ -148,26 +150,30 @@ async def _row(
         error=error,
         extra=snapshot.flags(),
     )
-    spend = question_spend.get()
-    if text is not None and (spend is None or not spend.exhausted):
-        try:
-            extracted = await extract_reply(question, text, parser, model_name=model_by_label(label).slug)
-        except QuestionSpendCap as exc:
-            row.error = str(exc)
-        except ValueExtractionError as exc:
-            row.status, row.error = "extraction_failed", str(exc)
-        except UnitMismatchError as exc:
-            row.status, row.error = "unit_mismatch", str(exc)
-        except ValueError as exc:
-            row.status, row.error = "build_failed", str(exc)
-        else:
-            row.status = STATUS_FORECAST_EXTRACTED
-            row.forecast = extracted.cdf if extracted.cdf is not None else extracted.forecast
-            row.rung, row.block_present = extracted.rung, extracted.block_present
-            row.stated_percentiles = extracted.stated_percentiles
-        await drain_litellm_callbacks()
-    if spend is not None and spend.exhausted:
-        row.status, row.error, row.forecast = STATUS_SESSION_FAILED, "question_spend_cap", None
+    rejections: list[None] = []
+    token = spend_cap_rejections.set(rejections)
+    try:
+        if text is not None:
+            try:
+                extracted = await extract_reply(question, text, parser, model_name=model_by_label(label).slug)
+            except QuestionSpendCap as exc:
+                row.error = str(exc)
+            except ValueExtractionError as exc:
+                row.status, row.error = "extraction_failed", str(exc)
+            except UnitMismatchError as exc:
+                row.status, row.error = "unit_mismatch", str(exc)
+            except ValueError as exc:
+                row.status, row.error = "build_failed", str(exc)
+            else:
+                row.status = STATUS_FORECAST_EXTRACTED
+                row.forecast = extracted.cdf if extracted.cdf is not None else extracted.forecast
+                row.rung, row.block_present = extracted.rung, extracted.block_present
+                row.stated_percentiles = extracted.stated_percentiles
+            await drain_litellm_callbacks()
+            if row.status != STATUS_FORECAST_EXTRACTED and rejections:
+                row.status, row.error = STATUS_SESSION_FAILED, "question_spend_cap"
+    finally:
+        spend_cap_rejections.reset(token)
     row.extra["failure_cause"] = row.error
     return row
 
@@ -271,7 +277,7 @@ async def _extract_rows(
 
 def _summarize(final: CallRow, result: LoopResult, trace: Trace, paid: int, *, effort: str) -> None:
     telemetry = result.telemetry
-    archive = result.protocol_archive
+    counters = result.protocol_counters
     final.extra.update(
         effort=effort,
         stop_reason=telemetry.stop_reason,
@@ -282,12 +288,12 @@ def _summarize(final: CallRow, result: LoopResult, trace: Trace, paid: int, *, e
         distinct_fetch_urls=sorted(trace.fetched),
         cache_hits=trace.cache_hits,
         paid_document_reads=paid,
-        plan_rejections=archive.get("plan_nudges", 0),
-        conclude_rejections=archive.get("conclude_gate_rejections", 0),
-        findings_rejections=sum(r["tool"] == "record_findings" for r in archive.get("rejections", [])),
-        lint_rejections=archive.get("lint_rejections", 0),
-        provenance_rejections=archive.get("provenance_rejections", 0),
-        findings_banked=len(archive.get("findings", [])),
+        plan_rejections=counters.plan_nudges,
+        conclude_rejections=counters.conclude_gate_rejections,
+        findings_rejections=counters.findings_rejections,
+        lint_rejections=counters.lint_rejections,
+        provenance_rejections=counters.provenance_rejections,
+        findings_banked=counters.findings_banked,
         spend_by_role=dict(trace.spend),
         unpriced_calls={
             "exa": telemetry.per_tool_counts.get("search_web", 0),

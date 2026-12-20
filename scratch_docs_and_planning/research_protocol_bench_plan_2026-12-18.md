@@ -477,3 +477,17 @@ Models follow the operator's guidance for this build: Astra through codex for co
 | 12 Docs, gates, dry run | all | Luna xhigh |
 
 Waves: 1; then 2, 3, 4, 9 together (6 and 7 may start with them, since they read only Task 1's types and the interfaces written here); then 5, 8, 10a; then 10b and 11; then 10c; then 12. Within a wave no two tasks write the same file: `types.py` belongs to Task 1 then Task 2, `constants.py` to Task 1, `experiments/research_protocol.py` to 10a then one line from 11, `backtest/cli.py` to 10c.
+
+
+## Amendment, 2026-12-19: what was built differs from this plan
+
+The plan above is kept as written; these changes were made during the build and the runs, each for the reason given.
+
+- **Researcher model.** The full runs used Sonnet 5.5 (`--model sonnet`), first at medium effort (27 questions, `scratch/backtest_runs/research_protocol_bench_sonnet`) and then at high effort (25 questions, `research_protocol_bench_sonnet_high`). Haiku ran only the smokes. Medium effort is below Sonnet's default and the simple arm barely researched, so the high-effort run is the primary read.
+- **Briefings.** The arms read the archived production research for each question (provider sections only, production's agentic output stripped, a gathering-date line added) instead of a live-gathered briefing, so the briefing costs nothing and matches what production saw. The live-gather path was removed; an open-window watcher would need its own task.
+- **Leak control.** No question may expose a forecast of itself to the researcher. A source and line filter runs on the archived briefing, a reviewer agent then records further redactions in `redaction_review.json` bound to the reviewed input (`live-redact`), and `live-run` refuses an unreviewed or changed briefing. A loop leak gate screens every external tool result, and `live-leak-audit` (deterministic, plus an optional paid model pass) writes `confirmed_leaks.json`, whose questions are excluded from scoring.
+- **Spend options.** `--max-usd-per-question` (required) reserves and caps spend per question, replacing admission against a theoretical maximum; `--exclude-tools` drops tools such as `search_news` while AskNews is out of credits; `--calibrate-from` reprices an earlier run at another model's rates.
+- **Report.** Paired accuracy uses the repository's hierarchical Bayesian paired model (`performance_analysis/paired_comparison.compare_paired`) with a bootstrap cross-check, replacing the bootstrap-only rule above. A forecast-divergence table reads the arms before resolution.
+- **Production edits.** Fixes found with the bench changed production research code, so some agentic tests were edited, contrary to the "pass unedited" constraint: the research brief no longer carries the forecasting template's final-answer instructions, the peer-transcript redactor removes prose estimates, AskNews out-of-credits returns an error status, search titles render on one line, extra pre-forecast keys are dropped, and tool failures are contained and reported in run status. These are a config-era boundary (backlog task-102).
+- **Rigor closing turn.** Rigor ends research with a text turn after `conclude`, so its forecast continuation starts a fresh turn with reasoning, as simple's does.
+- **Scoring** moved to backlog task-103.

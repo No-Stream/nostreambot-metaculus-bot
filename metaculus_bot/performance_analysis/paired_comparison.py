@@ -143,7 +143,14 @@ def resolve_group_weights(data: PairedData, group_weights: Mapping[str, float] |
     return {group: weight / total for group, weight in scaled.items()}
 
 
-def build_model(data: PairedData, *, likelihood: Likelihood, effect_prior_sd: float = EFFECT_PRIOR_SD) -> pm.Model:
+def build_model(
+    data: PairedData,
+    *,
+    likelihood: Likelihood,
+    effect_prior_sd: float = EFFECT_PRIOR_SD,
+    noise_prior_sd: float = NOISE_SCALE_PRIOR_SD,
+    offset_prior_sd: float = OFFSET_SCALE_PRIOR_SD,
+) -> pm.Model:
     if likelihood not in ("student_t", "normal"):
         raise ValueError(f"unknown likelihood: {likelihood}")
     coords: dict[str, tuple[str, ...]] = {
@@ -164,13 +171,15 @@ def build_model(data: PairedData, *, likelihood: Likelihood, effect_prior_sd: fl
     with pm.Model(coords=coords) as model:
         effect = pm.Normal("effect", 0, effect_prior_sd)
         scales = _offset_scales(
-            include_cluster=offset_indices["cluster"] is not None, include_unit=offset_indices["unit"] is not None
+            include_cluster=offset_indices["cluster"] is not None,
+            include_unit=offset_indices["unit"] is not None,
+            prior_sd=offset_prior_sd,
         )
         mu: Any = effect
         for name, index in offset_indices.items():
             if index is None:
                 continue
-            tau = scales[name] if name in scales else pm.HalfNormal(f"tau_{name}", OFFSET_SCALE_PRIOR_SD)
+            tau = scales[name] if name in scales else pm.HalfNormal(f"tau_{name}", offset_prior_sd)
             dimension = f"{name}_level"
             # Center member offsets so the effect is the equal-weight mean across models.
             standardized = (
@@ -180,7 +189,7 @@ def build_model(data: PairedData, *, likelihood: Likelihood, effect_prior_sd: fl
             )
             offset = pm.Deterministic(name, tau * standardized, dims=dimension)
             mu = mu + cast(Any, offset)[index]
-        sigma = pm.HalfNormal("sigma", NOISE_SCALE_PRIOR_SD)
+        sigma = pm.HalfNormal("sigma", noise_prior_sd)
         if likelihood == "student_t":
             nu = pm.Deterministic("nu", STUDENT_T_NU_FLOOR + pm.Gamma("nu_above_floor", 2, 0.1))
             pm.StudentT("difference", nu=nu, mu=mu, sigma=sigma, observed=data.differences, dims="observation")
@@ -189,16 +198,18 @@ def build_model(data: PairedData, *, likelihood: Likelihood, effect_prior_sd: fl
     return model
 
 
-def _offset_scales(*, include_cluster: bool, include_unit: bool) -> dict[str, Any]:
+def _offset_scales(
+    *, include_cluster: bool, include_unit: bool, prior_sd: float = OFFSET_SCALE_PRIOR_SD
+) -> dict[str, Any]:
     """Sample event and question scales jointly when both effects are present.
 
     The combined scale and share describe standardized scales before applying their separate prior widths.
     """
     if not (include_cluster and include_unit):
         names = [name for name, included in (("cluster", include_cluster), ("unit", include_unit)) if included]
-        return {name: pm.HalfNormal(f"tau_{name}", OFFSET_SCALE_PRIOR_SD) for name in names}
+        return {name: pm.HalfNormal(f"tau_{name}", prior_sd) for name in names}
     chi_squared = pm.math.as_tensor(pm.ChiSquared("combined_scale_chi_squared", 2))
-    combined = pm.Deterministic("tau_combined", OFFSET_SCALE_PRIOR_SD * chi_squared**0.5)
+    combined = pm.Deterministic("tau_combined", prior_sd * chi_squared**0.5)
     event_share = pm.Beta("standardized_event_variance_share", 1, 1)
     return {
         "cluster": pm.Deterministic("tau_cluster", cast(Any, combined) * event_share**0.5),
@@ -221,8 +232,16 @@ def fit_model(
     chains: int,
     seed: int,
     effect_prior_sd: float = EFFECT_PRIOR_SD,
+    noise_prior_sd: float = NOISE_SCALE_PRIOR_SD,
+    offset_prior_sd: float = OFFSET_SCALE_PRIOR_SD,
 ) -> Any:
-    model = build_model(data, likelihood=likelihood, effect_prior_sd=effect_prior_sd)
+    model = build_model(
+        data,
+        likelihood=likelihood,
+        effect_prior_sd=effect_prior_sd,
+        noise_prior_sd=noise_prior_sd,
+        offset_prior_sd=offset_prior_sd,
+    )
     with model:
         return pm.sample(
             draws=draws,
@@ -483,12 +502,25 @@ def compare_paired(
     thresholds: Sequence[float] = (2.0,),
     group_weights: Mapping[str, float] | None = None,
     allow_diagnostics_warnings: bool = False,
+    effect_prior_sd: float = EFFECT_PRIOR_SD,
+    noise_prior_sd: float = NOISE_SCALE_PRIOR_SD,
+    offset_prior_sd: float = OFFSET_SCALE_PRIOR_SD,
 ) -> dict[str, Any]:
     data = prepare_paired_data(rows)
     resolved_weights = resolve_group_weights(data, group_weights)
     student_t = summarize_fit(
         data,
-        fit_model(data, likelihood="student_t", draws=draws, tune=tune, chains=chains, seed=seed),
+        fit_model(
+            data,
+            likelihood="student_t",
+            draws=draws,
+            tune=tune,
+            chains=chains,
+            seed=seed,
+            effect_prior_sd=effect_prior_sd,
+            noise_prior_sd=noise_prior_sd,
+            offset_prior_sd=offset_prior_sd,
+        ),
         likelihood="student_t",
         group_weights=resolved_weights,
         thresholds=thresholds,
@@ -496,7 +528,17 @@ def compare_paired(
     )
     normal = summarize_fit(
         data,
-        fit_model(data, likelihood="normal", draws=draws, tune=tune, chains=chains, seed=seed + 1),
+        fit_model(
+            data,
+            likelihood="normal",
+            draws=draws,
+            tune=tune,
+            chains=chains,
+            seed=seed + 1,
+            effect_prior_sd=effect_prior_sd,
+            noise_prior_sd=noise_prior_sd,
+            offset_prior_sd=offset_prior_sd,
+        ),
         likelihood="normal",
         group_weights=resolved_weights,
         thresholds=thresholds,
