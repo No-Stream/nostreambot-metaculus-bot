@@ -20,6 +20,11 @@ Last verified against the code on 2026-09-04.
 
 ## Roster-change history
 
+**2026-12-20 (Gemini Helium research and the research brief, `fall_helium_research_brief` sub-era from merge `4538131` at 2026-12-20T05:53:00Z):**
+Gemini grounded search and the url_context reader move from gemini-4-hydrogen to gemini-helium. The same merge removes the
+forecasting template from the research brief, redacts the researcher's prose estimates from the peer transcript, keeps its
+outcome simulation in the private forecast turn, and contains tool failures inside the loop. Backlog task-102 lists every change.
+
 **2026-12-03 (agent forecaster, `agent_forecaster` sub-era from merge `2f50b5b` at 2026-12-06T01:56:19Z):** Opus 5.5 drives
 one research loop and continues to forecast; Astra 6.2 and Sol 6.1 at high read its
 transcript. Mantic normally uses the Opus agent alone. Binary and multiple choice use the

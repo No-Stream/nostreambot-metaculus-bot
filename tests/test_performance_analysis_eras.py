@@ -33,6 +33,7 @@ from metaculus_bot.performance_analysis.eras import (
     FALL_GEMINI4_HYDROGEN_MERGED_AT,
     FALL_GPT6_OPUS55_MERGED_AT,
     FALL_GPT61_SOL_MERGED_AT,
+    FALL_HELIUM_RESEARCH_BRIEF_MERGED_AT,
     FALL_MARKET_METADATA_MERGED_AT,
     FALL_TARGET_MERGED_AT,
     FALL_TERRA_RESEARCH_MERGED_AT,
@@ -76,6 +77,7 @@ BOUNDARY_MERGES: tuple[tuple[str, str, datetime], ...] = (
     ("79c1d7a", "FALL_GEMINI4_ARGON_RETURN_MERGED_AT", FALL_GEMINI4_ARGON_RETURN_MERGED_AT),
     ("87590c8", "FALL_FOUR_MEMBER_MERGED_AT", FALL_FOUR_MEMBER_MERGED_AT),
     ("219bb4d", "ASTRA_63_MERGED_AT", ASTRA_63_MERGED_AT),
+    ("4538131", "FALL_HELIUM_RESEARCH_BRIEF_MERGED_AT", FALL_HELIUM_RESEARCH_BRIEF_MERGED_AT),
     ("2f50b5b", "AGENT_FORECASTER_MERGED_AT", AGENT_FORECASTER_MERGED_AT),
 )
 
@@ -234,6 +236,9 @@ class TestSuberaTags:
             ("2026-11-25T06:47:15Z", "triple_fall_config", "fall_four_member"),
             ("2026-12-06T01:56:18Z", "triple_fall_config", "fall_four_member"),
             ("2026-12-06T01:56:19Z", "triple_agent_forecaster", "agent_forecaster"),
+            ("2026-12-12T05:27:51Z", "triple_agent_forecaster", "astra_63"),
+            ("2026-12-20T05:52:59Z", "triple_agent_forecaster", "astra_63"),
+            ("2026-12-20T05:53:00Z", "triple_agent_forecaster", "fall_helium_research_brief"),
         ],
     )
     def test_subera_at_literal_instants(self, created_at: str, coarse: str, fine: str):
