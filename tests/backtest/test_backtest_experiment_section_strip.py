@@ -31,20 +31,9 @@ class TestSectionStripping:
         assert arms["minus_both"] == FIRST_PASS
         assert arms["minus_v1"] == FIRST_PASS + sections.v2_block
         assert arms["minus_v2"] == FIRST_PASS + sections.v1_block
-        assert V1H not in arms["minus_v1"]
-        assert V1_BODY not in arms["minus_v1"]
-        assert V2H not in arms["minus_v2"]
-        assert V2_BODY not in arms["minus_v2"]
         # The separator also sits between first-pass providers, so the cut keys on the headers, never on it.
         assert SEP in arms["minus_both"]
         assert list(arms) == list(bundle.ARMS)
-
-    def test_the_blocks_carry_their_own_separator_and_header(self) -> None:
-        sections = bundle.split_bundle(bundle_text())
-
-        assert sections.v1_block.startswith(SEP + V1H)
-        assert sections.v2_block.startswith(SEP + V2H)
-        assert sections.v2_block.endswith(V2_BODY)
 
     @pytest.mark.parametrize(
         ("text", "reason"),

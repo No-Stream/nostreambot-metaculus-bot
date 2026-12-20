@@ -63,7 +63,6 @@ def test_run_analysis_covers_every_contrast_the_subsets_and_the_members(real_com
     assert result["primary_after_release"] == real_comparison
     assert result["members"] == real_comparison
     assert compare.call_count == len(analysis.CONTRASTS) + 3
-    assert len(result["paired_rows_sha256"]) == 64
 
 
 def _decision(

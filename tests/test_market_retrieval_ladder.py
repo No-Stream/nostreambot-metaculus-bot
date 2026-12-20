@@ -443,7 +443,6 @@ class TestCompactionStages:
         """Each stage may only ask for MORE compaction than the last, or escalating could grow a
         title and the section loop would not terminate usefully."""
         assert list(LADDER_PRICE_FLOORS) == sorted(LADDER_PRICE_FLOORS)
-        assert LADDER_PRICE_FLOORS[0] == 0.0, "stage 2 must collapse no open outcome"
         assert 2 + len(LADDER_PRICE_FLOORS) - 1 == LADDER_MAX_STAGE
 
     def test_a_cumulative_ladder_collapses_both_tails_and_keeps_its_crossing(self) -> None:

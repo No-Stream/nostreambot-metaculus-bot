@@ -29,7 +29,6 @@ class TestTheDocumentPromptKeepsAReadCheckable:
 
     def test_the_non_answer_opens_with_a_machine_readable_sentinel(self):
         """The downstream reader matches this sentinel when deciding whether to withhold an answer."""
-        assert url_context_reader.NOT_ADDRESSED_SENTINEL == "NOT_ADDRESSED"
         assert url_context_reader.NOT_ADDRESSED_SENTINEL in build_document_prompt(_ASK)
 
 

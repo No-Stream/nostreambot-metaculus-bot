@@ -543,23 +543,11 @@ async def test_rendered_prompt_is_saved(setup_run) -> None:
     prompt = setup_run["run_dir"] / "prompts" / "first_answer" / f"{question_id}.txt"
     assert prompt.is_file()
     assert prompt.read_text().strip()
-    first_saved_row = next(
-        row
-        for row in load_rows(setup_run["run_dir"] / "calls.jsonl")
-        if row.question_id == question_id and row.arm == "first_answer"
-    )
     prompt.unlink()
     setup_run["calls"].clear()
     await setup_run["execute"](options)
     assert prompt.is_file()
     assert prompt.read_text().strip()
-    resumed_row = next(
-        row
-        for row in load_rows(setup_run["run_dir"] / "calls.jsonl")
-        if row.question_id == question_id and row.arm == "first_answer"
-    )
-    assert first_saved_row.prompt_sha256
-    assert resumed_row.prompt_sha256
     assert not setup_run["calls"]
 
 

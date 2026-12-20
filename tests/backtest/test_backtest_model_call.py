@@ -22,7 +22,6 @@ from metaculus_bot.constants import (
 )
 
 PROMPT = "Forecast prompt with exact bytes.\n"
-CACHED_PREFIX = "Forecast prompt with exact bytes."
 UPDATE = "First answer and peer context."
 
 
@@ -103,9 +102,11 @@ async def call_stub(
 async def test_first_call_body_is_one_block_with_the_breakpoint(openrouter_stub: OpenRouterStub) -> None:
     await call_stub(openrouter_stub, CHEAP_MODELS[0], request.first_messages(PROMPT))
     body, _ = openrouter_stub.requests[0]
-    assert body["messages"][0]["content"] == [
-        {"type": "text", "text": CACHED_PREFIX, "cache_control": {"type": "ephemeral"}}
-    ]
+    content = body["messages"][0]["content"]
+    assert len(content) == 1
+    assert content[0]["type"] == "text"
+    assert content[0]["text"] == PROMPT.rstrip()
+    assert content[0]["cache_control"] == {"type": "ephemeral"}
 
 
 @pytest.mark.asyncio
@@ -115,7 +116,7 @@ async def test_update_body_keeps_the_breakpoint_on_the_first_block_only(
 ) -> None:
     await call_stub(openrouter_stub, model, request.update_messages(PROMPT, UPDATE))
     message = openrouter_stub.requests[0][0]["messages"][0]
-    assert message["content"][0]["text"] == CACHED_PREFIX
+    assert message["content"][0]["text"] == PROMPT.rstrip()
     assert message["content"][0]["cache_control"] == {"type": "ephemeral"}
     assert message["content"][1]["text"] == UPDATE
     assert "cache_control" not in message["content"][1]
@@ -126,7 +127,10 @@ async def test_update_body_keeps_the_breakpoint_on_the_first_block_only(
 async def test_the_deepseek_body_carries_no_marker(openrouter_stub: OpenRouterStub) -> None:
     await call_stub(openrouter_stub, CHEAP_MODELS[1], request.first_messages(PROMPT))
     content = openrouter_stub.requests[0][0]["messages"][0]["content"]
-    assert content == [{"type": "text", "text": CACHED_PREFIX}]
+    assert len(content) == 1
+    assert content[0]["type"] == "text"
+    assert content[0]["text"] == PROMPT.rstrip()
+    assert "cache_control" not in content[0]
 
 
 @pytest.mark.asyncio

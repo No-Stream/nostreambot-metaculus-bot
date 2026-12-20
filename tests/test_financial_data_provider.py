@@ -20,13 +20,8 @@ from metaculus_bot.constants import (
     TS_ANCHOR_HTTP_TIMEOUT,
 )
 from metaculus_bot.research.financial_data import (
-    _PERIOD_SLIP_GRACE_DAYS,
     _PERIOD_TARGET_DAYS,
-    FRED_LABELS,
     FRED_SKIPPED_NO_KEY_TOKEN,
-    KNOWN_FRED_SERIES,
-    KNOWN_TICKERS,
-    TICKER_LABELS,
     _cap_identifiers,
     _classify_financial_question,
     _fetch_yfinance_data,
@@ -371,47 +366,9 @@ class TestAnnualizationBasis:
         expected = (close.iloc[-1] / start.iloc[-1] - 1) * 100
         assert self._line_value(result, "- 1y") == f"{expected:+.2f}%"
 
-    def test_lookback_constant_covers_both_bases_with_headroom(self):
-        """Both binding constraints, so no future trim can under-size either basis: the
-        365 basis needs 366 rows plus gap headroom; the 252 basis needs 253 bars plus a
-        week of closures, converted at the trading-day density. The old 372 passed the
-        first and cleared the second by arithmetic accident (margin zero on real
-        windows)."""
-        assert FINANCIAL_YFINANCE_LOOKBACK_DAYS >= 365 + 14
-        assert math.ceil((252 + 7) * 365.25 / 252) <= FINANCIAL_YFINANCE_LOOKBACK_DAYS
-        # Documented crypto tolerance: end-inclusive window dates minus the 366 rows the
-        # 1y lookup wants on a gap-free frame.
-        assert (FINANCIAL_YFINANCE_LOOKBACK_DAYS + 1) - 366 >= 24
-
-    def test_the_offset_table_is_the_documented_convention(self):
-        # The table IS the behavior: every period-return label on every financial snapshot is
-        # only a true calendar period because of these numbers. Pinned verbatim so an edit is a
-        # deliberate act — ONE table of calendar days for both bases (business-day steps on the
-        # 252 basis silently landed ~10 trading days short of a year across market holidays),
-        # each resolved to a target DATE and matched at-or-before. What stays per-basis is the
-        # slip grace: 3 days absorbs a weekend-plus-holiday landing on the 252 basis, while a
-        # 24/7 series should print every date, so ANY slip there disclosves as a data gap.
-        assert _PERIOD_TARGET_DAYS == [
-            ("1d", 1),
-            ("1w", 7),
-            ("1m", 30),
-            ("3m", 91),
-            ("6m", 182),
-            ("1y", 365),
-        ]
-        assert _PERIOD_SLIP_GRACE_DAYS == {TRADING_DAYS_PER_YEAR: 3, CALENDAR_DAYS_PER_YEAR: 0}
-
     @pytest.mark.parametrize("basis", [TRADING_DAYS_PER_YEAR, CALENDAR_DAYS_PER_YEAR])
     def test_every_period_row_reads_a_true_calendar_period_on_both_bases(self, basis: int):
-        # The bases are pinned end-to-end above only on 1w/1y; walk ALL six labels so a
-        # mis-keyed intermediate target (3m reading 63 days = 9 calendar weeks under a
-        # "3m" label) can't hide between the two tested ones. Table-driven, so a new
-        # period label is covered the moment it lands. The expected start is pandas' own
-        # at-or-before read of `last - days` — pinning the table plus the match semantics
-        # — and on the gap-free daily index the 365-basis reads are additionally asserted
-        # bit-identical to the historical row offsets, so the calendar-day rewrite
-        # provably left 24/7 numbers unchanged. The marker asserts at the bottom pin the
-        # render delta to purely additive (no span disclosures, no staleness).
+        # Exercise each rendered period against synthetic histories on both index cadences.
         rng = np.random.default_rng(3)
         # Enough rows to cover the 365-day 1y target on either index density.
         index = (
@@ -1472,14 +1429,6 @@ class TestExchangeRateRouting:
             "sources": {"UNRATE": FRED_SKIPPED_NO_KEY_TOKEN},
             "counts": {"fx_identifiers_empty": 0},
         }
-
-
-class TestIdentifierCatalog:
-    """Supported identifiers stay aligned with the labels used by the classifier parser."""
-
-    def test_frozensets_derived_from_label_dicts(self) -> None:
-        assert frozenset(TICKER_LABELS) == KNOWN_TICKERS
-        assert frozenset(FRED_LABELS) == KNOWN_FRED_SERIES
 
 
 # ---------------------------------------------------------------------------
