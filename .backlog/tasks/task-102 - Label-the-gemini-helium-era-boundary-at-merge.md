@@ -18,6 +18,7 @@ The Gemini research and reader models moved from gemini-4-hydrogen to gemini-hel
 - Gemini research and reader models on gemini-helium.
 - The research brief no longer carries the forecasting template or its final-answer instructions; it lists the private tool's fields. Pre-research estimates change elicitation here.
 - The peer-transcript redactor removes the researcher's prose estimates.
+- The brief sends any simulation of the final outcome to the private continuation.
 - AskNews out of credits returns an error status; search titles render on one line; extra pre-forecast keys are dropped.
 - Tool failures are contained in the loop and reported in run status.
 eras.py needs the merge-to-main committer timestamp and SHA, so add the boundary right after the branch merges.

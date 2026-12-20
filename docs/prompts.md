@@ -660,4 +660,7 @@ The researcher gives its final forecast in a separate continuation. The brief li
 tool's question-specific fields without a sample answer and carries the shared evidence rules; only
 the continuation shows the full forecasting template. The brief leaves out the template's
 final-answer instructions because, when it carried them, the researcher wrote its forecast into the
-shared report in every bench session.
+shared report in every bench session. The brief also sends any simulation of the final outcome to
+the private continuation, which keeps `run_python`: in the first live probe of this brief (q47018,
+2026-12-20) the researcher printed its outcome quantiles in public Python and matched its private
+forecast to them, so peers saw its forecast.
