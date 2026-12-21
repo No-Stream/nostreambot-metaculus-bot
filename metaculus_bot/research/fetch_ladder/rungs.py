@@ -1124,8 +1124,8 @@ async def _url_context_rung(
     Zero successful retrievals DISCARDS the text and reports ``ungrounded``. Gemini answers
     fluently out of parametric memory when every retrieval failed, and this section is captioned
     primary grading evidence, so a fluent unsourced answer here is the Q38195 failure with a
-    forecaster-facing blast radius. That is the same floor ``gemini_search`` and v2's
-    ``read_document`` apply, for the same reason.
+    forecaster-facing blast radius. v2's ``read_document`` applies the same
+    floor, for the same reason.
 
     An answer that opens with ``NOT_ADDRESSED_SENTINEL`` is WITHHELD as ``no_resolving_content``
     / ``not_addressed``. The prompt asks for that opening when the retrieved page does not discuss

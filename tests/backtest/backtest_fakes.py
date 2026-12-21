@@ -35,9 +35,7 @@ _LEGACY_SOURCE_LABEL_BULLET = """\
 
 def restore_legacy_forecast_prompt(monkeypatch: pytest.MonkeyPatch) -> None:
     """Render the forecast prompt as it stood when the legacy fixture's prompt digests were recorded."""
-    current = re.compile(
-        r"^ *• `\[source name not auto-matched\].*?(?=^ *• Weigh motivation)", re.MULTILINE | re.DOTALL
-    )
+    current = re.compile(r"^ *• `\[link not auto-checked\].*?(?=^ *• Weigh motivation)", re.MULTILINE | re.DOTALL)
     ladder, replaced = current.subn(_LEGACY_SOURCE_LABEL_BULLET, prompts._SOURCE_PROVENANCE_LADDER)
     assert replaced == 1
     monkeypatch.setattr(prompts, "_SOURCE_PROVENANCE_LADDER", ladder)

@@ -743,7 +743,7 @@ MARKER_SPECS: list[MarkerSpec] = [
     ),
     MarkerSpec(
         "gemini_unsupported_attribution",
-        # Why: emitted only when unsupported > 0. Receipt: docs/telemetry_markers.md "GEMINI_UNSUPPORTED_ATTRIBUTION".
+        # Why: historical production telemetry remains parseable. Receipt: docs/telemetry_markers.md "GEMINI_UNSUPPORTED_ATTRIBUTION".
         re.compile(
             r"GEMINI_UNSUPPORTED_ATTRIBUTION:\s*question=(?P<question>\S+)\s+tagged=(?P<tagged>\S+)"
             r"\s+unsupported=(?P<unsupported>\S+)\s+groups=(?P<groups>\S+)\s+labels=(?P<labels>\S+)"

@@ -3030,8 +3030,8 @@ the telemetry markers:
 - `RESOLUTION_SOURCE_URLCONTEXT_UNGROUNDED_SUPPRESSED: url=... statuses=...`, a WARN, one per
   paid `url_context` read on the ladder that came back with zero successful retrievals and was
   discarded as `ungrounded` rather than rendered under the primary-grading-evidence caption: the
-  same floor `GEMINI_UNGROUNDED_SUPPRESSED` and `AGENTIC_DOCUMENT_UNGROUNDED_SUPPRESSED` apply, so
-  the three suppression rates read as one family. The read WAS billed, so each record is money
+  same floor `AGENTIC_DOCUMENT_UNGROUNDED_SUPPRESSED` applies. (`GEMINI_UNGROUNDED_SUPPRESSED` has been
+  looser since 2026-12-21: it keeps an unconfirmed answer that shows it did research.) The read WAS billed, so each record is money
   spent on nothing served. `statuses` is the comma-joined list of `url_retrieval_status` values
   the SDK reported, or `none` (harvested as null) when it attached no entry at all, which splits a
   retrieval that failed for a nameable reason from one that never happened. Same registration

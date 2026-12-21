@@ -455,9 +455,9 @@ _SOURCE_PROVENANCE_LADDER = """
                  resolution source), [B: ...] wire services and papers of record, [C: ...] aggregators, advocacy or
                  single-outlet reports (use their cited facts, not their framing), [D: ...] anonymous, social or
                  untraceable (suggestive only).
-               • `[source name not auto-matched]` and `[link not auto-checked]` mean that a simple automatic check could
-                 not match the outlet's name or open the link. It often misses real sources, so the claim is probably
-                 still right: weigh it on its content, and don't read the label as a low tier.
+               • `[link not auto-checked]` means that a simple automatic check could not open the link. It often
+                 misses real sources, so the claim is probably still right: weigh it on its content, and don't read
+                 the label as a low tier.
                • Weigh motivation, not just authority: discount claims that serve the speaker's interest (hype,
                  marketing, sponsor optimism). Treat a statement AGAINST the speaker's interest — a company tempering
                  its own timeline, an on-record denial of a favorable rumor — as strong evidence.

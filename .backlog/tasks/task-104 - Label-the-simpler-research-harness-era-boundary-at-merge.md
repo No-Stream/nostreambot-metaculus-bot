@@ -18,7 +18,7 @@ The branch simpler-research-harness changes production research behaviour, so it
 - The research brief no longer carries the generic evidence rules, and its stop rule asks for more thorough research.
 - Opus can use its research tools during its forecast turn. Astra and Sol start after that turn and read its late tool results.
 - Opus's forecast prompt gets the market and time-series clauses again when the briefing has those sections.
-- Gemini's source tags survive when a resolved link stands beside them, and the labels for failed automatic checks no longer read as doubt.
+- Gemini's source tags are no longer checked against its links. A link that can't be confirmed keeps its URL, and a Gemini search answer with no confirmed link is kept when it shows that it did research.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
