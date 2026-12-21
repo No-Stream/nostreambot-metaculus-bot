@@ -369,7 +369,7 @@ class TestAgentForecasterProbe:
             async def forecast_questions(self, questions: Sequence[MetaculusQuestion]) -> list[_FakeForecastReport]:
                 await agentic_gap_fill.run_agentic_loop("system", "brief", [], LoopConfig(model="test"))
                 await agentic_llm.acompletion(
-                    model="openrouter/anthropic/claude-opus-5.5",
+                    model=OPUS_FORECASTER.model,
                     messages=[
                         {
                             "role": "user",
@@ -613,6 +613,6 @@ class TestCallCapture:
 
         capture = _CallCapture(build_forecaster(loop_only=True), unused, litellm_shaped, unused, unused)
         await capture.capture_completion(
-            model="openrouter/anthropic/claude-opus-5.5", messages=[{"role": "user", "content": "q"}], tools=[]
+            model=OPUS_FORECASTER.model, messages=[{"role": "user", "content": "q"}], tools=[]
         )
         assert capture.turn_output_tokens == [7]

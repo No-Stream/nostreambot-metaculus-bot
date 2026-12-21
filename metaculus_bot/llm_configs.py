@@ -98,7 +98,7 @@ def _forecaster_slot(model: str, **kwargs: Any) -> GeneralLlm:
 # boundary for residual analysis: one merge, labelled in performance_analysis/eras.py.
 SOL_FORECASTER = _forecaster_slot("openrouter/openai/gpt-6.1-sol", reasoning={"effort": "high"})
 # High matches GAP_FILL_V2_DEFAULT_CONFIG, whose conversation this member continues to forecast.
-OPUS_FORECASTER = _forecaster_slot("openrouter/anthropic/claude-opus-5.5", reasoning={"effort": "high"})
+OPUS_FORECASTER = _forecaster_slot("openrouter/anthropic/claude-opus-5.6", reasoning={"effort": "high"})
 ASTRA_FORECASTER = _forecaster_slot("openrouter/openai/gpt-6.3-astra", reasoning={"effort": "high"})
 FORECASTER_LLMS: list[GeneralLlm] = [SOL_FORECASTER, OPUS_FORECASTER, ASTRA_FORECASTER]
 MANTIC_FALLBACK_FORECASTER = SOL_FORECASTER
@@ -147,7 +147,8 @@ FORECASTER_BACKTEST_ROUTES: dict[str, ForecasterBacktestRoute] = {
         "batch_cache_read_usd_per_m": 0.2,
         "batch_cache_write_usd_per_m": 5.0,
     },
-    "anthropic/claude-opus-5.5": {
+    # Opus 5.6 pricing and Anthropic endpoint verified against OpenRouter on 2026-12-21.
+    "anthropic/claude-opus-5.6": {
         "provider_only": "anthropic",
         "upstream_provider": "Anthropic",
         "key_route": "shared",
@@ -190,7 +191,7 @@ FORECASTER_BACKTEST_ROUTES: dict[str, ForecasterBacktestRoute] = {
 
 
 def forecaster_display_name(llm: GeneralLlm) -> str:
-    """Short label for a forecaster (e.g. 'claude-opus-5.5') — strips the 'openrouter/<provider>/' prefix.
+    """Short label for a forecaster (e.g. 'claude-opus-5.6') — strips the 'openrouter/<provider>/' prefix.
 
     Used by performance_analysis.parsing to map 'Forecaster N' labels in bot comments
     back to a model name without having to hand-maintain a parallel list.
@@ -200,7 +201,7 @@ def forecaster_display_name(llm: GeneralLlm) -> str:
 
 FORECASTER_MODEL_NAMES: list[str] = [forecaster_display_name(llm) for llm in FORECASTER_LLMS]
 
-MANTIC_DIRECT_OPUS_MODEL = "anthropic/claude-opus-5-5"
+MANTIC_DIRECT_OPUS_MODEL = "anthropic/claude-opus-5-6"
 
 
 def mantic_forecasters() -> list[GeneralLlm]:
@@ -284,7 +285,8 @@ STACKER_LLM: GeneralLlm = build_llm_with_openrouter_fallback(
     # OpenRouter effort enum: none/minimal/low/medium/high/xhigh/max.
     # effort=xhigh matches the forecaster slot; "max" (one tier above xhigh) is
     # deliberately held back for latency — the stacker runs under STACKER_SOFT_DEADLINE.
-    "openrouter/anthropic/claude-opus-5.5",
+    # 2026-12-21: Opus 5.6 replaces 5.5 in all configured slots; effort unchanged.
+    "openrouter/anthropic/claude-opus-5.6",
     role="stacker",
     reasoning={"effort": "xhigh"},
     **{**REASONING_MODEL_CONFIG, "allowed_tries": 1},

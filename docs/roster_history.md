@@ -25,6 +25,14 @@ Gemini grounded search and the url_context reader move from gemini-4-hydrogen to
 forecasting template from the research brief, redacts the researcher's prose estimates from the peer transcript, keeps its
 outcome simulation in the private forecast turn, and contains tool failures inside the loop. Backlog task-102 lists every change.
 
+**2026-12-21 (Opus 5.6):** At the operator's request, the Opus research driver, forecaster (including the
+Mantic direct route), and configured but production-disabled stacker move from Opus 5.5 to 5.6. The driver
+and forecaster remain at high effort and the stacker at xhigh; routing, deadlines and token budgets are unchanged.
+The keyless [OpenRouter catalog](https://openrouter.ai/api/v1/models) and Anthropic endpoint list read that day
+confirm $4/M input, $20/M output, $0.20/M cache read, $5/M cache write and a 128,000 output-token limit; the
+production backtest mirror retains the same rate schedule. No paid call was made. The config-era boundary will
+be recorded in `performance_analysis/eras.py` with the actual merge-to-main committer timestamp.
+
 **2026-12-03 (agent forecaster, `agent_forecaster` sub-era from merge `2f50b5b` at 2026-12-06T01:56:19Z):** Opus 5.5 drives
 one research loop and continues to forecast; Astra 6.2 and Sol 6.1 at high read its
 transcript. Mantic normally uses the Opus agent alone. Binary and multiple choice use the
