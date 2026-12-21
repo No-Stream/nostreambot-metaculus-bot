@@ -155,6 +155,7 @@ class ContinuationForecaster:
         self.deadline = deadline
         self.python_calls = 0
         self.research_calls = 0
+        self.new_image_ids: list[str] = []
         self.steps = 0
         self.messages: list[dict[str, Any]] | None = None
 
@@ -213,15 +214,14 @@ class ContinuationForecaster:
 
     async def _tool_replies(self, calls: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Run one turn's calls together and return the messages that answer them."""
-        images_before = len(self.context.late_images)
+        self.new_image_ids = []
         tasks = [asyncio.create_task(self._tool_reply(call)) for call in calls]
         try:
             replies = await asyncio.gather(*tasks)
         finally:
             for task in tasks:
                 task.cancel()
-        new_images = [view.image_id for view in self.context.late_images[images_before:]]
-        return [*replies, image_reference_message(new_images)] if new_images else replies
+        return [*replies, image_reference_message(self.new_image_ids)] if self.new_image_ids else replies
 
     async def _research_reply(self, call: dict[str, Any]) -> dict[str, Any]:
         """Answer a late research call, recording the exchange for the peers as soon as it completes."""
@@ -236,12 +236,15 @@ class ContinuationForecaster:
             observe=context.tool_observer,
         )
         reply = {"role": "tool", "tool_call_id": call["id"], "name": function["name"], "content": result.content}
-        new_images = [view for view in result.image_views if view.image_id not in context.image_views]
+        new_images = {view.image_id: view for view in result.image_views if view.image_id not in context.image_views}
         for view in result.image_views:
             context.image_views.setdefault(view.image_id, view)
             context.image_sources.setdefault(view.image_id, set()).update(image_source_urls(view))
-        context.late_images.extend(new_images)
-        context.late_research.append(render_late_research(call, reply, [view.image_id for view in new_images]))
+        self.new_image_ids.extend(new_images)
+        # A saved file can be a plot of Opus's own forecast, so like run_python output it stays private.
+        if all("://" in view.source_url for view in result.image_views):
+            context.late_images.extend(new_images.values())
+            context.late_research.append(render_late_research(call, reply, list(new_images)))
         return reply
 
     async def _tool_reply(self, call: dict[str, Any]) -> dict[str, Any]:

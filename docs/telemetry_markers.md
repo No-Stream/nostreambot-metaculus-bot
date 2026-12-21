@@ -1326,7 +1326,8 @@ marker; retaining its spec keeps historical logs parseable. `qid_kind` is `quest
 
 The embellishment channel, per response (`research/gemini_search.py:_check_attributions`):
 outlet-named source-tier tags (`[A: NASA]`, `[B: Reuters]`) that the same response's own
-verified-domain list does not name, rewritten to `[unverified attribution]` at format time. 70%
+verified-domain list does not name, rewritten to `[source name not auto-matched]` at format time. Since 2026-12-21 a tag with its own resolved
+link beside it counts as supported, so the count drops by about 85%. 70%
 (478 of 681) of the outlet-named tier attributions in the 323 archived Gemini sections are that
 shape under the shipped keep-biased matcher (86% under the audit's looser rule; receipts in
 `scratch/next_season_bundle_2026-09/item4_attribution_check/VALIDATION.md`), and the cited-link

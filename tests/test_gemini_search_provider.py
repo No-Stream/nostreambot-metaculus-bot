@@ -273,8 +273,8 @@ async def test_real_selfcite_fixture_links_are_numbered_and_redirects_removed(
     assert "grounding-api-redirect" not in out
     # The fixture's tier tags are class descriptions, which name no outlet, so they are
     # rewritten; the link numbers beside them survive.
-    assert "[unverified attribution] [1]" in out
-    assert "[unverified attribution] [3]" in out
+    assert "[source name not auto-matched] [1]" in out
+    assert "[source name not auto-matched] [3]" in out
     assert "[A: official]" not in out
     assert "### Sources" in out
     assert "[1] example.com — https://www.example.com/report" in out
@@ -337,7 +337,7 @@ async def test_unresolved_link_is_marked_without_leaking_the_token(monkeypatch: 
     ):
         out = await gemini_search.invoke_gemini_grounded("prompt", qid=6003)
 
-    assert "Known known [1] and missing missing [unverified link]." in out
+    assert "Known known [1] and missing missing [link not auto-checked]." in out
     assert "vertexaisearch" not in out
     assert "grounding-api-redirect" not in out
     assert "[1] example.com — https://www.example.com/report" in out
@@ -408,7 +408,7 @@ async def test_nonredirect_link_not_read_is_unverified(monkeypatch: pytest.Monke
         out = await gemini_search.invoke_gemini_grounded("prompt", qid=6006)
 
     assert "search [1]" in out
-    assert "page [unverified link]" in out
+    assert "page [link not auto-checked]" in out
     assert unread not in out
 
 
@@ -418,7 +418,10 @@ async def test_attribution_check_uses_resolved_domains(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     monkeypatch.setenv("GOOGLE_API_KEY", "fake-key")
-    text = f"The claim [[A: NASA]]({_SEARCH_REDIRECT}) is disputed."
+    text = (
+        f"The path crosses Iceland ([timetable]({_SEARCH_REDIRECT})), and totality lasts 2 minutes [A: NASA]. "
+        f"Clouds are likely [B: Reuters, published Aug 1, 2026]({_SEARCH_REDIRECT})."
+    )
     fake_client = _make_client_with_response(_make_response(text))
 
     with (
@@ -431,8 +434,10 @@ async def test_attribution_check_uses_resolved_domains(
     ):
         out = await gemini_search.invoke_gemini_grounded("prompt", qid=6007)
 
-    assert "[unverified attribution]" in out
+    assert "2 minutes [source name not auto-matched]." in out
     assert "NASA" not in out
+    # Syndicated copy sits on another outlet's domain; the link beside the tag says where it was read.
+    assert "[B: Reuters, published Aug 1, 2026] [1]" in out
     assert "[1] timeanddate.com — https://timeanddate.com/eclipse" in out
     assert "GEMINI_UNSUPPORTED_ATTRIBUTION: question=6007" in caplog.text
 
@@ -468,7 +473,7 @@ async def test_a_tier_tag_used_as_a_link_label_renders_as_a_checked_tag(
         out = await gemini_search.invoke_gemini_grounded("prompt", qid=6011)
 
     assert "Zero major hurricanes so far [A: NOAA] [1]." in out
-    assert "Six storms [unverified attribution]." in out
+    assert "Six storms [source name not auto-matched]." in out
     assert pop_provider_detail(6011, "gemini_search")["counts"] == {
         "tier_tags": 2,
         "generic_tier_tags": 0,
@@ -509,7 +514,7 @@ async def test_generic_tier_tags_are_rewritten_and_counted(
         out = await gemini_search.invoke_gemini_grounded("prompt", qid=6010)
 
     assert "peer-reviewed journal" not in out
-    assert out.count("[unverified attribution]") == 2
+    assert out.count("[source name not auto-matched]") == 2
     assert pop_provider_detail(6010, "gemini_search")["counts"] == {
         "tier_tags": 1,
         "generic_tier_tags": 1,

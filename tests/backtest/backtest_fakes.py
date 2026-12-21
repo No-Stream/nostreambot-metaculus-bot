@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -13,14 +14,33 @@ from typing import Any, TypedDict
 
 import httpx
 import openai
+import pytest
 from forecasting_tools import BinaryQuestion, MultipleChoiceQuestion, NumericQuestion
 from forecasting_tools.data_models.questions import DiscreteQuestion, MetaculusQuestion
 
+from metaculus_bot import prompts
 from metaculus_bot.backtest.experiments.cross_pollination import UPDATE_ROUND_MARKER
 from metaculus_bot.backtest.model_call import BenchReply, ModelReply
 from metaculus_bot.backtest.models import BacktestModel, model_by_label
 from metaculus_bot.credit_telemetry import TokenCounts
 from metaculus_bot.numeric.config import STANDARD_PERCENTILES
+
+_LEGACY_SOURCE_LABEL_BULLET = """\
+               • `[unverified attribution]` marks a claim whose tag named no outlet, or one the research pipeline
+                 could not match against its own retrieval record, so the tag and its tier were removed. The claim itself may still
+                 be correct: treat it as untiered, unattributed evidence rather than as a named outlet's authority,
+                 and not as a low tier either.
+"""
+
+
+def restore_legacy_forecast_prompt(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Render the forecast prompt as it stood when the legacy fixture's prompt digests were recorded."""
+    current = re.compile(
+        r"^ *• `\[source name not auto-matched\].*?(?=^ *• Weigh motivation)", re.MULTILINE | re.DOTALL
+    )
+    ladder, replaced = current.subn(_LEGACY_SOURCE_LABEL_BULLET, prompts._SOURCE_PROVENANCE_LADDER)
+    assert replaced == 1
+    monkeypatch.setattr(prompts, "_SOURCE_PROVENANCE_LADDER", ladder)
 
 
 class BatchRequestBody(TypedDict):

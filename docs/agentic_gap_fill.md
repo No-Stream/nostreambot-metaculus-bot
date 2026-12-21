@@ -32,7 +32,7 @@ Research quality is a judgment for the forecasters.
    initial estimate, updates, Python session, files and provider cache context. Its research tools still work in
    that turn, inside the continuation's own time and step limits. The panel starts when the turn ends and
    gets any late tool calls, results and images after the transcript. It never gets what the researcher wrote
-   in that turn, its Python there or its forecast. This forecast counts as a regular member.
+   in that turn, its Python there, plots it saved and viewed there, or its forecast. This forecast counts as a regular member.
 4. Only the briefing and a completed report enter the public research section. Publication still
    uses the existing aggregation, survivor, size and close-time rules. Internal research archives
    retain the replay messages, including private calls. Never use those raw messages as peer input.

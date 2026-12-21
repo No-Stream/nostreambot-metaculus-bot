@@ -307,7 +307,7 @@ def _rewrite_cited_links(
             target = None
         if target is None:
             unverified_urls.add(cited_url)
-            replacement = f"{match.group('label')} [unverified link]"
+            replacement = f"{match.group('label')} [link not auto-checked]"
         else:
             verified_urls.add(cited_url)
             number = source_numbers.get(target)
@@ -320,7 +320,7 @@ def _rewrite_cited_links(
         replacements.append((match.start(), match.end(), replacement))
     for start, end, replacement in reversed(replacements):
         text = text[:start] + replacement + text[end:]
-    return _RAW_SEARCH_REDIRECT_RE.sub("[unverified link]", text), sources, verified_urls, unverified_urls
+    return _RAW_SEARCH_REDIRECT_RE.sub("[link not auto-checked]", text), sources, verified_urls, unverified_urls
 
 
 def _format_grounded_response(

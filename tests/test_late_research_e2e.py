@@ -53,6 +53,8 @@ LATE_FACT = "The annual benchmark revision raised the April rate to 4.7 percent"
 OPUS_REASONING = "Opus thinks the revision settles it."
 OPUS_FORECAST = 0.0731
 SIMULATED = "simulated median 6.283"
+PRIVATE_PLOT = "my_forecast.png"
+PLOT_FORECAST = f"from PIL import Image\nImage.new('RGB', (40, 30), 'blue').save({PRIVATE_PLOT!r})"
 PEERS = [llm.model for llm in FORECASTER_LLMS if llm.model != OPUS_FORECASTER.model]
 
 
@@ -155,9 +157,10 @@ class TestLateResearch:
             (
                 f"{OPUS_REASONING} My forecast is {OPUS_FORECAST}, but I want to check one page.",
                 call("fetch", url=LATE_URL),
-                call("view_image", images=[{"url": CHART_URL}]),
-                call("run_python", code=f"print({SIMULATED!r})"),
+                call("view_image", images=[{"url": CHART_URL}, {"url": CHART_URL}]),
+                call("run_python", code=f"print({SIMULATED!r})\n{PLOT_FORECAST}"),
             ),
+            ("", call("view_image", images=[{"url": PRIVATE_PLOT}])),
             forecast(OPUS_FORECAST),
         ]
         bot = _make_bot()
@@ -167,7 +170,8 @@ class TestLateResearch:
         after_fetch = pipeline.opus_requests[1]
         assert LATE_FACT in str(after_fetch)
         assert SIMULATED in str(after_fetch)
-        assert "data:image/png;base64," in str(after_fetch[-1])
+        assert str(after_fetch[-1]).count("data:image/png;base64,") == 1
+        assert "data:image/png;base64," in str(pipeline.opus_requests[2][-1])
         assert after_fetch[: len(pipeline.opus_requests[0]) - 1] == pipeline.opus_requests[0][:-1]
 
         assert sorted(pipeline.forecast_requests) == sorted(PEERS)
@@ -176,8 +180,8 @@ class TestLateResearch:
         for model in PEERS:
             prompt = pipeline.prompt(model)
             assert LATE_FACT in prompt
-            assert "data:image/png;base64," in str(pipeline.forecast_requests[model])
-            for private in (OPUS_REASONING, str(OPUS_FORECAST), SIMULATED):
+            assert str(pipeline.forecast_requests[model]).count("data:image/png;base64,") == 1
+            for private in (OPUS_REASONING, str(OPUS_FORECAST), SIMULATED, PRIVATE_PLOT):
                 assert private not in prompt
         assert report.prediction == pytest.approx((OPUS_FORECAST + 0.22 + 0.22) / 3, abs=1e-3)
 

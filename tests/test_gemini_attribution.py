@@ -13,7 +13,7 @@ from metaculus_bot.research.bracket_groups import (
     rebuild_group,
 )
 from metaculus_bot.research.gemini_attribution import (
-    UNVERIFIED_ATTRIBUTION_MARKER,
+    UNMATCHED_SOURCE_MARKER,
     rewrite_unsupported_attributions,
 )
 
@@ -96,7 +96,7 @@ class TestSupportedAttributionsAreKept:
             assert _rewrite(text, [label]) == text, (name, label)
 
     def test_a_class_word_subdomain_is_not_a_core(self) -> None:
-        assert UNVERIFIED_ATTRIBUTION_MARKER in _rewrite("The poll moved [B: CBS News].", ["news.sky.com"])
+        assert UNMATCHED_SOURCE_MARKER in _rewrite("The poll moved [B: CBS News].", ["news.sky.com"])
 
     def test_title_side_of_a_label_counts(self) -> None:
         # Every archived label is a bare domain, matching the formatter's source-domain labels.
@@ -115,7 +115,7 @@ class TestUnsupportedAttributionsAreRewritten:
             "Reykjavik lies in the path of totality [A: NASA].",
             ["perlan.is", "guidetoiceland.is", "timeanddate.com"],
         )
-        assert out == f"Reykjavik lies in the path of totality [{UNVERIFIED_ATTRIBUTION_MARKER}]."
+        assert out == f"Reykjavik lies in the path of totality [{UNMATCHED_SOURCE_MARKER}]."
 
     def test_the_tier_grade_goes_with_the_outlet(self) -> None:
         # The grade is an authority claim read off the outlet, so it cannot outlive it —
@@ -125,7 +125,7 @@ class TestUnsupportedAttributionsAreRewritten:
     def test_several_unsupported_names_in_one_group_collapse_to_one_marker(self) -> None:
         # q38195 shape. A second "we could not verify this" says nothing the first did not.
         out = _rewrite("Efficiency peaks by 2029 [B: Forbes; C: MIT Sloan].", ["aft.org"])
-        assert out == f"Efficiency peaks by 2029 [{UNVERIFIED_ATTRIBUTION_MARKER}]."
+        assert out == f"Efficiency peaks by 2029 [{UNMATCHED_SOURCE_MARKER}]."
 
     def test_mixed_group_keeps_the_supported_outlet(self) -> None:
         # q44856 shape: ``[A: FDA, B: Food Safety Magazine]`` on a record holding fda.gov.
@@ -133,21 +133,21 @@ class TestUnsupportedAttributionsAreRewritten:
             "The agency named the supplier [A: FDA, B: Food Safety Magazine].",
             ["fda.gov", "contagionlive.com"],
         )
-        assert out == f"The agency named the supplier [A: FDA, {UNVERIFIED_ATTRIBUTION_MARKER}]."
+        assert out == f"The agency named the supplier [A: FDA, {UNMATCHED_SOURCE_MARKER}]."
 
     def test_semicolon_separated_group_keeps_its_own_separator(self) -> None:
         # q38195 shape: two tier tags in one bracket, semicolon-delimited.
         out = _rewrite("The contract bans automation [A: ILA; C: Sea news].", ["ila.org"])
-        assert out == f"The contract bans automation [A: ILA; {UNVERIFIED_ATTRIBUTION_MARKER}]."
+        assert out == f"The contract bans automation [A: ILA; {UNMATCHED_SOURCE_MARKER}]."
 
     def test_continuation_name_under_one_tier_is_checked_too(self) -> None:
         # q44879 shape: ``[D: GrackerAI, siberX]`` names two outlets under one grade.
         out = _rewrite("Two vendors published advisories [D: GrackerAI, siberX].", ["blackhat.com"])
-        assert out == f"Two vendors published advisories [{UNVERIFIED_ATTRIBUTION_MARKER}]."
+        assert out == f"Two vendors published advisories [{UNMATCHED_SOURCE_MARKER}]."
 
     def test_marker_lands_where_the_first_unsupported_name_was(self) -> None:
         out = _rewrite("Prices held [B: Reuters, C: Economic Times].", ["economictimes.com"])
-        assert out == f"Prices held [{UNVERIFIED_ATTRIBUTION_MARKER}, C: Economic Times]."
+        assert out == f"Prices held [{UNMATCHED_SOURCE_MARKER}, C: Economic Times]."
 
 
 class TestTheLooseningRulesStayBounded:
@@ -159,7 +159,7 @@ class TestTheLooseningRulesStayBounded:
     def test_a_sibling_tabloid_is_not_credited(self) -> None:
         # The domain-abbreviates-name rule is anchored at the name's first token, so
         # ``dailystar`` cannot be read as ``daily`` + a prefix of ``express``.
-        assert "unverified attribution" in _rewrite("Readers were told [B: Daily Express].", ["dailystar.co.uk"])
+        assert "source name not auto-matched" in _rewrite("Readers were told [B: Daily Express].", ["dailystar.co.uk"])
 
     def test_a_shared_topic_word_is_not_credited(self) -> None:
         for name, label in (
@@ -170,11 +170,11 @@ class TestTheLooseningRulesStayBounded:
             ("Traders Union", "tradingeconomics.com"),
         ):
             out = _rewrite(f"The figure was published [C: {name}].", [label])
-            assert "unverified attribution" in out, name
+            assert "source name not auto-matched" in out, name
 
     def test_a_tld_is_not_an_identity(self) -> None:
         # ``.ai`` is a TLD; crediting it made three unrelated outlets read as grounded.
-        assert "unverified attribution" in _rewrite("The tool shipped [B: Kie.ai].", ["orcarouter.ai"])
+        assert "source name not auto-matched" in _rewrite("The tool shipped [B: Kie.ai].", ["orcarouter.ai"])
 
     def test_known_residual_a_station_under_a_parent_domain_is_still_marked(self) -> None:
         """The one arguable case in the corpus, pinned deliberately.
@@ -187,7 +187,7 @@ class TestTheLooseningRulesStayBounded:
         regression.
         """
         out = _rewrite("The show reported it [C: NewsRadio WFLA].", ["iheart.com"])
-        assert "unverified attribution" in out
+        assert "source name not auto-matched" in out
 
 
 class TestGenericTagsAreRewritten:
@@ -211,7 +211,7 @@ class TestGenericTagsAreRewritten:
             "A: official",
         ):
             result = rewrite_unsupported_attributions(f"The oldest validated age is 122 [{tag}].", labels)
-            assert result.text == f"The oldest validated age is 122 [{UNVERIFIED_ATTRIBUTION_MARKER}].", tag
+            assert result.text == f"The oldest validated age is 122 [{UNMATCHED_SOURCE_MARKER}].", tag
             assert (result.tagged, result.unsupported, result.generic, result.groups_rewritten) == (0, 0, 1, 1), tag
 
     def test_corpus_class_words(self) -> None:
@@ -231,7 +231,7 @@ class TestGenericTagsAreRewritten:
             "C: Media Reports",
         ):
             assert _rewrite(f"The figure was published [{tag}].", ["perlan.is"]) == (
-                f"The figure was published [{UNVERIFIED_ATTRIBUTION_MARKER}]."
+                f"The figure was published [{UNMATCHED_SOURCE_MARKER}]."
             ), tag
 
     def test_a_named_half_keeps_a_slash_joined_tag_checkable(self) -> None:
@@ -243,12 +243,12 @@ class TestGenericTagsAreRewritten:
 
     def test_a_generic_tag_beside_a_supported_outlet(self) -> None:
         out = _rewrite("The notice was revised [A: official, B: Reuters].", ["reuters.com"])
-        assert out == f"The notice was revised [{UNVERIFIED_ATTRIBUTION_MARKER}, B: Reuters]."
+        assert out == f"The notice was revised [{UNMATCHED_SOURCE_MARKER}, B: Reuters]."
 
     def test_a_generic_tag_beside_an_unsupported_outlet_collapses_to_one_marker(self) -> None:
         # q44802/q44808 shape, the corpus's single commonest group.
         out = _rewrite("The notice was revised [A: official, B: Reuters].", ["usda.gov"])
-        assert out == f"The notice was revised [{UNVERIFIED_ATTRIBUTION_MARKER}]."
+        assert out == f"The notice was revised [{UNMATCHED_SOURCE_MARKER}]."
 
     def test_a_named_outlet_made_of_class_words_elsewhere_is_still_named(self) -> None:
         # One identity token outside the vocabulary is enough to make it a name.
@@ -268,7 +268,7 @@ class TestDescriptorTokensDoNotCreditANameAlone:
 
     def test_a_shared_class_word_alone_does_not_credit(self) -> None:
         out = _rewrite("The model fits the tail [C: Research Institute of Foo].", ["demographic-research.org"])
-        assert out == f"The model fits the tail [{UNVERIFIED_ATTRIBUTION_MARKER}]."
+        assert out == f"The model fits the tail [{UNMATCHED_SOURCE_MARKER}]."
 
 
 class TestWhatTheCheckLeavesAlone:
@@ -375,4 +375,4 @@ class TestTheSharedBracketGrammar:
         match = BRACKET_GROUP_RE.search("The agency named the supplier [A: FDA]")
         assert match is not None
         assert match.group(0) == " [A: FDA]"
-        assert rebuild_group(match, "A: FDA, unverified attribution") == " [A: FDA, unverified attribution]"
+        assert rebuild_group(match, "A: FDA, source name not auto-matched") == " [A: FDA, source name not auto-matched]"

@@ -382,7 +382,7 @@ redirect is verified only when it resolves to an absolute HTTP(S) target. A
 non-redirect link is verified only when the response's `url_context` telemetry
 records a successful read of that exact URL. The formatter rewrites verified
 links to `<label> [N]`, shares a number when distinct redirect tokens resolve to
-the same target, and rewrites every other link to `<label> [unverified link]`.
+the same target, and rewrites every other link to `<label> [link not auto-checked]`.
 The `### Sources` block lists each numbered target as its resolved hostname and
 URL, never the model's label or a raw Google redirect token.
 
@@ -409,18 +409,24 @@ single verified domain. The forecaster prompts instruct weighting by source tier
 so an unbacked tier tag is an authority claim we
 manufactured. `_check_attributions` → `rewrite_unsupported_attributions`
 (`research/gemini_attribution.py`, shipped 2026-09-01)
-replaces each one with `[unverified attribution]` at format time, after link
+replaces each one with `[source name not auto-matched]` at format time, after link
 rewriting and before the `### Sources` block is appended. The verified source
 labels are the single evidence base for both the check and the rendered block,
 so the two can never disagree about what our record says.
 A supported outlet in the same bracket survives verbatim with its own separator:
 `[A: FDA, B: Food Safety Magazine]` on a record holding fda.gov renders
-`[A: FDA, unverified attribution]`. Several unsupported names in one bracket
+`[A: FDA, source name not auto-matched]`. Several unsupported names in one bracket
 collapse to a single marker. The tier grade goes with the outlet it was read off,
 because the grade IS the claim. It never touches a word outside a bracket: the
 FACT is not what is being disputed (an aggregator domain can carry another
-outlet's copy), only the provenance claim, which is why the marker says
-*unverified* and not *false*.
+outlet's copy), only the name match, and most misses are real sources, which is why the marker
+names the check's limit instead of doubting the claim.
+
+**A named tag with its own resolved link beside it is always kept** (2026-12-21). Matching a name to a
+domain fails on syndicated copy (Reuters on kitco.com), abbreviations (Quartz / qz.com, Bank of Russia /
+cbr.ru, United Nations / un.org) and dates inside a tag (`[C: AirlineGeeks, published Dec 11, 2026]`).
+Replayed over 118 December 2026 responses, 420 of 3,510 named items went unmatched and 358 of those had a
+working link beside them. With the link counted, 62 remain.
 
 Tags that name a CLASS of source rather than an outlet (`[A: official]`,
 `[A: peer-reviewed journal]`, `[C: prediction platform]`) are rewritten to the same
@@ -471,9 +477,9 @@ That skip is what makes the count's ABSENCE meaningful: on a schema-v2 record an
 absent `unsupported_attributions` means the check had no evidence base or the
 record predates the change, while a recorded 0 means it ran and found nothing.
 The token is defined where the forecaster reads it: `prompts._SOURCE_PROVENANCE_LADDER`
-carries one bullet saying the tag named no outlet, or one the pipeline could not
-match against its own retrieval record, that the claim itself may still be correct, and that the
-evidence is untiered rather than low-tier. Without that, the ladder tells the model
+carries one bullet saying that a simple automatic check could not match the outlet's name or open the
+link, that the check often misses real sources so the claim is probably still right, and that the label
+is not a low tier. Without that, the ladder tells the model
 to weight by tier while a token it has never seen stands where the tier was.
 Per-response counts ride
 `GEMINI_UNSUPPORTED_ATTRIBUTION: question=... tagged=N unsupported=N groups=N

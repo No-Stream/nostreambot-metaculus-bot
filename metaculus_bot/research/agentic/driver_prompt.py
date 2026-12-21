@@ -25,8 +25,8 @@ _PRIVATE_OPENING_RULE = (
 _SOURCE_TAG_GLOSS = (
     "Claims in the briefing can carry a source tag: [A: outlet] official or primary record, [B: outlet] wire services "
     "and papers of record, [C: outlet] aggregators, advocacy or single-outlet reports, [D: outlet] anonymous, social or "
-    "untraceable. `[unverified attribution]` means the pipeline removed a tag it could not match to a retrieved "
-    "source; the claim itself may still be correct."
+    "untraceable. `[source name not auto-matched]` and `[link not auto-checked]` mean that a simple automatic check could "
+    "not match the outlet's name or open the link. It often misses real sources, so the claim is probably still right."
 )
 
 

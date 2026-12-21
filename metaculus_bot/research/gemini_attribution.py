@@ -17,9 +17,14 @@ What this module does NOT claim: that the FACT is wrong. An outlet missing from 
 verified domains can still be the true origin — a search redirect may name an
 aggregator while the text names the original wire. So the rewrite replaces only the
 attribution decoration, never a word of the sentence, and it says exactly what we know:
-``unverified attribution``. Matching is deliberately loose in the KEEP direction (six
-rules, any one of which credits the name), because a false strip discards real
+``source name not auto-matched``. Matching is deliberately loose in the KEEP direction (six
+name rules, any one of which credits the name), because a false strip discards real
 provenance while a false keep merely leaves a tag standing.
+
+A named tag with its own resolved link beside it is always kept. Domain names miss syndicated
+copy (Reuters on kitco.com), abbreviations (Quartz / qz.com, Bank of Russia / cbr.ru) and dates
+inside a tag (``[C: AirlineGeeks, published Dec 11, 2026]``). In the December 2026 archive 420
+of 3,510 named items went unmatched, and 358 of those had a working link beside them.
 
 Scope is the tier-tag surface only: a bracket group with at least one ``<Letter>: <name>``
 item. Bare-name brackets (``[Forbes]``, ``[Consumer Reports, NPR]``) and prose
@@ -50,9 +55,13 @@ from metaculus_bot.research.public_suffix import registrable_domain
 
 __all__ = ["AttributionCheck", "rewrite_unsupported_attributions"]
 
-# What we render in place of an attribution the grounding record cannot back. Wording is
-# load-bearing: "unverified" is what we can defend, "false" is not.
-UNVERIFIED_ATTRIBUTION_MARKER = "unverified attribution"
+# What we render in place of an attribution the name check cannot match. It names the check's
+# limit and not a doubt about the claim, because most misses are real sources.
+UNMATCHED_SOURCE_MARKER = "source name not auto-matched"
+
+# The formatter's own ``[N]`` beside a tag: the claim's source, already resolved.
+_LINK_AFTER_RE = re.compile(r" ?\[\d+\]")
+_LINK_BEFORE_RE = re.compile(r"\[\d+\]$")
 
 # Words that describe a CLASS of source rather than name an outlet. A tag whose every
 # identity token is one of these (``official``, ``peer-reviewed journal``, ``aggregator /
@@ -339,12 +348,12 @@ def _split_group_items(inner: str) -> list[tuple[str, str]]:
     return [(separator, item.strip()) for separator, item in iter_group_items(inner) if item.strip()]
 
 
-def _rewrite_group(inner: str, labels: Sequence[str]) -> tuple[str | None, int, int, int]:
+def _rewrite_group(inner: str, labels: Sequence[str], *, linked: bool) -> tuple[str | None, int, int, int]:
     """Rewrite one bracket group's inner text: ``(new inner or None, tagged, unsupported, generic)``.
 
     ``None`` means leave the group exactly as the model wrote it: it holds no tier grade at
     all (a bare-name bracket, or one of our own spliced ``[N]`` markers), or every item in
-    it names an outlet the record backs.
+    it names an outlet the record backs. ``linked`` says that a resolved link stands beside the group.
     """
     items = _split_group_items(inner)
     if not any(_TIER_ITEM_RE.match(item) for _separator, item in items):
@@ -357,14 +366,14 @@ def _rewrite_group(inner: str, labels: Sequence[str]) -> tuple[str | None, int, 
     for separator, item in items:
         tier_match = _TIER_ITEM_RE.match(item)
         name = tier_match.group(2).strip() if tier_match else item
-        if name == UNVERIFIED_ATTRIBUTION_MARKER or not _HAS_LETTER_RE.search(name):
+        if name == UNMATCHED_SOURCE_MARKER or not _HAS_LETTER_RE.search(name):
             rendered.append((separator, item))
             continue
         if not _attribution_alternatives(name):
             generic += 1
         else:
             tagged += 1
-            if _is_supported(name, labels):
+            if linked or _is_supported(name, labels):
                 rendered.append((separator, item))
                 continue
             unsupported += 1
@@ -373,7 +382,7 @@ def _rewrite_group(inner: str, labels: Sequence[str]) -> tuple[str | None, int, 
         # Only the first rewritten item of a group renders a marker; a second "we could
         # not verify this" adds nothing.
         if unsupported + generic == 1:
-            rendered.append((separator, UNVERIFIED_ATTRIBUTION_MARKER))
+            rendered.append((separator, UNMATCHED_SOURCE_MARKER))
     if not unsupported and not generic:
         return None, tagged, 0, 0
     return join_group_items(rendered), tagged, unsupported, generic
@@ -408,7 +417,10 @@ def rewrite_unsupported_attributions(text: str, labels: Sequence[str]) -> Attrib
 
     def replace(match: re.Match[str]) -> str:
         nonlocal tagged, unsupported, generic, groups_rewritten
-        rebuilt, group_tagged, group_unsupported, group_generic = _rewrite_group(match.group("inner"), labels)
+        linked = bool(_LINK_AFTER_RE.match(text, match.end()) or _LINK_BEFORE_RE.search(text[: match.start()]))
+        rebuilt, group_tagged, group_unsupported, group_generic = _rewrite_group(
+            match.group("inner"), labels, linked=linked
+        )
         tagged += group_tagged
         unsupported += group_unsupported
         generic += group_generic
