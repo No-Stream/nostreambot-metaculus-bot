@@ -1252,7 +1252,7 @@ space before truncating the tool body and clips the line to the space actually a
 
 ### GAP_FILL_V2_DRIVER_MODEL, GAP_FILL_V2_DRIVER_EFFORT
 
-The default driver is Opus 5.5 at high effort since 2026-12-05 (operator): at medium, smoke run 47547060644
+The default driver is Opus 5.6 at high effort (operator, 2026-12-21). Opus 5.5 moved to high on 2026-12-05: at medium, smoke run 47547060644
 spent 2,074 reasoning tokens across 30 loop calls, so the model barely reasoned, and caching kept the loop at about
 $0.31 per question; high was estimated at $0.10 to $0.30 more per question, unmeasured for accuracy. `GAP_FILL_V2_REVERT_TO_TERRA` selects
 the Terra low-effort fallback configuration. See `docs/roster_history.md` for the rationale.
