@@ -657,10 +657,15 @@ The system prompt in `research/agentic/driver_prompt.py` asks for a private esti
 the briefing before any results arrive. The researcher can investigate freely, share scenarios
 and attributed odds, and finish with ordinary prose. Peers see the full visible investigation.
 The researcher gives its final forecast in a separate continuation. The brief lists the private
-tool's question-specific fields without a sample answer and carries the shared evidence rules; only
-the continuation shows the full forecasting template. The brief leaves out the template's
+tool's question-specific fields without a sample answer, glosses the briefing's source tags and explains the
+market table; the evidence rules live in the forecasting template, which only the continuation shows. The brief leaves out the template's
 final-answer instructions because, when it carried them, the researcher wrote its forecast into the
 shared report in every bench session. The brief also counts a simulation of the final outcome as the
 researcher's own forecast, to keep private; the continuation allows `run_python`. In the first live probe of this brief (q47018,
 2026-12-20) the researcher printed its outcome quantiles in public Python and matched its private
 forecast to them, so peers saw its forecast.
+
+The continuation's prompt has a short pointer where the other members' prompts have the research text. The
+market and time-series clauses are gated on their section header appearing in that text, so
+`continuation_research_pointer` names the headers the briefing carries. A fixed pointer dropped both clauses for
+Opus from the agent-forecaster merge until this change.

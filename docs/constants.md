@@ -1479,6 +1479,10 @@ analyzer and resolver stages, so those values no longer describe the current pip
 uses this configured cutoff to stop optional providers and the agentic research loop when the close-limited budget
 falls below it.
 
+Astra and Sol wait for Opus's forecast turn (up to 300 s) before their own 600 s, so the configured worst case is now
+300 s longer than the cutoff assumes. The cutoff did not move because the wait only uses spare time: it ends once
+one `FORECASTER_SOFT_DEADLINE` of budget is left, so the members keep the time they had when all three started together.
+
 The measured false-positive cost is zero: 0 of 99 published triple-era questions had less than 54 minutes of
 headroom at run start (`scratch/residual_2026-08-24/time_budget_design.md`), and the optional stages are worth
 84 s (gap-fill v2 p50) to 183 s (dropping the provider tail at its observed max).
@@ -1802,7 +1806,7 @@ Sol at twice Terra; `docs/roster_history.md`).
 `KNOWN_API_CSV_MAX_ROWS` bounds a known-API workspace CSV at 100,000 observations.
 
 `CONTINUATION_MAX_PYTHON_CALLS` (5) caps the `run_python` calls Opus may make during its forecast continuation, and
-`CONTINUATION_MAX_STEPS` (6) caps the continuation's model turns: five Python turns plus the answer. Exhausting the
+`CONTINUATION_MAX_STEPS` (6) caps the continuation's model turns, research and Python together: five tool turns plus the answer. Exhausting the
 steps falls back to the single-call forecast inside the unchanged continuation wall (`docs/agentic_gap_fill.md`).
 
 All delivered research images go to peers in order, subject to the original image tool limits.

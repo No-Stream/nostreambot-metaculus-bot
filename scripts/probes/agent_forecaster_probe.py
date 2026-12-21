@@ -26,14 +26,13 @@ from forecasting_tools.helpers.metaculus_client import MetaculusClient
 from metaculus_bot.aggregation_strategies import AggregationStrategy
 from metaculus_bot.backtest.peer_snapshot import make_snapshot
 from metaculus_bot.cli import _forecast_with_callback_drain
-from metaculus_bot.constants import CONTINUATION_MAX_PYTHON_CALLS
 from metaculus_bot.credit_telemetry import (
     install_role_spend_tracker,
     log_role_spend,
     reset_role_spend,
     role_spend_rows,
 )
-from metaculus_bot.forecaster import CONTINUATION_INSTRUCTION, ContinuationForecaster, TemplateForecaster
+from metaculus_bot.forecaster import CONTINUATION_INSTRUCTION, ContinuationForecaster, PeerInputs, TemplateForecaster
 from metaculus_bot.llm_configs import (
     ASTRA_FORECASTER,
     DISAGREEMENT_ANALYZER_LLM,
@@ -49,7 +48,6 @@ from metaculus_bot.research.agentic import llm as agentic_llm
 from metaculus_bot.research.agentic import peer_transcript as peer_transcript_renderer
 from metaculus_bot.research.agentic.loop_state import cache_token_usage, parse_replay_message, replay_response_message
 from metaculus_bot.research.agentic.types import LoopResult, LoopTelemetry, ResearchLoopResult
-from metaculus_bot.research.image_assets import ImageView
 from metaculus_bot.research.image_persistence import ingest_record_images
 from metaculus_bot.research.persistence import ResearchPersistenceWriter
 from metaculus_bot.research.production_flags import (
@@ -170,14 +168,13 @@ def _usage_dict(response: Any) -> dict[str, Any]:
 
 
 def _continuation_start(messages: list[dict[str, Any]]) -> int | None:
-    instruction = CONTINUATION_INSTRUCTION.format(max_calls=CONTINUATION_MAX_PYTHON_CALLS)
     for i, message in enumerate(messages):
         if message["role"] != "user":
             continue
         content = message["content"]
         if isinstance(content, list):
             content = next((part["text"] for part in content if part["type"] == "text"), "")
-        if content.startswith(instruction):
+        if content.startswith(CONTINUATION_INSTRUCTION):
             return i
     return None
 
@@ -317,9 +314,14 @@ async def run_question(
     prepare_inputs = TemplateForecaster._prepare_peer_inputs
 
     def capture_peer_inputs(
-        instance: TemplateForecaster, question: MetaculusQuestion, research: str, loop_result: ResearchLoopResult | None
-    ) -> tuple[str, str | None, tuple[ImageView, ...]]:
-        inputs = prepare_inputs(instance, question, research, loop_result)
+        instance: TemplateForecaster,
+        question: MetaculusQuestion,
+        research: str,
+        loop_result: ResearchLoopResult | None,
+        *,
+        chart_b64: str | None = None,
+    ) -> PeerInputs:
+        inputs = prepare_inputs(instance, question, research, loop_result, chart_b64=chart_b64)
         if output_dir is not None:
             output_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
             path = output_dir / f"{question.id_of_question}.peers.json"

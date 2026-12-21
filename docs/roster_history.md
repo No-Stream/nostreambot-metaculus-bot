@@ -25,6 +25,12 @@ Gemini grounded search and the url_context reader move from gemini-4-hydrogen to
 forecasting template from the research brief, redacts the researcher's prose estimates from the peer transcript, keeps its
 outcome simulation in the private forecast turn, and contains tool failures inside the loop. Backlog task-102 lists every change.
 
+**2026-12-21 (simpler research harness):** The research brief drops the generic evidence rules it shared with the
+forecast template and asks Opus not to stop just because the briefing looks sufficient. Opus can use its research tools
+in its forecast turn; Astra and Sol start after it and read what it opened. Opus's forecast prompt regains the market and
+time-series clauses. This is a config-era boundary, to be recorded in `performance_analysis/eras.py` with the
+merge-to-main committer timestamp (backlog task-104).
+
 **2026-12-21 (Opus 5.6):** At the operator's request, the Opus research driver, forecaster (including the
 Mantic direct route), and configured but production-disabled stacker move from Opus 5.5 to 5.6. The driver
 and forecaster remain at high effort and the stacker at xhigh; routing, deadlines and token budgets are unchanged.

@@ -11,6 +11,7 @@ import dataclasses
 import logging
 import os
 from collections.abc import Callable
+from contextlib import AsyncExitStack
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -195,6 +196,37 @@ async def _run_with_fallback(
     return result, config, driver
 
 
+async def _run_on_one_session(
+    question: SupportedQuestion,
+    loop_inputs: LoopInputs,
+    *,
+    remaining_research_s: Callable[[], float] | None,
+    on_error: Callable[[BaseException], None] | None,
+    initial_images: list[ImageView],
+    resolution_source_urls: list[str],
+) -> tuple[LoopResult, LoopConfig, GapFillDriverConfig]:
+    """Run the loop on one HTTP session, which stays open for a continuing forecast to keep using the tools."""
+    async with AsyncExitStack() as resources:
+        # Known-API tools and rung 0 share the connector and the Kalshi budget.
+        session = await resources.enter_async_context(guard._get_session())
+        tools = build_gap_fill_tools(question.question_text, ctx=question_ladder_context(session=session))
+        result, config, driver = await _run_with_fallback(
+            loop_inputs.system_prompt,
+            loop_inputs.user_brief,
+            tools,
+            loop_inputs.question_ref,
+            is_mantic=question_platform(question) == PLATFORM_MANTIC,
+            remaining_research_s=remaining_research_s,
+            on_error=on_error,
+            initial_images=initial_images,
+            resolution_source_urls=resolution_source_urls,
+            bin_labels=loop_inputs.bin_labels,
+        )
+        if result.continuation_context is not None:
+            result.continuation_context.resources = resources.pop_all()
+        return result, config, driver
+
+
 @dataclasses.dataclass(frozen=True)
 class GapFillResult:
     findings: str = ""
@@ -242,24 +274,14 @@ async def run_gap_fill_v2(
         today = datetime.now(UTC).strftime("%Y-%m-%d")
         loop_inputs = build_loop_inputs(question, bundle_markdown, today=today)
         initial_images = await resolution_image_views(resolution_image_urls or [])
-        # Known-API tools and rung 0 share the connector and the Kalshi budget.
-        async with guard._get_session() as session:
-            tools = build_gap_fill_tools(
-                question.question_text,
-                ctx=question_ladder_context(session=session),
-            )
-            result, config, driver = await _run_with_fallback(
-                loop_inputs.system_prompt,
-                loop_inputs.user_brief,
-                tools,
-                loop_inputs.question_ref,
-                is_mantic=question_platform(question) == PLATFORM_MANTIC,
-                remaining_research_s=remaining_research_s,
-                on_error=on_error,
-                initial_images=initial_images,
-                resolution_source_urls=resolution_source_urls or [],
-                bin_labels=loop_inputs.bin_labels,
-            )
+        result, config, driver = await _run_on_one_session(
+            question,
+            loop_inputs,
+            remaining_research_s=remaining_research_s,
+            on_error=on_error,
+            initial_images=initial_images,
+            resolution_source_urls=resolution_source_urls or [],
+        )
         completed = result.telemetry.stop_reason in {"report", "briefing_only"} and bool(result.findings_markdown)
         report = "completed" if completed else "absent"
         for tool, errors in result.telemetry.tool_errors.items():

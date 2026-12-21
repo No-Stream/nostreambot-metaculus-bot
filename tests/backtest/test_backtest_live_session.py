@@ -245,6 +245,29 @@ class TestLiveSession:
         original = await tools[0].handler(query="crowd")
         assert blocked in original.content_markdown
 
+    async def test_research_during_the_forecast_is_screened_and_recorded(self, run, tmp_path):
+        blocked = "https://www.metaculus.com/questions/1"
+        read = AsyncMock(return_value=ToolOutcome(content_markdown="The agency revised its table.", method="plain"))
+        search = AsyncMock(return_value=ToolOutcome(content_markdown="No newer release."))
+        late = [
+            tool_call("open", "fetch", {"url": "https://example.org/table"}),
+            tool_call("crowd", "fetch", {"url": blocked}),
+            tool_call("search", "search_web", {"query": "newer release"}),
+        ]
+        result = await run(
+            [response("report"), response(tool_calls=late), response(first_reply("binary", "final"))],
+            tools=[tool_spec("fetch", read), tool_spec("search_web", search)],
+        )
+        assert result.final_row.status == STATUS_FORECAST_EXTRACTED
+        assert [args.kwargs["url"] for args in read.await_args_list] == ["https://example.org/table"]
+        assert result.final_row.extra["metaculus_reads_blocked"] == 1
+        assert result.final_row.extra["unpriced_calls"]["exa"] == 1
+        messages = json.loads((tmp_path / "messages.json").read_text())
+        replies = {m["tool_call_id"]: m["content"] for m in messages if m["role"] == "tool"}
+        assert "The agency revised its table." in replies["open"]
+        assert list(replies) == ["open", "crowd", "search"]
+        assert "The agency revised its table." in (tmp_path / "peer_inputs.json").read_text()
+
     @pytest.mark.parametrize(
         ("script", "cause"),
         [

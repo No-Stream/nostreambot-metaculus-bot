@@ -3,7 +3,7 @@
 import json
 import re
 import time
-from collections import defaultdict
+from collections import Counter, defaultdict
 from contextvars import ContextVar
 from copy import deepcopy
 from dataclasses import asdict, dataclass, field
@@ -104,11 +104,14 @@ class Trace:
     cache_hits: int = 0
     continuation: list[dict[str, Any]] = field(default_factory=list)
     fetched: set[str] = field(default_factory=set)
+    late_tool_counts: Counter[str] = field(default_factory=Counter)
     spend: dict[str, float] = field(default_factory=lambda: defaultdict(float))
     phase: str = "research"
 
     def observe(self, name: str, arguments: dict[str, Any], outcome: ToolOutcome) -> None:
         self.cache_hits += outcome.method == "cache"
+        if self.phase == "continuation":
+            self.late_tool_counts[name] += 1
         self.fetched.update(url for url, tier in tier_updates(name, arguments, outcome).items() if tier == "fetched")
 
     def wrap(self, base: LlmCall) -> LlmCall:
@@ -229,7 +232,11 @@ class Trace:
             briefing += "\n\n---\n\n" + result.findings_markdown
             _remove_dry_runs(transcript)
         peer = render_peer_transcript(transcript, result.initial_files)
-        peer_snapshot = make_snapshot(question, f"{briefing}\n\n---\n\n{peer}", None, tuple(result.peer_images))
+        peer_images = tuple(result.peer_images)
+        if result.continuation_context is not None:
+            peer = "\n\n".join([peer, *result.continuation_context.late_research])
+            peer_images += tuple(result.continuation_context.late_images)
+        peer_snapshot = make_snapshot(question, f"{briefing}\n\n---\n\n{peer}", None, peer_images)
         peer_question = peer_snapshot["question"]
         peer_question.pop("previous_forecasts", None)
         api_json = peer_question.get("api_json") or {}

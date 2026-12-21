@@ -411,6 +411,11 @@ MARKER_SPECS: list[MarkerSpec] = [
         "continuation_python",
         re.compile(r"CONTINUATION_PYTHON:\s*continuation_python_calls=(?P<continuation_python_calls>\d+)"),
     ),
+    MarkerSpec(
+        "continuation_research",
+        re.compile(r"CONTINUATION_RESEARCH:\s*question=(?P<question>\S+)\s+tool_calls=(?P<tool_calls>\d+)"),
+        qid_kind=QID_KIND_POST_ID,
+    ),
     MarkerSpec("asknews_out_of_credits", re.compile(r"ASKNEWS_OUT_OF_CREDITS:\s*provider=(?P<provider>\S+)")),
     MarkerSpec(
         "asknews_no_articles",

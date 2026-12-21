@@ -9,7 +9,7 @@ from forecasting_tools import GeneralLlm
 
 import metaculus_bot.forecaster as forecaster_module
 from metaculus_bot.aggregation_strategies import AggregationStrategy
-from metaculus_bot.forecaster import ContinuationForecaster, _can_continue
+from metaculus_bot.forecaster import ContinuationForecaster, PeerHandoff, _can_continue
 from metaculus_bot.llm_configs import OPUS_FORECASTER
 from metaculus_bot.research.agentic.loop import run_agentic_loop
 from metaculus_bot.research.agentic.types import ContinuationContext
@@ -111,7 +111,9 @@ class TestContinuationFallback:
         monkeypatch.setattr(
             forecaster_module,
             "asyncio",
-            SimpleNamespace(create_task=asyncio.create_task, wait=controlled_wait, gather=asyncio.gather),
+            SimpleNamespace(
+                create_task=asyncio.create_task, wait=controlled_wait, gather=asyncio.gather, Event=asyncio.Event
+            ),
         )
         monkeypatch.setattr(GeneralLlm, "invoke", single_call)
         monkeypatch.setattr("metaculus_bot.value_extraction.parse_structured", AsyncMock(side_effect=ValueError("bad")))
@@ -119,7 +121,13 @@ class TestContinuationFallback:
         budget = cast(QuestionTimeBudget, SimpleNamespace(remaining_s=lambda: 500.0 - clock[0]))
         with patch.object(bot, "_get_notepad", return_value=Mock(total_predictions_attempted=0)):
             prediction = await bot._continuation_with_fallback(
-                question, "bundle and transcript", llm, context=context, time_budget=budget, chart_b64=None
+                question,
+                "bundle",
+                llm,
+                context=context,
+                peers=PeerHandoff(lambda: ("bundle and transcript", None, ()), hold=True),
+                time_budget=budget,
+                chart_b64=None,
             )
         assert prediction.prediction_value == pytest.approx(0.22)
         assert "bundle and transcript" in prompts[0]
@@ -136,7 +144,13 @@ class TestContinuationFallback:
         context = ContinuationContext([], [], FakeLlm([]), llm.model)
         with patch.object(bot, "_make_prediction", new=AsyncMock(side_effect=ValueError("failure"))):
             task = bot._continuation_with_fallback(
-                question, "research", llm, context=context, time_budget=budget, chart_b64=None
+                question,
+                "research",
+                llm,
+                context=context,
+                peers=PeerHandoff(lambda: ("research", None, ()), hold=True),
+                time_budget=budget,
+                chart_b64=None,
             )
             assert question.id_of_question is not None
             valid, errors, _ = await bot._gather_predictions_with_wall_clock([task], question.id_of_question, budget)

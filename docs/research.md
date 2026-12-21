@@ -34,7 +34,7 @@ Every question goes through `ResearchOrchestrator.run_research`
 5. **Agentic research loop.** Opus 5.6 at high effort researches the assembled
    bundle with tools including Python, then forecasts by continuing the same
    conversation. Gap-fill v1 was removed (backlog decision-43). Astra and Sol
-   read the bundle and Opus's peer transcript.
+   read the bundle, Opus's peer transcript and anything it opened while forecasting.
 6. **Diagnostics + persistence.** A provider-diagnostics block (which provider
    succeeded, char counts, latency) is logged and stashed for the published
    Metaculus comment, but is deliberately kept OUT of the text forecasters read.

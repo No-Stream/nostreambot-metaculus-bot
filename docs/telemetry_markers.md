@@ -872,6 +872,9 @@ OpenRouter slugs and nested counts survive; `systematic` is a comma-joined model
 `CONTINUATION_PYTHON` records `continuation_python_calls` when a continuation executes Python;
 the record has no question identifier and can be joined through its run log.
 
+`CONTINUATION_RESEARCH` records `tool_calls`, the search, fetch, document, image and data calls that Opus made during its
+forecast turn. It is absent when there were none. `question` is the post reference that `RESEARCH_SESSION` uses.
+
 ### SYSTEMATIC_FORECASTER_FAILURE
 
 Per-run, per-model WARN from `drop_telemetry.py:emit_drop_telemetry`, one line for each model the

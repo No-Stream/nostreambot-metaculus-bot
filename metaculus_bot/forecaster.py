@@ -86,6 +86,7 @@ from metaculus_bot.numeric.date_axis import numeric_qtype, numeric_view
 from metaculus_bot.numeric.out_of_range_floor import floor_published_tails
 from metaculus_bot.numeric.pchip_processing import log_pchip_summary, reset_pchip_stats
 from metaculus_bot.performance_analysis.parsing import extract_model_display_name_from_reasoning
+from metaculus_bot.prompts import MARKET_SNAPSHOT_SECTION_HEADER, TS_ANCHOR_SECTION_HEADER
 from metaculus_bot.publish_gate import (
     publish_skipped_closed_count,
     record_publish_skipped_closed,
@@ -94,9 +95,16 @@ from metaculus_bot.publish_gate import (
 from metaculus_bot.publish_hardening import publish_attempt_failures, reset_publish_attempt_failures
 from metaculus_bot.question_platform import question_platform
 from metaculus_bot.research.agentic import python_tool
-from metaculus_bot.research.agentic.dispatch import format_tool_content, parse_arguments
+from metaculus_bot.research.agentic.dispatch import execute_external_call, format_tool_content, parse_arguments
+from metaculus_bot.research.agentic.image_messages import image_reference_message, image_source_urls
 from metaculus_bot.research.agentic.llm import call_role
-from metaculus_bot.research.agentic.loop_state import cache_token_usage, parse_replay_message, replay_response_message
+from metaculus_bot.research.agentic.loop_state import (
+    _ToolCall,
+    cache_token_usage,
+    parse_replay_message,
+    replay_response_message,
+)
+from metaculus_bot.research.agentic.peer_transcript import render_late_research
 from metaculus_bot.research.agentic.types import ContinuationContext, ResearchLoopResult, ToolOutcome
 from metaculus_bot.research.image_assets import ImageView
 from metaculus_bot.research.orchestrator import ResearchOrchestrator
@@ -104,6 +112,7 @@ from metaculus_bot.research.providers import (
     ResearchCallable,
 )
 from metaculus_bot.research.timeseries_anchor import _session_charts
+from metaculus_bot.research.workspace import workspace as workspace_context
 from metaculus_bot.run_status import RUN_STATUS
 from metaculus_bot.stacking_route import route_after_forecasts
 from metaculus_bot.time_budget import (
@@ -121,29 +130,36 @@ _forecaster_task_models: ContextVar[dict[asyncio.Task[Any], str] | None] = Conte
 
 
 CONTINUATION_INSTRUCTION = (
-    "Give your private post-research forecast now. Reconsider the initial estimate independently. Research and web tools are closed. Use run_python up to {max_calls} times for quantitative modeling, "
-    "simulation or distribution checks if useful, then end with the STRUCTURED FORECAST block.\n\n"
+    "Give your private post-research forecast now. Reconsider the initial estimate independently. Your research tools "
+    f"still work if you want to check something first. You have {CONTINUATION_MAX_STEPS} turns and at most "
+    f"{FORECASTER_SOFT_DEADLINE // 2} seconds in total. Use run_python up to {CONTINUATION_MAX_PYTHON_CALLS} times for "
+    "quantitative modeling, simulation or distribution checks if useful, then end with the STRUCTURED FORECAST block.\n\n"
 )
-CONTINUATION_RESEARCH_POINTER = "Research is in the preceding conversation."
-_CONTINUATION_RESEARCH_REFUSAL = (
-    "Research is over; only run_python is available for modeling and calculations. Emit your STRUCTURED FORECAST now."
-)
+_CONTINUATION_TOOL_REFUSAL = "This tool is not available now. Emit your STRUCTURED FORECAST instead."
 _CONTINUATION_PYTHON_CAP_REFUSAL = "The run_python limit is used up; emit your STRUCTURED FORECAST now."
 
 
+def continuation_research_pointer(briefing: str) -> str:
+    """Stand in for the research text, naming the sections whose prompt guidance is gated on their header."""
+    pointer = "Research is in the preceding conversation."
+    sections = [f"`{h}`" for h in (MARKET_SNAPSHOT_SECTION_HEADER, TS_ANCHOR_SECTION_HEADER) if h in briefing]
+    return f"{pointer} Its briefing includes {' and '.join(sections)}." if sections else pointer
+
+
 class ContinuationForecaster:
-    """Run a forecast on the research driver's conversation and transport."""
+    """Run a forecast on the research driver's conversation, transport and tools."""
 
     def __init__(self, model: str, context: ContinuationContext, deadline: float = float("inf")) -> None:
         self.model = model
         self.context = context
         self.deadline = deadline
         self.python_calls = 0
+        self.research_calls = 0
         self.steps = 0
         self.messages: list[dict[str, Any]] | None = None
 
     async def invoke(self, prompt: str | VisionMessageData) -> str:
-        instruction = CONTINUATION_INSTRUCTION.format(max_calls=CONTINUATION_MAX_PYTHON_CALLS)
+        instruction = CONTINUATION_INSTRUCTION
         if isinstance(prompt, VisionMessageData):
             content: str | list[dict[str, Any]] = [
                 {"type": "text", "text": instruction + prompt.prompt},
@@ -163,12 +179,18 @@ class ContinuationForecaster:
         elif self.messages[len(self.context.messages)] != user_message:
             raise ValueError("Continuation cannot be invoked with a different prompt")
         role_token = call_role.set(forecaster_role(OPUS_FORECASTER.model))
+        workspace_token = workspace_context.set(self.context.workspace) if self.context.workspace is not None else None
         try:
             return await self._continue(self.messages)
         finally:
+            if workspace_token is not None:
+                workspace_context.reset(workspace_token)
             call_role.reset(role_token)
             if self.python_calls:
                 logger.info("CONTINUATION_PYTHON: continuation_python_calls=%d", self.python_calls)
+            if self.research_calls:
+                question_ref = self.context.config.question_ref if self.context.config is not None else None
+                logger.info("CONTINUATION_RESEARCH: question=%s tool_calls=%d", question_ref, self.research_calls)
 
     async def _continue(self, messages: list[dict[str, Any]]) -> str:
         while self.steps < CONTINUATION_MAX_STEPS:
@@ -185,13 +207,47 @@ class ContinuationForecaster:
                 if not message["content"]:
                     raise ValueError("Forecast continuation returned no content")
                 return cast(str, message["content"])
-            replies = [await self._tool_reply(call) for call in calls]
-            messages.extend([replay, *replies])
+            messages.extend([replay, *await self._tool_replies(calls)])
             self.steps += 1
         raise ContinuationStepExhaustedError("Forecast continuation exhausted tool steps without emitting a forecast")
 
+    async def _tool_replies(self, calls: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Run one turn's calls together and return the messages that answer them."""
+        images_before = len(self.context.late_images)
+        tasks = [asyncio.create_task(self._tool_reply(call)) for call in calls]
+        try:
+            replies = await asyncio.gather(*tasks)
+        finally:
+            for task in tasks:
+                task.cancel()
+        new_images = [view.image_id for view in self.context.late_images[images_before:]]
+        return [*replies, image_reference_message(new_images)] if new_images else replies
+
+    async def _research_reply(self, call: dict[str, Any]) -> dict[str, Any]:
+        """Answer a late research call, recording the exchange for the peers as soon as it completes."""
+        context = self.context
+        assert context.config is not None
+        self.research_calls += 1
+        function = call["function"]
+        result = await execute_external_call(
+            _ToolCall(call["id"], function["name"], function["arguments"]),
+            context.tools_by_name,
+            context.config,
+            observe=context.tool_observer,
+        )
+        reply = {"role": "tool", "tool_call_id": call["id"], "name": function["name"], "content": result.content}
+        new_images = [view for view in result.image_views if view.image_id not in context.image_views]
+        for view in result.image_views:
+            context.image_views.setdefault(view.image_id, view)
+            context.image_sources.setdefault(view.image_id, set()).update(image_source_urls(view))
+        context.late_images.extend(new_images)
+        context.late_research.append(render_late_research(call, reply, [view.image_id for view in new_images]))
+        return reply
+
     async def _tool_reply(self, call: dict[str, Any]) -> dict[str, Any]:
         name = call["function"]["name"]
+        if name != "run_python" and name in self.context.tools_by_name:
+            return await self._research_reply(call)
         workspace = self.context.workspace
         max_chars = workspace.max_result_chars if workspace is not None else PYTHON_OUTPUT_LIMIT
         if name == "run_python" and workspace is not None and self.python_calls < CONTINUATION_MAX_PYTHON_CALLS:
@@ -212,10 +268,42 @@ class ContinuationForecaster:
             refusal = (
                 _CONTINUATION_PYTHON_CAP_REFUSAL
                 if name == "run_python" and self.python_calls >= CONTINUATION_MAX_PYTHON_CALLS
-                else _CONTINUATION_RESEARCH_REFUSAL
+                else _CONTINUATION_TOOL_REFUSAL
             )
             outcome = ToolOutcome(content_markdown=refusal, status="error", method="internal")
         return {"role": "tool", "tool_call_id": call["id"], "content": format_tool_content(name, outcome, max_chars)}
+
+
+PeerInputs = tuple[str, str | None, tuple[ImageView, ...]]  # research text, chart, images
+
+
+class PeerHandoff:
+    """The inputs every other forecast reads, prepared once.
+
+    While Opus is still in its forecast turn it can open more pages, so the peers wait for ``release``
+    and then all read the same inputs, late pages included.
+    """
+
+    def __init__(self, prepare: Callable[[], PeerInputs], *, hold: bool) -> None:
+        self._prepare = prepare
+        self._inputs: PeerInputs | None = None
+        self._released = asyncio.Event()
+        if not hold:
+            self.release()
+
+    def release(self) -> PeerInputs:
+        if self._inputs is None:
+            self._inputs = self._prepare()
+        self._released.set()
+        return self._inputs
+
+    async def inputs(self, max_wait_s: float) -> PeerInputs:
+        if not self._released.is_set() and max_wait_s > 0:
+            try:
+                await asyncio.wait_for(self._released.wait(), max_wait_s)
+            except TimeoutError:
+                logger.warning("Peers stopped waiting for the Opus forecast after %.0fs", max_wait_s)
+        return self.release()
 
 
 class ContinuationFallbackError(Exception):
@@ -1009,13 +1097,22 @@ class TemplateForecaster(CompactLoggingForecastBot):
         )
 
     def _prepare_peer_inputs(
-        self, question: MetaculusQuestion, research: str, loop_result: ResearchLoopResult | None
-    ) -> tuple[str, str | None, tuple[ImageView, ...]]:
-        transcript = loop_result.peer_transcript if loop_result else ""
-        briefing = loop_result.briefing if loop_result and loop_result.briefing is not None else research
+        self,
+        question: MetaculusQuestion,
+        research: str,
+        loop_result: ResearchLoopResult | None,
+        *,
+        chart_b64: str | None = None,
+    ) -> PeerInputs:
+        if loop_result is None:
+            return research, chart_b64, ()
+        context = loop_result.continuation_context
+        late_research = context.late_research if context is not None else []
+        late_images = context.late_images if context is not None else []
+        transcript = "\n\n".join(filter(None, [loop_result.peer_transcript, *late_research]))
+        briefing = loop_result.briefing if loop_result.briefing is not None else research
         member_research = f"{briefing}\n\n---\n\n{transcript}" if transcript else research
-        chart_b64 = self._pull_research_chart(question.id_of_question)
-        return member_research, chart_b64, tuple(loop_result.peer_images) if loop_result else ()
+        return member_research, chart_b64, (*loop_result.peer_images, *late_images)
 
     async def _prepare_forecast_tasks(
         self,
@@ -1026,26 +1123,18 @@ class TemplateForecaster(CompactLoggingForecastBot):
         context = loop_result.continuation_context if loop_result else None
         handed_off = False
         try:
-            member_research, chart_b64, peer_images = self._prepare_peer_inputs(question, research, loop_result)
+            chart_b64 = self._pull_research_chart(question.id_of_question)
+            peers = PeerHandoff(
+                lambda: self._prepare_peer_inputs(question, research, loop_result, chart_b64=chart_b64),
+                hold=any(_can_continue(llm, context) for llm in self._forecaster_llms),
+            )
+            briefing = loop_result.briefing if loop_result and loop_result.briefing is not None else research
             tasks = [
                 self._continuation_with_fallback(
-                    question,
-                    member_research,
-                    llm,
-                    context=context,
-                    time_budget=time_budget,
-                    chart_b64=chart_b64,
-                    peer_images=peer_images,
+                    question, briefing, llm, context=context, peers=peers, time_budget=time_budget, chart_b64=chart_b64
                 )
                 if _can_continue(llm, context)
-                else self._forecaster_with_soft_deadline(
-                    question,
-                    member_research,
-                    llm,
-                    qid=question.id_of_question,
-                    chart_b64=chart_b64,
-                    peer_images=peer_images,
-                )
+                else self._peer_forecast(question, llm, peers=peers, time_budget=time_budget)
                 for llm in self._forecaster_llms
             ]
             if (
@@ -1053,16 +1142,7 @@ class TemplateForecaster(CompactLoggingForecastBot):
                 and len(tasks) == 1
                 and self._forecaster_llms[0].model == OPUS_FORECASTER.model
             ):
-                tasks = [
-                    self._mantic_substitute(
-                        tasks[0],
-                        question,
-                        member_research,
-                        chart_b64=chart_b64,
-                        time_budget=time_budget,
-                        peer_images=peer_images,
-                    )
-                ]
+                tasks = [self._mantic_substitute(tasks[0], question, peers=peers, time_budget=time_budget)]
             handed_off = True
             return research, cast(list[Coroutine[Any, Any, ReasonedPrediction[Any]]], tasks), context
 
@@ -1070,15 +1150,22 @@ class TemplateForecaster(CompactLoggingForecastBot):
             if not handed_off and context is not None:
                 await context.cleanup()
 
+    async def _peer_forecast(
+        self, question: MetaculusQuestion, llm: GeneralLlm, *, peers: PeerHandoff, time_budget: QuestionTimeBudget
+    ) -> ReasonedPrediction[PredictionTypes]:
+        """Forecast once Opus is done opening pages, but never wait into this member's own full deadline."""
+        research, chart_b64, peer_images = await peers.inputs(time_budget.remaining_s() - FORECASTER_SOFT_DEADLINE)
+        return await self._forecaster_with_soft_deadline(
+            question, research, llm, qid=question.id_of_question, chart_b64=chart_b64, peer_images=peer_images
+        )
+
     async def _mantic_substitute(
         self,
         primary: Coroutine[Any, Any, ReasonedPrediction[Any]],
         question: MetaculusQuestion,
-        research: str,
         *,
-        chart_b64: str | None,
+        peers: PeerHandoff,
         time_budget: QuestionTimeBudget,
-        peer_images: tuple[ImageView, ...] = (),
     ) -> ReasonedPrediction[PredictionTypes]:
         task = asyncio.create_task(primary)
         try:
@@ -1107,6 +1194,7 @@ class TemplateForecaster(CompactLoggingForecastBot):
                 task_models[current_task] = MANTIC_FALLBACK_FORECASTER.model
             token = forecast_method.set("fallback")
             try:
+                research, chart_b64, peer_images = peers.release()
                 return await self._forecaster_with_soft_deadline(
                     question,
                     research,
@@ -1125,26 +1213,24 @@ class TemplateForecaster(CompactLoggingForecastBot):
     async def _continuation_with_fallback(
         self,
         question: MetaculusQuestion,
-        research: str,
+        briefing: str,
         llm: GeneralLlm,
         *,
         context: ContinuationContext | None,
+        peers: PeerHandoff,
         time_budget: QuestionTimeBudget,
         chart_b64: str | None,
-        peer_images: tuple[ImageView, ...] = (),
     ) -> ReasonedPrediction[PredictionTypes]:
         assert context is not None
         started = time.monotonic()
 
         async def attempt(
-            member: GeneralLlm, text: str, method: str, deadline_s: float
+            member: GeneralLlm, text: str, method: str, deadline_s: float, *, images: tuple[ImageView, ...] = ()
         ) -> tuple[Any, BaseException | None]:
             async def predict() -> ReasonedPrediction[PredictionTypes]:
                 token = forecast_method.set(method)
                 try:
-                    return await self._make_prediction(
-                        question, text, member, chart_b64, peer_images=peer_images if method == "fallback" else ()
-                    )
+                    return await self._make_prediction(question, text, member, chart_b64, peer_images=images)
                 finally:
                     forecast_method.reset(token)
 
@@ -1166,7 +1252,7 @@ class TemplateForecaster(CompactLoggingForecastBot):
         continuation = cast(
             GeneralLlm, ContinuationForecaster(llm.model, context, time.monotonic() + continuation_wall)
         )
-        pointer = CONTINUATION_RESEARCH_POINTER
+        pointer = continuation_research_pointer(briefing)
         cache_usage_token = continuation_cache_usage.set({"cache_read_tokens": 0, "cache_write_tokens": 0})
         try:
             prediction, error = await attempt(
@@ -1174,11 +1260,13 @@ class TemplateForecaster(CompactLoggingForecastBot):
             )
         finally:
             continuation_cache_usage.reset(cache_usage_token)
+            peers.release()
         if error is None:
             return cast(ReasonedPrediction[PredictionTypes], prediction)
         logger.warning("Continuation forecast failed for %s: %s; trying a single call", llm.model, error)
         remaining = min(FORECASTER_SOFT_DEADLINE - (time.monotonic() - started), time_budget.remaining_s())
-        prediction, error = await attempt(llm, research, "fallback", remaining)
+        research, _, peer_images = peers.release()
+        prediction, error = await attempt(llm, research, "fallback", remaining, images=peer_images)
         if error is not None:
             self._record_forecaster_drop(
                 model=llm.model, qid=question.id_of_question, cause=DROP_CAUSE_CONTINUATION_FALLBACK

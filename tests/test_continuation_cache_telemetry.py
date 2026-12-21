@@ -12,7 +12,7 @@ import pytest
 
 from metaculus_bot.aggregation_strategies import AggregationStrategy
 from metaculus_bot.constants import CONTINUATION_MAX_PYTHON_CALLS, CONTINUATION_MAX_STEPS
-from metaculus_bot.forecaster import ContinuationForecaster
+from metaculus_bot.forecaster import ContinuationForecaster, PeerHandoff
 from metaculus_bot.llm_configs import OPUS_FORECASTER
 from metaculus_bot.llm_retry import invoke_with_broad_retry
 from metaculus_bot.member_forecast import continuation_cache_usage
@@ -74,6 +74,7 @@ class TestContinuationCacheTelemetry:
                     "research",
                     OPUS_FORECASTER,
                     context=context,
+                    peers=PeerHandoff(lambda: ("research", None, ()), hold=True),
                     time_budget=budget,
                     chart_b64=None,
                 )
