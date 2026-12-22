@@ -1639,28 +1639,38 @@ production pulls that week hit the 40 s wall near page 76, at about 0.53 s per p
 `KALSHI_PREFETCH_EVENT_LIMIT` at 30,000 and `KALSHI_PREFETCH_MAX_PAGES` at 150 (the endpoint's maximum page is 200
 events) cover about six months of that growth, and a pull that reaches either bound with the cursor still open
 reports itself truncated, so running out shows up as an alert rather than a silently short universe. The 90 s
-wall fits 150 pages at the old 0.53 s per page, and comfortably at the measured rate under the current sleep.
+wall fits 150 pages at the 0.5 s per page that Kalshi's allowance sustains, with little left for other traffic.
 
-`KALSHI_PAGE_SLEEP_S` at 0.1 is measured, on the value itself. Four full cold pulls through the real
-`kalshi_prefetch_events` on 2026-10-21 (free unauthenticated GETs, 60 s apart, with the 90 s wall and the new
-bounds, via `scratch/market_port_2026-08-04/kalshi_page_sleep_probe.py`; receipt
-`qa_artifacts/kalshi_page_sleep_probe_2026-10-21_sleep0.1_wall90.json`) all completed: 14,929 to 14,940 events
-over 75 pages, zero 429s, wall 22.68 to 29.02 s. The August history is why the sleep exists at all: at zero sleep 2
-of 4 pulls took an HTTP 429 and lost 8 to 18% of the catalogue, while six pulls at 0.25 s were clean. Kalshi
-documents 20 reads a second for an authenticated basic account and states no unauthenticated limit, and 0.1 s
-paces the pull at roughly 3 requests a second. A 429 is deliberately non-retryable for this venue: the pull stops,
-reports incomplete and bumps both degradation counters, so a 429 returning is the signal to raise the sleep again,
-with the wall as the other lever. The probe was run from a residential IP, not a shared Actions runner, which is
-the one condition it did not cover.
+Kalshi rations `/events` with a token bucket, measured live on 2026-12-22 from a cloud address. The bucket holds
+600 tokens and refills at 200 a second, and one catalogue page costs 100 whatever its size or filters, so a scan can
+sustain 2 pages a second after a burst of 6. In all 950 responses that carried the headers,
+`(x-ratelimit-limit - x-ratelimit-remaining) / x-ratelimit-reset` was exactly 200.0, which makes `reset` the seconds
+until the bucket is full. A refused request costs nothing. The 429s carry those headers and the 200s usually do not,
+and a page served from Kalshi's CDN cache (`x-cache: Hit`, kept 15 s) is free.
 
-A note for re-probing: in August, back-to-back pulls 60 s apart got monotonically slower while 120 s gaps stayed
-flat, which looks like soft rate pressure that drains. Space probe pulls out, or the probe's own cadence produces
-the slowdown it reports.
+So a 429 is not a failure: the pull waits `(cost - remaining) / refill rate` seconds, all read off the refusal's own
+headers, and asks again until its 90 s wall. A 429 whose headers are missing or make no sense waits
+`HTTP_RETRY_BACKOFFS_SECS[0]` instead, and one that asks for more time than the wall has left ends the pull at once.
+An 81-page catalogue takes about 40 s with the bucket to ourselves. Other traffic drains the same bucket (28 to 199
+tokens a second during the measurements; a bucket per IP address is the likely reason but is not proven). The wall
+covers a scan while that traffic stays under about `200 - 100 * pages / 90` tokens a second: 110 at 81 pages, 100 at
+90, falling by 1 for every page the catalogue grows. Past that the pull ends incomplete, usually as `error(http_429)`,
+uncached and alertable, exactly as before. The `Kalshi catalogue:` log line reports what the other traffic spent
+(docs/telemetry_markers.md "KALSHI_CATALOGUE" says how to read it). If incomplete scans on the Actions runners keep
+showing more than that, the lever is fewer scans (sharing one across runs), not a different sleep.
+
+`KALSHI_PAGE_SLEEP_S` at 0.1 only spaces requests out, and is the shortest wait after a 429. It is not what keeps the
+pull inside the allowance, because no fixed sleep can while other traffic varies. Four full pulls at 0.1 s finished
+with no 429 from a residential address on 2026-10-21, in 22.68 to 29.02 s, faster than the bucket above allows, so
+either many of those pages were cached or the allowance was different then. They say nothing about it now: 14
+production runs lost the catalogue to a 429 at the same setting between 2026-12-20 and 2026-12-22, when the first
+refusal still ended the pull.
 
 Only a complete pull enters the 6-hour cache. An incomplete pull still serves the requesters already sharing its
 single-flight fetch, but it is not cached, so each later question that arrives after that fetch finishes starts a
-new pull and pays the wall again. Each Actions run is a fresh process, so every run that forecasts anything pays
-for one full pull.
+new pull and can wait up to the wall again. That wait does not add up inside one question: a snapshot runs one pull
+(two only if the pull it was sharing is cancelled), beside the query author, and its 193 s worst case above already
+counts the full 90 s. Each Actions run is a fresh process, so every run that forecasts anything pays for one full pull.
 
 ## Time-Series Anchor Provider (Phase B)
 

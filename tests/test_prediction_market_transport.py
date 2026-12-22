@@ -119,11 +119,13 @@ class TestCatalogueCaching:
         assert cached_ts <= time.monotonic()
 
     @pytest.mark.asyncio
-    async def test_a_pull_that_loses_a_LATER_page_caches_nothing(self, mock_question, kalshi_events_payload):
+    async def test_a_pull_that_loses_a_LATER_page_caches_nothing(
+        self, mock_question, kalshi_events_payload, monkeypatch
+    ):
         """The regression that let the cache bug ship: both sibling "does not poison" tests fail
         on page ONE, so a per-page cache warm never fired in them at all.
 
-        Page 1 succeeds with a cursor and page 2 is throttled, so the pull holds a real, truncated
+        Page 1 succeeds with a cursor and page 2 is lost, so the pull holds a real, truncated
         catalogue. That partial still serves THIS question — the pages it paid for are not thrown
         away — but nothing may be pinned for the 6h TTL, because the read path checks only the TTL
         and every later question would then report `ok(1)` against a true catalogue of two, with
@@ -135,7 +137,8 @@ class TestCatalogueCaching:
             **{
                 _KALSHI_EVENTS_URL: [
                     FakeResponse(200, page_one),
-                    FakeResponse(429, text="slow down"),
+                    FakeResponse(503, text="service unavailable"),
+                    FakeResponse(503, text="service unavailable"),
                     FakeResponse(200, kalshi_events_payload),
                 ]
             }
@@ -145,6 +148,7 @@ class TestCatalogueCaching:
         second.fine_print = ""
         second.unit_of_measure = ""
 
+        _no_backoff(monkeypatch)
         session = FakeSession(handlers)
         with (
             patch.object(pmp, "build_llm_with_openrouter_fallback", _market_llm(ranking=_rank_one_per_venue)),
@@ -156,8 +160,8 @@ class TestCatalogueCaching:
             assert "events" not in pmp._KALSHI_CACHE, "a truncated catalogue must not be pinned for the TTL"
             got_second = await pmp.fetch_market_snapshot(second, timeout=5.0)
 
-        assert first.sources["kalshi"] == "error(http_429)", "question 1 pays for the partial and reports it"
-        assert session._call_counts[_KALSHI_EVENTS_URL] == 3, "question 2 must re-issue HTTP, not ride the partial"
+        assert first.sources["kalshi"] == "error(http_503)", "question 1 pays for the partial and reports it"
+        assert session._call_counts[_KALSHI_EVENTS_URL] == 4, "question 2 must re-issue HTTP, not ride the partial"
         assert got_second.sources["kalshi"].startswith("ok(")
         assert [event["event_ticker"] for event in pmp._KALSHI_CACHE["events"][1]] == ["KXSPACEX-26", "KXOTHER-1"]
 
@@ -280,23 +284,26 @@ class TestCatalogueSingleFlight:
         assert all(obs.fetch_ok for obs in catalogues)
 
     @pytest.mark.asyncio
-    async def test_a_rate_limited_leader_hands_every_waiter_the_same_partial(self):
-        """A 429 mid-pagination is SHARED rather than retried by each waiter.
+    async def test_a_leader_that_loses_a_page_hands_every_waiter_the_same_partial(self, monkeypatch):
+        """A page lost mid-pagination is SHARED rather than retried by each waiter.
 
-        Re-asking a rate limiter from three more questions is a second violation, not a retry
-        (`_kalshi_fetch_events_page` refuses to retry a 429 for exactly that reason), so the
-        waiters get what the leader got: the partial catalogue plus its error token. One lost pull
-        also bumps the catalogue-failure counter ONCE, which is the honest count of pulls lost —
-        the pre-guard behaviour reported the same outage once per rate-limited question.
+        The leader has already spent the venue's retries, so three more questions re-asking would
+        only add load to whatever failed. The waiters get what the leader got: the partial
+        catalogue plus its error token. One lost pull also bumps the catalogue-failure counter
+        ONCE, which is the honest count of pulls lost — the pre-guard behaviour reported the same
+        outage once per question.
         """
+        _no_backoff(monkeypatch)
         session = FakeSession(
-            {_KALSHI_EVENTS_URL: [FakeResponse(200, _KALSHI_PAGE_ONE), FakeResponse(429, text="slow down")]}
+            {_KALSHI_EVENTS_URL: [FakeResponse(200, _KALSHI_PAGE_ONE), FakeResponse(503, text="unavailable")]}
         )
 
         results = await asyncio.gather(*(pmp._kalshi_catalogue(session, qid=None) for _ in range(4)))
 
-        assert session._call_counts[_KALSHI_EVENTS_URL] == 2, "the waiters must not re-ask the rate limiter"
-        assert [token for _events, token in results] == ["error(http_429)"] * 4
+        assert session._call_counts[_KALSHI_EVENTS_URL] == 1 + venues.KALSHI_PAGE_MAX_ATTEMPTS, (
+            "the waiters must not re-ask a venue that just failed"
+        )
+        assert [token for _events, token in results] == ["error(http_503)"] * 4
         assert [[event["event_ticker"] for event in events] for events, _token in results] == [["KXPAGEONE"]] * 4
         assert "events" not in pmp._KALSHI_CACHE, "a truncated catalogue must not be pinned for the TTL"
         assert pmp.kalshi_catalogue_fetch_failures() == 1, "one lost pull is one failure, not one per waiter"

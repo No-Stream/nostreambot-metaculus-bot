@@ -623,9 +623,12 @@ Four stages per question:
    check cannot see a pull that has started and not finished, so a run's concurrent
    questions used to open one whole pagination each against the same venue and be
    rate-limited for it. Callers arriving while a pull is in flight await that pull and
-   share its outcome, a failure included, since re-asking a rate limiter from three
-   more questions is a second violation rather than a retry. One lost pull therefore
+   share its outcome, a failure included, since the pull has already retried inside its
+   wall and three more questions re-asking would only add load. One lost pull therefore
    bumps `kalshi_catalogue_fetch_failures` once rather than once per waiting question.
+   A Kalshi 429 is not a failure: the pull waits for as long as the response's own
+   `x-ratelimit-*` headers say, and only its wall ends that (docs/constants.md
+   "KALSHI_PAGE_SLEEP_S").
    The catalogue is read from `api.elections.kalshi.com`, while Kalshi's current docs name
    `external-api.kalshi.com`. A read-only check on 2026-09-09 found no drift: both hosts
    returned byte-identical payloads for the same market and event endpoints and both

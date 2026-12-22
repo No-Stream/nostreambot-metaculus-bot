@@ -33,8 +33,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import time
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -70,8 +71,9 @@ KALSHI_EVENTS_URL = "https://api.elections.kalshi.com/trade-api/v2/events"
 KALSHI_PAGE_MAX_BYTES = 64 * 1024 * 1024
 KALSHI_PAGE_MAX_ATTEMPTS = 2
 _KALSHI_READ_CHUNK_BYTES = 65536
-# Mirrors the default retryable set (403 is Kalshi's rate-limit shape); >= 500 also retries.
-_KALSHI_RETRYABLE_STATUSES = frozenset({403, 429, 500, 502, 503, 504})
+# 429 is not here because it is not a failed attempt: see `_KalshiThrottle`. >= 500 also retries.
+_KALSHI_RETRYABLE_STATUSES = frozenset({403, 500, 502, 503, 504})
+KALSHI_THROTTLED = "error(http_429)"
 # ijson structural events, i.e. the ones carrying no scalar `value` to keep.
 _IJSON_CONTAINER_EVENTS = frozenset({"start_map", "map_key", "end_map", "start_array", "end_array"})
 
@@ -318,17 +320,79 @@ async def _stream_projected_page(resp: Any, projection: _PageProjection) -> tupl
     return "", total
 
 
-async def _kalshi_fetch_events_page(
-    session: Any, params: dict[str, str], *, timeout_s: float
-) -> tuple[list[dict[str, Any]] | None, str | None, str, bool]:
-    """One streamed ``/events`` page. Returns ``(events, cursor, reason, retryable)``.
+@dataclass(slots=True)
+class _KalshiThrottle:
+    """What one catalogue scan learns about Kalshi's allowance from the 429s it is sent.
 
-    ``retryable`` is True for transport failures, transient statuses, and a missing
-    ``events`` array (the "temporarily unavailable" 200 is a transient upstream state and
-    such a body is tiny). It is False for the size ceiling and for malformed JSON, where a
-    second identical request only burns budget — and for a 429: re-asking a rate limiter
-    0.5s later is not a retry, it is a second violation, so the pull stops early and refuses
-    to cache.
+    The allowance is a token bucket (docs/constants.md "KALSHI_PAGE_SLEEP_S"). Each 429 says what the
+    page ``cost``, what is ``remaining``, and how many seconds until the bucket is back at ``limit``
+    (``reset``), so the refill rate and the time until the page is affordable both come from Kalshi
+    rather than from a constant here. A refusal spends nothing.
+    """
+
+    refusals: int = 0
+    waited_s: float = 0.0
+    pages_paid: int = 0
+    page_cost: float = 0.0
+    refill_per_s: float = 0.0
+    # (clock, pages paid for so far) at the first and the latest 429 whose headers were readable.
+    first: tuple[float, int] | None = None
+    latest: tuple[float, int] | None = None
+
+    def page_served(self, headers: Mapping[str, str]) -> None:
+        """Count a page that cost us tokens. A page served from Kalshi's CDN cache is free."""
+        if not headers.get("x-cache", "").startswith("Hit"):
+            self.pages_paid += 1
+
+    def refused(self, headers: Mapping[str, str]) -> float:
+        """Record one 429 and return the seconds until the page is affordable.
+
+        Unreadable headers fall back to the ordinary backoff. The floor is there because another
+        caller behind the same address can spend the tokens first, so the wait can round to nothing.
+        """
+        self.refusals += 1
+        try:
+            cost, limit, remaining, reset = (
+                float(headers[f"x-ratelimit-{name}"]) for name in ("cost", "limit", "remaining", "reset")
+            )
+            refill_per_s = (limit - remaining) / reset
+            wait = (cost - remaining) / refill_per_s
+        except (KeyError, ValueError, ZeroDivisionError):
+            return HTTP_RETRY_BACKOFF_SECS
+        if not (refill_per_s > 0.0 and 0.0 < wait < math.inf):
+            return HTTP_RETRY_BACKOFF_SECS
+        self.page_cost, self.refill_per_s = cost, refill_per_s
+        self.latest = (time.monotonic(), self.pages_paid)
+        self.first = self.first or self.latest
+        return max(wait, KALSHI_PAGE_SLEEP_S)
+
+    def summary(self) -> str:
+        """The scan's throttling, as the tail of the harvested `KALSHI_CATALOGUE` log line.
+
+        ``others`` estimates the tokens a second that OTHER callers behind our address spent. The
+        bucket is nearly empty at every 429, so between the first and the latest one everything that
+        refilled was spent, and what our pages did not cost went to someone else.
+        """
+        others = "n/a"
+        if self.first is not None and self.latest is not None and self.latest[0] - self.first[0] >= 1.0:
+            seconds, pages = self.latest[0] - self.first[0], self.latest[1] - self.first[1]
+            others = f"{max(0.0, self.refill_per_s - self.page_cost * pages / seconds):.0f}"
+        return (
+            f"refusals={self.refusals} waited_s={self.waited_s:.1f} "
+            f"others_tokens_per_s={others} refill_per_s={self.refill_per_s:.0f}"
+        )
+
+
+async def _kalshi_fetch_events_page(
+    session: Any, params: dict[str, str], *, timeout_s: float, throttle: _KalshiThrottle
+) -> tuple[list[dict[str, Any]] | None, str | None, str, float | None]:
+    """One streamed ``/events`` page. Returns ``(events, cursor, reason, retry_after)``.
+
+    ``retry_after`` is the wait in seconds before asking again, or None when asking again is
+    pointless. It is set for transport failures, transient statuses, and a missing ``events``
+    array (the "temporarily unavailable" 200 is a transient upstream state and such a body is
+    tiny). It is None for the size ceiling and for malformed JSON, where a second identical
+    request only burns budget.
     """
     projection = _PageProjection()
 
@@ -337,58 +401,70 @@ async def _kalshi_fetch_events_page(
     try:
         async with session.get(KALSHI_EVENTS_URL, params=params, timeout=timeout) as resp:
             if resp.status != 200:
+                # Read even for a 429, so the connection goes back to the pool for the next ask.
                 snippet = await read_body_snippet(resp)
+                if resp.status == 429:
+                    # No warning each: a busy scan is refused hundreds of times. Its summary counts them.
+                    return None, None, KALSHI_THROTTLED, throttle.refused(resp.headers)
                 logger.warning(f"Kalshi events HTTP {resp.status}: {snippet}")
-                retryable = resp.status != 429 and (resp.status in _KALSHI_RETRYABLE_STATUSES or resp.status >= 500)
-                return None, None, f"error(http_{resp.status})", retryable
+                retryable = resp.status in _KALSHI_RETRYABLE_STATUSES or resp.status >= 500
+                return None, None, f"error(http_{resp.status})", HTTP_RETRY_BACKOFF_SECS if retryable else None
+            throttle.page_served(resp.headers)
             reason, total = await _stream_projected_page(resp, projection)
             if reason:
-                return None, None, reason, False
+                return None, None, reason, None
     except (TimeoutError, aiohttp.ClientError) as exc:
         logger.warning(f"Kalshi events transient error: {type(exc).__name__}: {exc}")
-        return None, None, f"error({type(exc).__name__})", True
+        return None, None, f"error({type(exc).__name__})", HTTP_RETRY_BACKOFF_SECS
 
     if not projection.saw_events_array:
         logger.warning(
             f"Kalshi events payload carried no top-level 'events' array ({total} bytes); "
             f"treating as a lost catalogue, not an empty one"
         )
-        return None, None, "error(no_events_array)", True
-    return projection.kept, projection.cursor, "", False
+        return None, None, "error(no_events_array)", HTTP_RETRY_BACKOFF_SECS
+    return projection.kept, projection.cursor, "", None
 
 
 async def _kalshi_fetch_page_with_retries(
-    session: Any, page_params: dict[str, str], *, deadline: float
+    session: Any, page_params: dict[str, str], *, deadline: float, throttle: _KalshiThrottle
 ) -> tuple[list[dict[str, Any]] | None, str | None, str]:
     """One page, retried inside the pull's wall. Returns ``(events, cursor, reason)``.
 
     ``events is None`` means the page was lost and ``reason`` is the token to report; the caller
     stops paginating on that. Every attempt's timeout is whatever the wall has LEFT, so retries
     can never overrun it, and a retry whose backoff alone would not fit gives up rather than
-    sleeping into the wall.
+    sleeping into the wall. A 429 uses up no attempt: it is Kalshi saying when to ask again, so
+    only the wall ends that wait, and a page the wall takes from us mid-wait is reported as
+    throttled rather than as whatever cut off the last request.
     """
-    events: list[dict[str, Any]] | None = None
-    reason = "error(unknown)"
-    for attempt in range(KALSHI_PAGE_MAX_ATTEMPTS):
+    reason = ""
+    failures = 0
+    while True:
         attempt_budget = deadline - time.monotonic()
         if attempt_budget <= 0.0:
-            return None, None, "error(wall_timeout)"
-        events, cursor_value, reason, retryable = await _kalshi_fetch_events_page(
-            session, page_params, timeout_s=attempt_budget
+            return None, None, reason or "error(wall_timeout)"
+        throttled = reason == KALSHI_THROTTLED
+        events, cursor_value, reason, retry_after = await _kalshi_fetch_events_page(
+            session, page_params, timeout_s=attempt_budget, throttle=throttle
         )
         if events is not None:
             return events, cursor_value, reason
-        if not retryable or attempt + 1 >= KALSHI_PAGE_MAX_ATTEMPTS:
-            break
-        if deadline - time.monotonic() <= HTTP_RETRY_BACKOFF_SECS:
+        remaining = deadline - time.monotonic()
+        if throttled and remaining <= 0.0:
+            return None, None, KALSHI_THROTTLED
+        if reason != KALSHI_THROTTLED:
+            failures += 1
+        if retry_after is None or failures >= KALSHI_PAGE_MAX_ATTEMPTS:
+            return None, None, reason
+        if remaining <= retry_after:
             logger.warning(f"Kalshi events {reason}: retry budget exhausted; giving up")
-            break
-        logger.warning(
-            f"Kalshi events {reason}; retry {attempt + 2}/{KALSHI_PAGE_MAX_ATTEMPTS} "
-            f"after {HTTP_RETRY_BACKOFF_SECS:.2f}s"
-        )
-        await asyncio.sleep(HTTP_RETRY_BACKOFF_SECS)
-    return None, None, reason
+            return None, None, reason
+        if reason == KALSHI_THROTTLED:
+            throttle.waited_s += retry_after
+        else:
+            logger.warning(f"Kalshi events {reason}; asking again after {retry_after:.2f}s")
+        await asyncio.sleep(retry_after)
 
 
 async def kalshi_prefetch_events(
@@ -406,12 +482,12 @@ async def kalshi_prefetch_events(
     runaway guard; the wall is wall-clock over the whole pull, retries included, so
     pagination can never overrun the snapshot's own timeout.
 
-    A 429 stops pagination and reports the pull incomplete, so a rate-limited exchange can
-    never be cached as a short catalogue for the TTL. The events accumulated up to a failure
-    are still returned, so the question that paid for the partial pull keeps it — but
-    ``complete=False`` tells the caller not to pin that partial list for 6h. Caching a
-    truncated (often empty) list is how one transient blip on the first question starved every
-    later question in the run.
+    A 429 waits for Kalshi's allowance to refill; one that outlasts the wall reports the pull
+    incomplete, so a rate-limited exchange can never be cached as a short catalogue for the TTL.
+    The events accumulated up to a failure are still returned, so the question that paid for
+    the partial pull keeps it — but ``complete=False`` tells the caller not to pin that partial
+    list for 6h. Caching a truncated (often empty) list is how one transient blip on the first
+    question starved every later question in the run.
 
     An EMPTY page whose cursor is still open takes the same route. Only an exhausted cursor
     ends pagination on its own terms; a page that returned no rows while still handing back a
@@ -422,6 +498,7 @@ async def kalshi_prefetch_events(
     """
     params = {"status": "open", "limit": "200", "with_nested_markets": "true"}
     deadline = time.monotonic() + wall_timeout
+    throttle = _KalshiThrottle()
     all_events: list[dict[str, Any]] = []
     cursor: str | None = None
     pages_ok = 0
@@ -440,7 +517,9 @@ async def kalshi_prefetch_events(
         if cursor:
             page_params["cursor"] = cursor
 
-        events, cursor_value, reason = await _kalshi_fetch_page_with_retries(session, page_params, deadline=deadline)
+        events, cursor_value, reason = await _kalshi_fetch_page_with_retries(
+            session, page_params, deadline=deadline, throttle=throttle
+        )
         if events is None:
             token, complete = reason or "error(unknown)", False
             pages_failed += 1
@@ -478,7 +557,8 @@ async def kalshi_prefetch_events(
         )
         token, complete = "dropped(runaway_bound)", False
     logger.info(
-        f"Kalshi catalogue: events={len(all_events)} pages={pages_ok} complete={complete} token={token or 'ok'}"
+        f"Kalshi catalogue: events={len(all_events)} pages={pages_ok} complete={complete} token={token or 'ok'} "
+        f"{throttle.summary()}"
     )
     return CataloguePull(events=all_events, token=token, tally=_FetchTally(pages_ok, pages_failed), complete=complete)
 

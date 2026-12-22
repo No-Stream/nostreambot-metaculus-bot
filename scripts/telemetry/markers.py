@@ -287,6 +287,16 @@ MARKER_SPECS: list[MarkerSpec] = [
         qid_kind=QID_KIND_QUESTION_ID,  # prediction_market.py emits question.id_of_question
     ),
     MarkerSpec(
+        "kalshi_catalogue",
+        # Why: optional tail keeps pre-2026-12-22 logs harvestable. Receipt: docs/telemetry_markers.md "KALSHI_CATALOGUE".
+        re.compile(
+            r"Kalshi catalogue:\s*events=(?P<events>\d+)\s+pages=(?P<pages>\d+)\s+complete=(?P<complete>\S+)"
+            r"\s+token=(?P<token>\S+)"
+            r"(?:\s+refusals=(?P<refusals>\S+)\s+waited_s=(?P<waited_s>\S+)"
+            r"\s+others_tokens_per_s=(?P<others_tokens_per_s>\S+)\s+refill_per_s=(?P<refill_per_s>\S+))?"
+        ),
+    ),
+    MarkerSpec(
         "market_child_render",
         # Why: named+collapsed==outcomes; else a render bug. Receipt: docs/telemetry_markers.md "MARKET_CHILD_RENDER".
         re.compile(
