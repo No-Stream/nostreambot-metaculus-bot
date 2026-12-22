@@ -356,10 +356,12 @@ async def test_unverified_links_keep_their_url(monkeypatch: pytest.MonkeyPatch) 
         ("Rates held [({one})].", "Rates held [([1])]."),
         ("Rates held [({one}),({two})].", "Rates held [([1]),([2])]."),
         ("Rates held [A: Fed]([{one}]({one})).", "Rates held [A: Fed]([1])."),
+        # Only a label that is nothing but a URL is dropped.
+        ("[Rates held, per https://fed.example]({one}).", "Rates held, per https://fed.example [1]."),
     ],
 )
 @pytest.mark.asyncio
-async def test_search_links_without_a_label_are_numbered(
+async def test_search_links_in_odd_shapes_are_numbered(
     monkeypatch: pytest.MonkeyPatch, cited: str, rendered: str
 ) -> None:
     monkeypatch.setenv("GOOGLE_API_KEY", "fake-key")
@@ -522,6 +524,8 @@ async def hanging_redirects(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[No
         (f"Turnout was 61% [[A: Electoral Commission]]({_SEARCH_REDIRECT}).", {}, True),
         # It searched and forgot to cite.
         ("Turnout was 61% [A: Electoral Commission].", {"web_search_queries": ["turnout"]}, True),
+        # Google recorded the pages it found but not the queries.
+        ("Turnout was 61% [A: Electoral Commission].", {"grounding_chunks": [SimpleNamespace()]}, True),
         # It read a page and forgot to cite.
         (
             "Turnout was 61% [A: Electoral Commission].",
@@ -534,8 +538,10 @@ async def hanging_redirects(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[No
             {"url_metadata": [CannedUrlMeta(_TARGET_ONE, CannedStatus("URL_RETRIEVAL_STATUS_ERROR"))]},
             False,
         ),
+        # It copied the prompt's example in place of a link.
+        (f"Turnout was 61% [[A: Electoral Commission]]({_SEARCH_REDIRECT.rpartition('/')[0]}/...).", {}, False),
     ],
-    ids=["links_timed_out", "searched_without_citing", "read_without_citing", "no_research"],
+    ids=["links_timed_out", "searched", "found_pages", "read_a_page", "no_research", "copied_example"],
 )
 @pytest.mark.asyncio
 async def test_forecasters_get_an_unconfirmed_answer_only_if_it_did_research(

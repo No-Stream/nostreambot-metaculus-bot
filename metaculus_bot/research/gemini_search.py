@@ -68,8 +68,8 @@ _CITED_LINK_RE = re.compile(
     r"\[(?P<label>(?:[^\[\]]|\[[^\[\]]*\])*)\]\((?P<url>https?://[^)\s]+)\)" + rf"|(?P<bare>{_SEARCH_REDIRECT_URL})"
 )
 _NO_CONFIRMED_LINK_NOTE = (
-    "[link not auto-checked] A simple automatic check could not confirm any link in this answer. It did search the "
-    "web or read pages, so it is probably still right.\n\n"
+    "[link not auto-checked] A simple automatic check could not confirm any link in this answer. It shows signs "
+    "of a web search or page read, so it is probably still right.\n\n"
 )
 # A link whose label IS a source-tier tag (``[A: NOAA](url)``), optionally inside one more
 # bracket pair (``[[A: NOAA](url)]``); the conditional group takes the closing bracket only
@@ -251,7 +251,7 @@ def _rewrite_cited_links(
     def replace(match: re.Match[str]) -> str:
         cited_url = match.group("bare") or match.group("url")
         # A label that is itself the URL says nothing the number or the kept URL doesn't.
-        label = "" if match.group("bare") or "://" in match.group("label") else match.group("label")
+        label = re.sub(r"^https?://\S+$", "", match.group("label") or "")
         target = cited_url if cited_url in read_urls else resolved_redirects.get(cited_url)
         if target is None:
             unverified_urls.add(cited_url)
