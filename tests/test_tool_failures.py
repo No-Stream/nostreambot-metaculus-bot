@@ -131,6 +131,7 @@ class TestToolFailures:
             result,
             Trace(),
             LeakGate("Question"),
+            briefing="",
         )
         assert forecast == "forecast"
         assert error is None

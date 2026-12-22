@@ -33,13 +33,6 @@ from metaculus_bot.constants import (
     GOOGLE_API_KEY_ENV,
 )
 from metaculus_bot.prompts import web_research_prompt
-from metaculus_bot.research.bracket_groups import (
-    BRACKET_GROUP_RE,
-    iter_group_items,
-    join_group_items,
-    rebuild_group,
-)
-from metaculus_bot.research.gemini_attribution import rewrite_unsupported_attributions
 from metaculus_bot.research.gemini_client_config import build_gemini_http_options, gemini_thinking_config
 from metaculus_bot.research.gemini_usage import log_gemini_usage
 from metaculus_bot.research.provider_diagnostics import record_provider_detail
@@ -65,15 +58,24 @@ __all__ = [
     "invoke_gemini_grounded",
 ]
 
-_MARKDOWN_LINK_RE = re.compile(r"\[(?P<label>(?:[^\[\]]|\[[^\[\]]*\])*)\]\((?P<url>https?://[^)\s]+)\)")
+# The copied token is base64url, so a match stops at the punctuation around it. It also cannot match
+# the prompt's own "grounding-api-redirect/..." example.
+_SEARCH_REDIRECT_URL = (
+    rf"https?://{re.escape(SEARCH_REDIRECT_HOST)}{re.escape(SEARCH_REDIRECT_PATH_PREFIX)}[A-Za-z0-9_=%-]+"
+)
+# A markdown link, or a search link the model wrote without a label (``[(url)]``, ``(url)``).
+_CITED_LINK_RE = re.compile(
+    r"\[(?P<label>(?:[^\[\]]|\[[^\[\]]*\])*)\]\((?P<url>https?://[^)\s]+)\)" + rf"|(?P<bare>{_SEARCH_REDIRECT_URL})"
+)
+_NO_CONFIRMED_LINK_NOTE = (
+    "[link not auto-checked] A simple automatic check could not confirm any link in this answer. It shows signs "
+    "of a web search or page read, so it is probably still right.\n\n"
+)
 # A link whose label IS a source-tier tag (``[A: NOAA](url)``), optionally inside one more
 # bracket pair (``[[A: NOAA](url)]``); the conditional group takes the closing bracket only
 # when it took the opening one.
 _TIER_TAG_LINK_LABEL_RE = re.compile(
     r"(?P<outer>\[)?\[(?P<tag>[A-D]: [^\[\]\n]+)\]\((?P<url>https?://[^)\s]+)\)(?(outer)\])"
-)
-_RAW_SEARCH_REDIRECT_RE = re.compile(
-    rf"https?://{re.escape(SEARCH_REDIRECT_HOST)}{re.escape(SEARCH_REDIRECT_PATH_PREFIX)}\S+"
 )
 
 
@@ -163,10 +165,9 @@ def _format_url_context_marker(reported: bool, entries: list[tuple[str, str]]) -
 # (``[v2.1.3]``). Zero of those 2,609 groups is anything but a citation index (validation:
 # scratch/next_season_bundle_2026-09/item3_citation_strip/VALIDATION.md).
 #
-# What a bracket group IS, where its items split, and how a rewritten one is put back
-# together all come from ``research/bracket_groups.py`` — the same grammar the attribution
-# check reads the same text through immediately after this pass, so the two cannot come to
-# disagree about one string. Only the index token itself is this pass's own.
+# A group is a single-line bracketed run with no nested bracket; a multi-line or nested one is
+# markdown structure. ``pre`` captures the space in front, so deleting a whole group takes it along.
+_BRACKET_GROUP_RE = re.compile(r"(?P<pre>(?<=\S) )?\[(?P<inner>[^\[\]\n]*)\]")
 _CITATION_INDEX_RE = re.compile(r"(?<![^\s,;:])\d{1,2}(?:\.\d{1,2})+(?=\s*(?:[,;:]|$))")
 
 
@@ -195,24 +196,18 @@ def _strip_model_citation_indices(text: str) -> str:
         stripped_inner = _CITATION_INDEX_RE.sub("", inner)
         if stripped_inner == inner:
             return match.group(0)
-        # An item that is nothing but punctuation once its index is gone said only the
-        # index; dropping it (rather than emptying it) is this pass's own filter, which is
-        # why ``iter_group_items`` hands items over raw.
-        kept: list[tuple[str, str]] = []
-        for separator, item in iter_group_items(stripped_inner):
-            tidied = _tidy_group_item(item)
-            if any(char.isalnum() for char in tidied):
-                kept.append((separator, tidied))
+        # Splitting on a captured separator keeps the model's own ``;`` versus ``,``. An item that is
+        # nothing but punctuation once its index is gone said only the index, so it goes too.
+        parts = ["", *re.split(r"([,;])", stripped_inner)]
+        items = zip(parts[::2], map(_tidy_group_item, parts[1::2]), strict=True)
+        kept = [(separator, item) for separator, item in items if any(char.isalnum() for char in item)]
         if not kept:
             return ""
-        return rebuild_group(match, join_group_items(kept))
+        first, rest = kept[0][1], kept[1:]
+        joined = first + "".join(f"{separator} {item}" for separator, item in rest)
+        return f"{match.group('pre') or ''}[{joined}]"
 
-    return BRACKET_GROUP_RE.sub(replace, text)
-
-
-def _grounded_source_labels(sources: Sequence[tuple[int, str, str]]) -> list[str]:
-    """Return the domains represented by the numbered verified source list."""
-    return [domain for _number, domain, _url in sources]
+    return _BRACKET_GROUP_RE.sub(replace, text)
 
 
 def _render_sources_section(sources: Sequence[tuple[int, str, str]]) -> str:
@@ -224,103 +219,65 @@ def _render_sources_section(sources: Sequence[tuple[int, str, str]]) -> str:
     return "\n".join(lines)
 
 
-def _check_attributions(text: str, sources: Sequence[tuple[int, str, str]], *, qid: int | None) -> str:
-    """Mark the tier-tag attributions this response's own grounding record cannot back.
-
-    Runs AFTER the citation-index strip, on the annotated body only (the ``### Sources``
-    block is appended afterwards and never passes through), and only where we have
-    renderable grounded labels to compare against — an empty label list is a measurement
-    failure rather than a verdict, so it leaves every tag standing and records nothing.
-    That absence is the signal: on a schema-v2 record, no ``unsupported_attributions``
-    count means the check had no evidence base (or the record predates it), while a
-    recorded 0 means it ran and found nothing.
-
-    Deliberately NOT alertable and nothing keys on the count: 70% of the archived corpus's
-    outlet-named tier tags are unsupported, so this is the model's habitual embellishment
-    rather than a bot defect, and an absent outlet does not make the FACT wrong.
-    """
-    labels = _grounded_source_labels(sources)
-    if not labels:
-        return text
-    checked = rewrite_unsupported_attributions(text, labels)
-    # ``tier_tags`` rides alongside because the count this check exists to report is not
-    # readable without it: the marker below is gated on ``unsupported``, so a response that
-    # carried no tier tags at all and one whose every tag was backed both archive as
-    # ``unsupported_attributions=0`` and log nothing. It counts OUTLET-NAMED tier items only;
-    # tags naming a class of source rather than an outlet ("official", "peer-reviewed
-    # journal") are rewritten too but counted apart as ``generic_tier_tags``, so the two
-    # together are every checked tier item.
-    record_provider_detail(
-        qid,
-        "gemini_search",
-        {
-            "counts": {
-                "tier_tags": checked.tagged,
-                "generic_tier_tags": checked.generic,
-                "unsupported_attributions": checked.unsupported,
-            }
-        },
-    )
-    if checked.unsupported:
-        # ``labels`` rides the line because the same count reads completely differently
-        # against it: q38195 named 21 outlets over ONE verified domain. ``generic`` is
-        # appended last (2026-09-24) so the fields before it keep their positions.
-        logger.info(
-            f"GEMINI_UNSUPPORTED_ATTRIBUTION: question={qid} tagged={checked.tagged} "
-            f"unsupported={checked.unsupported} groups={checked.groups_rewritten} labels={len(labels)} "
-            f"generic={checked.generic}"
-        )
-    return checked.text
-
-
 def _bracket_tier_tag_link_labels(text: str) -> str:
     """Rewrite a tier-tag link label to ``[[A: NOAA]](url)``, which renders ``[A: NOAA] [N]``.
 
     Once the prompt asked tags to name the outlet, Gemini started using the tag as the link's
     "source name" (4 of 5 responses in the 2026-09-24 named-tag probe, 95 of about 101 tags).
     A plain label renders without its brackets (``A: NOAA [1]``) and a wrapped one as
-    ``[A: NOAA [1]]``; the attribution check's bracket grammar sees neither, and the
-    forecaster's ladder reads tags in the ``[A: ...]`` shape.
+    ``[A: NOAA [1]]``, but the forecaster's ladder reads tags in the ``[A: ...]`` shape.
     """
     return _TIER_TAG_LINK_LABEL_RE.sub(lambda match: f"[[{match.group('tag')}]]({match.group('url')})", text)
 
 
+def _cited_urls(text: str) -> list[str]:
+    return [match.group("bare") or match.group("url") for match in _CITED_LINK_RE.finditer(text)]
+
+
 def _rewrite_cited_links(
     text: str,
-    matches: Sequence[re.Match[str]],
     resolved_redirects: dict[str, str],
     read_urls: set[str],
 ) -> tuple[str, list[tuple[int, str, str]], set[str], set[str]]:
-    """Replace cited links and return text, numbered sources, verified URLs, and unverified URLs."""
+    """Number the links that check out, and keep the URL of the ones that don't.
+
+    Returns the text, the numbered sources, the verified URLs and the unverified URLs.
+    """
     source_numbers: dict[str, int] = {}
     sources: list[tuple[int, str, str]] = []
     verified_urls: set[str] = set()
     unverified_urls: set[str] = set()
-    replacements: list[tuple[int, int, str]] = []
-    for match in matches:
-        cited_url = match.group("url")
-        if is_search_redirect(cited_url):
-            target = resolved_redirects.get(cited_url)
-        elif cited_url in read_urls:
-            target = cited_url
-        else:
-            target = None
+
+    def replace(match: re.Match[str]) -> str:
+        cited_url = match.group("bare") or match.group("url")
+        # A label that is itself the URL says nothing the number or the kept URL doesn't.
+        label = re.sub(r"^https?://\S+$", "", match.group("label") or "")
+        target = cited_url if cited_url in read_urls else resolved_redirects.get(cited_url)
         if target is None:
             unverified_urls.add(cited_url)
-            replacement = f"{match.group('label')} [unverified link]"
-        else:
-            verified_urls.add(cited_url)
-            number = source_numbers.get(target)
-            if number is None:
-                number = len(sources) + 1
-                source_numbers[target] = number
-                hostname = urlsplit(target).hostname or target
-                sources.append((number, hostname.removeprefix("www."), target))
-            replacement = f"{match.group('label')} [{number}]"
-        replacements.append((match.start(), match.end(), replacement))
-    for start, end, replacement in reversed(replacements):
-        text = text[:start] + replacement + text[end:]
-    return _RAW_SEARCH_REDIRECT_RE.sub("[unverified link]", text), sources, verified_urls, unverified_urls
+            return f"{f'{label} ({cited_url})' if label else cited_url} [link not auto-checked]"
+        verified_urls.add(cited_url)
+        if target not in source_numbers:
+            source_numbers[target] = len(sources) + 1
+            hostname = urlsplit(target).hostname or target
+            sources.append((source_numbers[target], hostname.removeprefix("www."), target))
+        marker = f"[{source_numbers[target]}]"
+        return f"{label} {marker}" if label else marker
+
+    return _CITED_LINK_RE.sub(replace, text), sources, verified_urls, unverified_urls
+
+
+def _shows_research(response: genai_types.GenerateContentResponse) -> bool:
+    """Whether anything shows that this response searched or read a page.
+
+    Google often omits its search record (``grounding_metadata``), so a search link copied into the
+    text counts too: only the search tool hands those out.
+    """
+    metadata = response.candidates[0].grounding_metadata if response.candidates else None
+    if metadata is not None and (metadata.web_search_queries or metadata.grounding_chunks):
+        return True
+    _reported, _n_total, n_read, _entries = extract_url_context_telemetry(response)
+    return n_read > 0 or re.search(_SEARCH_REDIRECT_URL, response.text or "") is not None
 
 
 def _format_grounded_response(
@@ -330,7 +287,7 @@ def _format_grounded_response(
     qid: int | None = None,
     model: str | None = None,
 ) -> str:
-    """Rewrite self-cited links, enforce the verification floor, and render resolved sources.
+    """Rewrite self-cited links and render resolved sources, or suppress an unresearched answer.
 
     Output format:
         <response text>
@@ -340,38 +297,40 @@ def _format_grounded_response(
         [2] <domain> — <resolved URL>
         ...
 
-    A response with no verified cited links is suppressed as ungrounded parametric output.
+    A response with no verified link is kept behind a one-line note when it shows that it searched
+    or read a page. Only one that shows neither is suppressed, as recall rather than research.
     ``qid`` and ``model`` make the suppression warning and self-citation marker greppable.
     """
     text = response.text or ""
     if not text:
         return ""
 
-    candidates = response.candidates
-    metadata = candidates[0].grounding_metadata if candidates else None
     _reported, _n_url_total, _n_url_success, url_entries = extract_url_context_telemetry(response)
     read_urls = {
         url for status, url in url_entries if status == URL_RETRIEVAL_SUCCESS and url and not is_search_redirect(url)
     }
     text = _bracket_tier_tag_link_labels(text)
-    matches = list(_MARKDOWN_LINK_RE.finditer(text))
-    cited_urls = [match.group("url") for match in matches]
-    text, sources, verified_urls, unverified_urls = _rewrite_cited_links(
-        text, matches, resolved_redirects or {}, read_urls
-    )
+    cited_urls = _cited_urls(text)
+    text, sources, verified_urls, unverified_urls = _rewrite_cited_links(text, resolved_redirects or {}, read_urls)
 
     logger.info(
         f"GEMINI_SELF_CITATION: question={qid} model={model} links={len(cited_urls)} "
         f"unique={len(set(cited_urls))} resolved={len(verified_urls)} "
         f"unverified={len(unverified_urls)} sources={len(sources)}"
     )
-    if not verified_urls:
-        n_queries = len(metadata.web_search_queries or []) if metadata is not None else 0
-        logger.warning(f"GEMINI_UNGROUNDED_SUPPRESSED: question={qid} model={model} queries={n_queries}")
+    if not verified_urls and not _shows_research(response):
+        # Always 0 here, since a recorded query is enough to keep the answer; the archive's parser expects the field.
+        logger.warning(f"GEMINI_UNGROUNDED_SUPPRESSED: question={qid} model={model} queries=0")
         record_provider_detail(qid, "gemini_search", {"sources": {"grounding": "error(ungrounded_suppressed)"}})
         return ""
-    annotated = _strip_model_citation_indices(text)
-    return _check_attributions(annotated, sources, qid=qid) + _render_sources_section(sources)
+    # ``verified_links=0`` on a kept answer is what tells the note path from a suppression.
+    record_provider_detail(
+        qid,
+        "gemini_search",
+        {"counts": {"verified_links": len(verified_urls), "unchecked_links": len(unverified_urls)}},
+    )
+    note = "" if verified_urls else _NO_CONFIRMED_LINK_NOTE
+    return note + _strip_model_citation_indices(text) + _render_sources_section(sources)
 
 
 async def _generate_grounded(
@@ -417,10 +376,7 @@ async def _generate_grounded(
 async def _resolve_cited_redirects(response: genai_types.GenerateContentResponse, *, deadline: float) -> dict[str, str]:
     """Resolve cited Google redirect URLs inside the remaining provider wall."""
     remaining_s = deadline - asyncio.get_running_loop().time()
-    if remaining_s <= 0:
-        return {}
-    cited_urls = [match.group("url") for match in _MARKDOWN_LINK_RE.finditer(response.text or "")]
-    redirect_urls = [url for url in cited_urls if is_search_redirect(url)]
+    redirect_urls = [url for url in _cited_urls(response.text or "") if is_search_redirect(url)]
     return await resolve_search_redirects(
         redirect_urls, timeout_s=min(GEMINI_SEARCH_LINK_RESOLVE_TIMEOUT_S, remaining_s)
     )

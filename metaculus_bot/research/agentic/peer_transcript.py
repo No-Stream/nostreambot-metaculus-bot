@@ -191,8 +191,20 @@ def _result_body(message: dict[str, Any], withheld: str | None) -> str:
     return body.replace(withheld, _REDACTED)
 
 
+def render_late_research(call: dict[str, Any], reply: dict[str, Any], image_ids: list[str]) -> str:
+    """One tool exchange from the researcher's forecast turn, without anything it wrote around the call."""
+    exchange = [{"role": "assistant", "tool_calls": [call]}, reply]
+    return "\n\n".join([*_render_messages(exchange), *(f"Image {image_id}" for image_id in image_ids)])
+
+
 def render_peer_transcript(messages: list[dict[str, Any]], initial_files: str = "") -> str:
     parts = [initial_files.strip()] if initial_files else []
+    parts.extend(_render_messages(messages))
+    return "## Research agent transcript\n\n" + "\n\n".join(parts) if parts else ""
+
+
+def _render_messages(messages: list[dict[str, Any]]) -> list[str]:
+    parts: list[str] = []
     private_calls: set[str] = set()
     redacted_calls: dict[str, str] = {}
     for index, message in enumerate(messages):
@@ -214,4 +226,4 @@ def render_peer_transcript(messages: list[dict[str, Any]], initial_files: str = 
             parts.extend(f"Image {block['image_id']}" for block in content if block["type"] == "image_reference")
         elif role == "user" and index > 1:
             parts.append(f"### Research status\n{content}")
-    return "## Research agent transcript\n\n" + "\n\n".join(parts) if parts else ""
+    return parts

@@ -3,11 +3,13 @@ from pathlib import Path
 from metaculus_bot.backtest import cli, runner
 from metaculus_bot.backtest.legacy import convert_legacy_run
 from metaculus_bot.backtest.model_call import BacktestKeys
+from tests.backtest.backtest_fakes import restore_legacy_forecast_prompt
 
 FIXTURE = Path("tests/fixtures/backtest_legacy")
 
 
 def test_resume_into_converted_directory_sends_only_new_arm(tmp_path, monkeypatch) -> None:
+    restore_legacy_forecast_prompt(monkeypatch)
     out = tmp_path / "converted"
     convert_legacy_run(FIXTURE / "cross_pollination_main", FIXTURE / "prompt_trim_trimmed", out)
     monkeypatch.setattr(runner, "load_keys", lambda _: BacktestKeys("unused", "unused"))

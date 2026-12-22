@@ -29,8 +29,10 @@ Research quality is a judgment for the forecasters.
    calculations are withheld too. Other tool fields stay visible. Free prose and images
    can still disclose estimates, so the researcher must keep its own answer private.
 3. The researcher continues its own conversation to forecast independently. It retains the
-   initial estimate, updates, Python session, files and provider cache context. Its forecast and further calculations occur
-   after the panel's inputs have been frozen. This forecast counts as a regular member.
+   initial estimate, updates, Python session, files and provider cache context. Its research tools still work in
+   that turn, inside the continuation's own time and step limits. The panel starts when the turn ends and
+   gets any late tool calls, results and images after the transcript. It never gets what the researcher wrote
+   in that turn, its Python there, plots it saved and viewed there, or its forecast. This forecast counts as a regular member.
 4. Only the briefing and a completed report enter the public research section. Publication still
    uses the existing aggregation, survivor, size and close-time rules. Internal research archives
    retain the replay messages, including private calls. Never use those raw messages as peer input.
@@ -72,7 +74,7 @@ with an empty namespace in the same directory. Long output
 shows both ends and gives a read-only path under `../outputs`. A tool result is bounded
 before it enters the conversation. The panel sees exactly that result. It cannot inspect
 the working directory. Print the dates, units, denominator and missingness needed to interpret
-an aggregate. The workspace is released when the last continuation finishes or is cancelled.
+an aggregate. The workspace and the HTTP session are released when the last continuation finishes or is cancelled.
 
 ## Limits and verification
 
@@ -110,7 +112,10 @@ A normal answer with no calls is complete. When interrupted, completed exchanges
 outstanding calls get interruption replies and peers see the reason. An unfinished draft
 stays out of the public report. A failed start can use the existing fallback within budget.
 The continuing member has a separate bounded Python allowance and the usual single-call
-fallback. No new provider, paid verification step or scheduled run is required.
+fallback. The panel waits for its forecast turn, at most half of `FORECASTER_SOFT_DEADLINE`, and never past the
+point where less than one full `FORECASTER_SOFT_DEADLINE` of the question's budget is left. A turn that fails or
+times out releases the panel at once with whatever late results completed. The internal research archive is
+written before the forecast turn, so `CONTINUATION_RESEARCH` counts late calls but their pages are not archived. No new provider, paid verification step or scheduled run is required.
 
 The nonpublishing agent probe requires separate approval for each live run. It writes
 per-question research records and private JSON containing the conversation and member

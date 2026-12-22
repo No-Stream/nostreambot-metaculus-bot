@@ -33,7 +33,7 @@ from metaculus_bot.constants import (
 )
 from metaculus_bot.credit_telemetry import drain_litellm_callbacks, owner_spend_usd, spend_owner
 from metaculus_bot.exceptions import UnitMismatchError, ValueExtractionError
-from metaculus_bot.forecaster import CONTINUATION_RESEARCH_POINTER, ContinuationForecaster
+from metaculus_bot.forecaster import ContinuationForecaster, continuation_research_pointer
 from metaculus_bot.llm_retry import ContinuationStepExhaustedError
 from metaculus_bot.research.agentic.dispatch import parse_arguments
 from metaculus_bot.research.agentic.driver_prompt import SupportedQuestion
@@ -43,6 +43,7 @@ from metaculus_bot.research.agentic.tools import question_ladder_context
 from metaculus_bot.research.agentic.types import ContinuationContext, LoopConfig, LoopResult, ToolOutcome, ToolSpec
 from metaculus_bot.research.agentic_gap_fill import build_loop_inputs
 from metaculus_bot.research.fetch_ladder import guard, run_cache
+from metaculus_bot.research.fetch_ladder.context import LadderContext
 from metaculus_bot.research.workspace import workspace as workspace_context
 
 logger = logging.getLogger(__name__)
@@ -83,6 +84,11 @@ class _Continuation(ContinuationForecaster):
         self.trace.continuation.append(messages[-1])
         return await super()._continue(messages)
 
+    async def _tool_replies(self, calls: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        replies = await super()._tool_replies(calls)
+        self.trace.continuation.extend(replies)
+        return replies
+
     async def _tool_reply(self, call: dict[str, Any]) -> dict[str, Any]:
         function = call["function"]
         try:
@@ -95,12 +101,11 @@ class _Continuation(ContinuationForecaster):
         reply = await super()._tool_reply(call)
         if function["name"] == "run_python":
             reply["content"] = self.gate.lines(reply["content"], f"continuation.run_python.{call['id']}")
-        self.trace.continuation.append(reply)
         return reply
 
 
 async def _forecast(
-    question: SupportedQuestion, result: LoopResult, trace: Trace, gate: LeakGate
+    question: SupportedQuestion, result: LoopResult, trace: Trace, gate: LeakGate, *, briefing: str
 ) -> tuple[str | None, str | None]:
     if result.telemetry.error:
         if result.telemetry.error == repr(QuestionSpendCap("question_spend_cap")):
@@ -112,7 +117,7 @@ async def _forecast(
     if context is None:
         return None, "no_continuation_context"
     trace.phase = "continuation"
-    prompt = render_prompt(question, CONTINUATION_RESEARCH_POINTER)
+    prompt = render_prompt(question, continuation_research_pointer(briefing))
     wall = FORECASTER_SOFT_DEADLINE / 2
     continuation = _Continuation(context, trace, gate, time.monotonic() + wall)
     try:
@@ -198,10 +203,11 @@ async def _research(
     arm: str,
     trace: Trace,
     *,
+    ctx: LadderContext,
     gate: LeakGate,
     deps: LiveDeps,
     options: LiveOptions,
-) -> tuple[LoopResult, int]:
+) -> LoopResult:
     model = model_by_label(options.experiment.model_label)
     owner = f"{snapshot.question_id}:{arm}"
     today = datetime.now(UTC).date().isoformat()
@@ -222,24 +228,21 @@ async def _research(
             outcome.content_markdown = gate.lines(outcome.content_markdown, f"{name}.error")
         trace.observe(name, arguments, outcome)
 
-    async with guard._get_session() as session:
-        ctx = question_ladder_context(session=session)
-        excluded_tools = set(options.excluded_tools)
-        tools = [tool for tool in deps.build_tools(question.question_text, ctx=ctx) if tool.name not in excluded_tools]
-        result = await run_agentic_loop(
-            system_prompt_for(arm, inputs, today),
-            inputs.user_brief,
-            [gate.wrap(tool) for tool in tools],
-            config,
-            protocol=protocol_for(arm),
-            llm_call=trace.wrap(deps.llm_call_for(config)),
-            now=deps.now,
-            tool_observer=observe,
-            initial_images=snapshot.images,
-            resolution_source_urls=[],
-            log_prefix=f"{owner} ",
-        )
-    return result, RESOLUTION_SOURCE_URL_CONTEXT_MAX_ATTEMPTS - ctx.shared.url_context_attempts_left
+    excluded_tools = set(options.excluded_tools)
+    tools = [tool for tool in deps.build_tools(question.question_text, ctx=ctx) if tool.name not in excluded_tools]
+    return await run_agentic_loop(
+        system_prompt_for(arm, inputs, today),
+        inputs.user_brief,
+        [gate.wrap(tool) for tool in tools],
+        config,
+        protocol=protocol_for(arm),
+        llm_call=trace.wrap(deps.llm_call_for(config)),
+        now=deps.now,
+        tool_observer=observe,
+        initial_images=snapshot.images,
+        resolution_source_urls=[],
+        log_prefix=f"{owner} ",
+    )
 
 
 async def _extract_rows(
@@ -255,7 +258,7 @@ async def _extract_rows(
 ) -> SessionResult:
     owner = f"{snapshot.question_id}:{arm}"
     try:
-        reply, cause = await _forecast(question, result, trace, gate)
+        reply, cause = await _forecast(question, result, trace, gate, briefing=snapshot.research)
     finally:
         if result.continuation_context is not None:
             await result.continuation_context.cleanup()
@@ -296,8 +299,8 @@ def _summarize(final: CallRow, result: LoopResult, trace: Trace, paid: int, *, e
         findings_banked=counters.findings_banked,
         spend_by_role=dict(trace.spend),
         unpriced_calls={
-            "exa": telemetry.per_tool_counts.get("search_web", 0),
-            "asknews": telemetry.per_tool_counts.get("search_news", 0),
+            "exa": telemetry.per_tool_counts.get("search_web", 0) + trace.late_tool_counts["search_web"],
+            "asknews": telemetry.per_tool_counts.get("search_news", 0) + trace.late_tool_counts["search_news"],
             "gemini": paid,
         },
         resumed=False,
@@ -321,9 +324,12 @@ async def run_session(
     label = options.experiment.model_label
     trace = Trace()
     gate = LeakGate(question.question_text, directory)
-    async with _isolated(snapshot, owner, gate):
-        result, paid = await _research(question, snapshot, arm, trace, gate=gate, deps=deps, options=options)
+    # One HTTP session for both phases, because the forecast can go on using the research tools.
+    async with _isolated(snapshot, owner, gate), guard._get_session() as session:
+        ctx = question_ladder_context(session=session)
+        result = await _research(question, snapshot, arm, trace, ctx=ctx, gate=gate, deps=deps, options=options)
         rows = await _extract_rows(question, snapshot, arm, trace, gate=gate, result=result, label=label, deps=deps)
+    paid = RESOLUTION_SOURCE_URL_CONTEXT_MAX_ATTEMPTS - ctx.shared.url_context_attempts_left
     final = rows.final_row
     final.usage, token_totals = session_usage(trace.calls)
     final.prompt_tokens = token_totals["prompt_tokens"]

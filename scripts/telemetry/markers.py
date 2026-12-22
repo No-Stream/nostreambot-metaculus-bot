@@ -411,6 +411,11 @@ MARKER_SPECS: list[MarkerSpec] = [
         "continuation_python",
         re.compile(r"CONTINUATION_PYTHON:\s*continuation_python_calls=(?P<continuation_python_calls>\d+)"),
     ),
+    MarkerSpec(
+        "continuation_research",
+        re.compile(r"CONTINUATION_RESEARCH:\s*question=(?P<question>\S+)\s+tool_calls=(?P<tool_calls>\d+)"),
+        qid_kind=QID_KIND_POST_ID,
+    ),
     MarkerSpec("asknews_out_of_credits", re.compile(r"ASKNEWS_OUT_OF_CREDITS:\s*provider=(?P<provider>\S+)")),
     MarkerSpec(
         "asknews_no_articles",
@@ -738,7 +743,7 @@ MARKER_SPECS: list[MarkerSpec] = [
     ),
     MarkerSpec(
         "gemini_unsupported_attribution",
-        # Why: emitted only when unsupported > 0. Receipt: docs/telemetry_markers.md "GEMINI_UNSUPPORTED_ATTRIBUTION".
+        # Why: historical production telemetry remains parseable. Receipt: docs/telemetry_markers.md "GEMINI_UNSUPPORTED_ATTRIBUTION".
         re.compile(
             r"GEMINI_UNSUPPORTED_ATTRIBUTION:\s*question=(?P<question>\S+)\s+tagged=(?P<tagged>\S+)"
             r"\s+unsupported=(?P<unsupported>\S+)\s+groups=(?P<groups>\S+)\s+labels=(?P<labels>\S+)"

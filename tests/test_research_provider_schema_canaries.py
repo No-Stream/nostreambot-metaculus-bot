@@ -266,10 +266,9 @@ class TestGeminiGroundedFormatterAgainstRealTypes:
         self,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """Grounding metadata present but chunks=[] — the cited-link floor suppresses the section.
+        """Grounding metadata present but chunks=[]: an answer with no sign of research is dropped.
 
-        This is the Q38195 shape against real SDK types: grounding fired (metadata present) but
-        returned no chunks, so the model text is ungrounded and must not reach forecasters.
+        Real SDK types: metadata is present but holds no query and no chunk, and the text has no link.
         """
         monkeypatch.setenv("GOOGLE_API_KEY", "fake-key")
 
@@ -290,10 +289,7 @@ class TestGeminiGroundedFormatterAgainstRealTypes:
         self,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """Candidate with grounding_metadata=None — the cited-link floor suppresses the section.
-
-        Grounding never fired, so the answer is pure parametric text; the floor drops it.
-        """
+        """Candidate with grounding_metadata=None: an answer with no sign of research is dropped."""
         monkeypatch.setenv("GOOGLE_API_KEY", "fake-key")
 
         candidate = genai_types.Candidate(
@@ -318,8 +314,8 @@ class TestGeminiGroundedFormatterAgainstRealTypes:
         If a future SDK changes that derivation (e.g. `parts[0].text` → `parts[0].text_value`),
         our formatter — which reads ``response.text or ""`` — would silently produce the empty
         string and we'd ship "no research" payloads to the LLM. Pin the property contract here
-        so an SDK regression fails this test loudly. A cited link clears the cited-link floor so
-        the body text (which is what this test asserts on) actually flows through.
+        so an SDK regression fails this test loudly. A cited link keeps the
+        answer, so the body text (which is what this test asserts on) actually flows through.
         """
         monkeypatch.setenv("GOOGLE_API_KEY", "fake-key")
 

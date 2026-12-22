@@ -16,7 +16,7 @@ from metaculus_bot.constants import (
     GAP_FILL_V2_FALLBACK_CONFIG,
     GAP_FILL_V2_RESEARCH_MARGIN_S,
 )
-from metaculus_bot.forecaster import ContinuationForecaster, TemplateForecaster
+from metaculus_bot.forecaster import ContinuationForecaster, PeerHandoff, TemplateForecaster
 from metaculus_bot.llm_configs import FORECASTER_LLMS, MANTIC_FALLBACK_FORECASTER, OPUS_FORECASTER
 from metaculus_bot.research.agentic import run_agentic_loop
 from metaculus_bot.research.agentic.types import (
@@ -203,7 +203,9 @@ class TestManticSubstitute:
             primary = bot._forecaster_with_soft_deadline(
                 question, "bundle", OPUS_FORECASTER, qid=question.id_of_question
             )
-            task = bot._mantic_substitute(primary, question, "bundle", chart_b64=None, time_budget=budget)
+            task = bot._mantic_substitute(
+                primary, question, peers=PeerHandoff(lambda: ("bundle", None, ()), hold=False), time_budget=budget
+            )
             assert question.id_of_question is not None
             await bot._gather_predictions_with_wall_clock([task], question.id_of_question, budget)
         assert fallback_started.is_set()
@@ -235,7 +237,9 @@ class TestManticSubstitute:
             primary = bot._forecaster_with_soft_deadline(
                 question, "bundle", OPUS_FORECASTER, qid=question.id_of_question
             )
-            task = bot._mantic_substitute(primary, question, "bundle", chart_b64=None, time_budget=budget)
+            task = bot._mantic_substitute(
+                primary, question, peers=PeerHandoff(lambda: ("bundle", None, ()), hold=False), time_budget=budget
+            )
             assert question.id_of_question is not None
             predictions, errors, _ = await bot._gather_predictions_with_wall_clock(
                 [task], question.id_of_question, budget
@@ -254,7 +258,9 @@ class TestManticSubstitute:
             primary = bot._forecaster_with_soft_deadline(
                 question, "bundle", OPUS_FORECASTER, qid=question.id_of_question
             )
-            task = bot._mantic_substitute(primary, question, "bundle", chart_b64=None, time_budget=budget)
+            task = bot._mantic_substitute(
+                primary, question, peers=PeerHandoff(lambda: ("bundle", None, ()), hold=False), time_budget=budget
+            )
             assert question.id_of_question is not None
             await bot._gather_predictions_with_wall_clock([task], question.id_of_question, budget)
         assert [drop.model for drop in bot._forecaster_drops] == [

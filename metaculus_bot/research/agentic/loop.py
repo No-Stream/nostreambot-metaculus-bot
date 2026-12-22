@@ -185,10 +185,12 @@ def _finalize_loop_exit(
     now_fn: Callable[[], float],
     log_prefix: str,
     *,
-    tools: list[dict[str, Any]],
+    tools: list[ToolSpec],
+    offered_tools: list[dict[str, Any]],
     llm_call: LlmCall,
     config: LoopConfig,
     protocol: ResearchProtocol,
+    tool_observer: ToolObserver | None,
 ) -> LoopResult:
     t = state.telemetry
     t.wall_s = now_fn() - state.started_at_s
@@ -205,7 +207,17 @@ def _finalize_loop_exit(
     _log_completion(state, log_prefix)
     result = _freeze_result(state, final.findings_markdown, protocol)
     if t.steps:
-        result.continuation_context = ContinuationContext(messages, tools, llm_call, config.model)
+        result.continuation_context = ContinuationContext(
+            messages,
+            offered_tools,
+            llm_call,
+            config.model,
+            config=config,
+            tools_by_name={tool.name: tool for tool in tools},
+            tool_observer=tool_observer,
+            image_views=state.image_views_by_id,
+            image_sources=state.image_sources_by_id,
+        )
     return result
 
 
@@ -309,7 +321,15 @@ async def run_agentic_loop(
                 logger.exception("%sResearch interrupted. Retaining completed exchanges.", log_prefix)
                 state.telemetry.error = repr(exc).replace("\n", " ")
         result = _finalize_loop_exit(
-            state, now_fn, log_prefix, tools=offered, llm_call=continuation_call, config=config, protocol=protocol
+            state,
+            now_fn,
+            log_prefix,
+            tools=tools,
+            offered_tools=offered,
+            llm_call=continuation_call,
+            config=config,
+            protocol=protocol,
+            tool_observer=tool_observer,
         )
     finally:
         workspace_context.reset(workspace_token)
