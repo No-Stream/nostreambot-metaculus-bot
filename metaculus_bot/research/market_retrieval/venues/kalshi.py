@@ -367,17 +367,20 @@ class _KalshiThrottle:
         return max(wait, KALSHI_PAGE_SLEEP_S)
 
     def summary(self) -> str:
-        """The scan's throttling in one log fragment.
+        """The scan's throttling, as the tail of the harvested `KALSHI_CATALOGUE` log line.
 
         ``others`` estimates the tokens a second that OTHER callers behind our address spent. The
         bucket is nearly empty at every 429, so between the first and the latest one everything that
         refilled was spent, and what our pages did not cost went to someone else.
         """
-        others = "unknown"
+        others = "n/a"
         if self.first is not None and self.latest is not None and self.latest[0] - self.first[0] >= 1.0:
             seconds, pages = self.latest[0] - self.first[0], self.latest[1] - self.first[1]
-            others = f"{max(0.0, self.refill_per_s - self.page_cost * pages / seconds):.0f}/{self.refill_per_s:.0f}"
-        return f"refusals={self.refusals} waited_s={self.waited_s:.1f} others_tokens_per_s={others}"
+            others = f"{max(0.0, self.refill_per_s - self.page_cost * pages / seconds):.0f}"
+        return (
+            f"refusals={self.refusals} waited_s={self.waited_s:.1f} "
+            f"others_tokens_per_s={others} refill_per_s={self.refill_per_s:.0f}"
+        )
 
 
 async def _kalshi_fetch_events_page(

@@ -16,6 +16,7 @@ import logging
 import time
 from collections.abc import AsyncIterator
 from pathlib import Path
+from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
@@ -25,6 +26,7 @@ from aiohttp.test_utils import TestServer
 from metaculus_bot.research import prediction_market as pmp
 from metaculus_bot.research.market_retrieval import venues
 from metaculus_bot.research.prediction_market import MarketSnapshot
+from scripts.telemetry.markers import parse_log_text
 from tests import market_retrieval_fakes as _fakes
 from tests.market_retrieval_fakes import market_llm, rank_one_per_venue
 
@@ -46,6 +48,7 @@ class RationedKalshi:
     def __init__(self, *, pages: int, others_per_s: float) -> None:
         self.pages = pages
         self.others_per_s = others_per_s
+        self.cached_pages: set[int] = set()  # served free from the CDN, like a page someone else just asked for
         self.refusal_headers: dict[str, str] | None = None  # None sends Kalshi's own
         self.served: list[int] = []
         self.refused = 0
@@ -57,7 +60,9 @@ class RationedKalshi:
         gained = (self.refill_per_s - self.others_per_s) * (now - self._updated)
         self.tokens = max(0.0, min(self.limit, self.tokens + gained))
         self._updated = now
-        if self.tokens < self.page_cost:
+        page = int(request.query.get("cursor", "0"))
+        cached = page in self.cached_pages
+        if not cached and self.tokens < self.page_cost:
             self.refused += 1
             remaining = int(self.tokens)
             headers = self.refusal_headers
@@ -70,12 +75,12 @@ class RationedKalshi:
                 }
             error = {"error": {"code": "too_many_requests", "message": "too many requests"}}
             return web.json_response(error, status=429, headers=headers)
-        self.tokens -= self.page_cost
-        page = int(request.query.get("cursor", "0"))
+        self.tokens -= 0.0 if cached else self.page_cost
         self.served.append(page)
         events = [{**raw, "event_ticker": f"{raw['event_ticker']}-{page}"} for raw in _RAW_EVENTS]
         cursor = str(page + 1) if page + 1 < self.pages else ""
-        response = web.json_response({"events": events, "cursor": cursor}, headers={"X-Cache": "Miss from cloudfront"})
+        x_cache = "Hit from cloudfront" if cached else "Miss from cloudfront"
+        response = web.json_response({"events": events, "cursor": cursor}, headers={"X-Cache": x_cache})
         response.enable_compression()
         return response
 
@@ -114,6 +119,12 @@ def _scan_log(caplog: pytest.LogCaptureFixture) -> list[str]:
     return [record.getMessage() for record in caplog.records if record.name == venues.kalshi.logger.name]
 
 
+def _harvested(caplog: pytest.LogCaptureFixture) -> list[dict[str, Any]]:
+    """The scans' records as the telemetry archive keeps them once the run's log has expired."""
+    where = dict.fromkeys(("run_id", "workflow", "artifact", "run_date", "log_file"), "")
+    return parse_log_text("\n".join(_scan_log(caplog)), **where)["kalshi_catalogue"]
+
+
 def _cached_tickers() -> list[str]:
     _, events = pmp._KALSHI_CACHE["events"]
     return [event["event_ticker"] for event in events]
@@ -128,20 +139,25 @@ async def test_a_throttled_scan_waits_its_turn_and_brings_back_the_whole_catalog
     complete catalogue out of one scan.
     """
     kalshi.others_per_s = 40.0
+    kalshi.cached_pages = {9, 10}
 
     with caplog.at_level(logging.INFO, logger=venues.kalshi.logger.name):
         snapshots = await asyncio.gather(*(_snapshot(mock_question, qid) for qid in (1, 2, 3)))
         snapshots.append(await _snapshot(mock_question, 4))
 
     assert kalshi.refused > 0, "the server never throttled, so this proved nothing"
-    assert kalshi.served == list(range(kalshi.pages)), "each page is paid for once"
+    assert kalshi.served == list(range(kalshi.pages)), "each page is fetched once"
     whole_catalogue = [f"{raw['event_ticker']}-{page}" for page in range(kalshi.pages) for raw in _RAW_EVENTS]
     assert _cached_tickers() == whole_catalogue
     assert [snapshot.sources["kalshi"] for snapshot in snapshots] == [f"ok({len(whole_catalogue)})"] * 4
     assert all(snapshot.matches for snapshot in snapshots)
     assert pmp.kalshi_catalogue_fetch_failures() == 0
-    (summary,) = _scan_log(caplog)  # one line for the scan, not one per refusal
-    assert f"refusals={kalshi.refused} " in summary
+    (record,) = _harvested(caplog)
+    assert len(_scan_log(caplog)) == 1, "one line for the scan, not one per refusal"
+    assert (record["complete"], record["refusals"], record["refill_per_s"]) == (True, kalshi.refused, 200)
+    # Loose, because a 4 s scan pins the true 40 only to within a page or so. Dropping our own spend from the
+    # estimate, or charging ourselves for the cached pages, lands outside.
+    assert 10 < record["others_tokens_per_s"] < 100
 
 
 async def test_a_starved_scan_stops_at_its_wall_stays_loud_and_is_not_cached(
@@ -165,9 +181,8 @@ async def test_a_starved_scan_stops_at_its_wall_stays_loud_and_is_not_cached(
             assert "events" not in pmp._KALSHI_CACHE
 
     assert pmp.kalshi_catalogue_fetch_failures() == 2, "one per lost scan, which is what turns the run red"
-    logged = _scan_log(caplog)
-    assert sum("others_tokens_per_s=200/200" in line for line in logged) == 2, "each summary names the cause"
-    assert len(logged) <= 4, "a starved scan logs its summary and why it gave up, not every refusal"
+    assert [(record["complete"], record["others_tokens_per_s"]) for record in _harvested(caplog)] == [(False, 200)] * 2
+    assert len(_scan_log(caplog)) <= 4, "a starved scan logs its summary and why it gave up, not every refusal"
 
     kalshi.others_per_s = 0.0
     kalshi.pages = 7

@@ -1652,16 +1652,19 @@ So a 429 is not a failure: the pull waits `(cost - remaining) / refill rate` sec
 headers, and asks again until its 90 s wall. A 429 whose headers are missing or make no sense waits
 `HTTP_RETRY_BACKOFFS_SECS[0]` instead, and one that asks for more time than the wall has left ends the pull at once.
 An 81-page catalogue takes about 40 s with the bucket to ourselves. Other traffic drains the same bucket (28 to 199
-tokens a second during the measurements; a bucket per IP address is the likely reason but is not proven), and the wall
-covers a scan while that traffic stays under about 110 tokens a second. Past that the pull ends incomplete as
-`error(http_429)`, uncached and alertable, exactly as before. The `Kalshi catalogue:` log line reports each scan's
-`refusals`, `waited_s` and `others_tokens_per_s`, which is the number to read before changing anything here. If it
-stays above 110 on the Actions runners, the lever is fewer scans (sharing one across runs), not a different sleep.
+tokens a second during the measurements; a bucket per IP address is the likely reason but is not proven). The wall
+covers a scan while that traffic stays under about `200 - 100 * pages / 90` tokens a second: 110 at 81 pages, 100 at
+90, falling by 1 for every page the catalogue grows. Past that the pull ends incomplete, usually as `error(http_429)`,
+uncached and alertable, exactly as before. The `Kalshi catalogue:` log line reports what the other traffic spent
+(docs/telemetry_markers.md "KALSHI_CATALOGUE" says how to read it). If incomplete scans on the Actions runners keep
+showing more than that, the lever is fewer scans (sharing one across runs), not a different sleep.
 
 `KALSHI_PAGE_SLEEP_S` at 0.1 only spaces requests out, and is the shortest wait after a 429. It is not what keeps the
 pull inside the allowance, because no fixed sleep can while other traffic varies. Four full pulls at 0.1 s finished
-with no 429 from a residential address on 2026-10-21, in 22.68 to 29.02 s, and 14 production runs lost the catalogue
-to a 429 at the same setting between 2026-12-20 and 2026-12-22, when the first refusal still ended the pull.
+with no 429 from a residential address on 2026-10-21, in 22.68 to 29.02 s, faster than the bucket above allows, so
+either many of those pages were cached or the allowance was different then. They say nothing about it now: 14
+production runs lost the catalogue to a 429 at the same setting between 2026-12-20 and 2026-12-22, when the first
+refusal still ended the pull.
 
 Only a complete pull enters the 6-hour cache. An incomplete pull still serves the requesters already sharing its
 single-flight fetch, but it is not cached, so each later question that arrives after that fetch finishes starts a

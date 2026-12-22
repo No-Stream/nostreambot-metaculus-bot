@@ -40,6 +40,7 @@ incidents behind the design.
 | `OPEN_BOUND_PILING` | `numeric/diagnostics.py:log_open_bound_piling_diagnostics` | Per-forecaster open-bound piling on a numeric declaration. |
 | `CLOSE_MARGIN` | `close_margin.py:format_close_margin_marker`, emitted from `forecaster.py` at submit time | Per-question submit-time close margin. |
 | `MARKET_RANKING` | `research/prediction_market.py:_log_ranking_telemetry` | Per-question ranked market-retrieval outcome. |
+| `KALSHI_CATALOGUE` (matches the log line `Kalshi catalogue:`) | `research/market_retrieval/venues/kalshi.py:kalshi_prefetch_events` | Per-scan Kalshi catalogue outcome and how much of the rate allowance other callers spent. |
 | `MARKET_CHILD_RENDER` | `research/prediction_market.py:_log_child_render_telemetry` | Per-question multi-outcome child-render accounting. |
 | `MARKET_RANKING_DEGRADED` | `research/prediction_market.py:_rank_pool` | Per-question ranker fail-open, and why. |
 | `MARKET_TIER_CAPPED` | `research/prediction_market.py:_log_tier_caps` | Per-question staleness tier cap. |
@@ -381,6 +382,20 @@ expire from GHA at 90 days, so an unharvested line is an unanswerable question l
 whole field; the "none" sentinel (no rows rendered) coerces to None, which reads correctly
 alongside `rows=0`. A pool index of -1 means the row could not be traced back to a pool entry.
 `qid_kind` is `question_id` (`prediction_market.py` emits `question.id_of_question`).
+
+### KALSHI_CATALOGUE
+
+One line per whole-catalogue scan (`research/market_retrieval/venues/kalshi.py:kalshi_prefetch_events`), so
+several per run when an incomplete scan is followed by another question. It matches the log line
+`Kalshi catalogue:`, whose first four fields predate the marker; the rest were added on 2026-12-22 and are
+optional in the regex, so older logs still harvest.
+
+`refusals` counts the 429s and `waited_s` the seconds spent waiting them out. `others_tokens_per_s` estimates
+what other callers behind the same address spent, out of the `refill_per_s` that Kalshi's headers report. It
+covers only the time between the scan's first and last readable 429 and is `n/a` when they are under a second
+apart. Read it on scans with `complete=False` and a hundred or more refusals, where it is good to a few tokens;
+on a completed scan with a handful of refusals one short burst can make it read far too high. The number to
+compare it with is in docs/constants.md "KALSHI_PAGE_SLEEP_S". No question ref, so `qid_kind` is `None`.
 
 ### MARKET_CHILD_RENDER
 
