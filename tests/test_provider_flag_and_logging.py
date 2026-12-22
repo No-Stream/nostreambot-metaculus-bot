@@ -404,6 +404,7 @@ class _FakeContent:
 class _FakeResponse:
     def __init__(self, status: int, payload):
         self.status = status
+        self.headers: dict[str, str] = {}
         self._payload = payload
         self.content = _FakeContent(payload)
 

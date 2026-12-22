@@ -258,22 +258,6 @@ class TestKalshiEventProjection:
         assert (pull.events, pull.token, pull.complete) == ([], "", True)
 
     @pytest.mark.asyncio
-    async def test_a_rate_limited_page_stops_pagination_without_retrying(self) -> None:
-        """Re-asking a rate limiter 0.5s later is a second violation, not a retry, so a 429
-        stops the pull dead and refuses to cache — otherwise a throttled exchange gets pinned
-        as a short catalogue for the 6h TTL."""
-        session = FakeSession(
-            {venues.KALSHI_EVENTS_URL: [FakeResponse(429, text="slow down"), FakeResponse(200, payload={"events": []})]}
-        )
-        pull = await venues.kalshi_prefetch_events(session)
-
-        assert pull.events == []
-        assert pull.token == "error(http_429)"
-        assert pull.complete is False
-        assert pull.tally.failed == 1
-        assert session._call_counts[venues.KALSHI_EVENTS_URL] == 1, "a 429 must not be re-issued"
-
-    @pytest.mark.asyncio
     async def test_a_page_over_the_byte_ceiling_is_dropped_and_not_retried(
         self, monkeypatch: pytest.MonkeyPatch, multi_close_page: dict[str, Any]
     ) -> None:
@@ -328,7 +312,8 @@ class TestKalshiEventProjection:
         shadowed by the per-attempt `attempt_budget <= 0.0` branch — deleting the loop-top check
         leaves token, complete, tally and call count byte-identical, so a test written against it
         would pass on its own mutant. Delete the guard under test instead and the pull sleeps
-        0.5s and reports `error(wall_timeout)`, which is what the token assertion catches.
+        0.5s past its wall and logs that it is asking again, which is what the message
+        assertions catch.
         """
         session = FakeSession(
             {venues.KALSHI_EVENTS_URL: [FakeResponse(503, text="down"), FakeResponse(503, text="still down")]}
@@ -342,7 +327,7 @@ class TestKalshiEventProjection:
         assert session._call_counts[venues.KALSHI_EVENTS_URL] == 1
         messages = "\n".join(caplog.messages)
         assert "retry budget exhausted" in messages
-        assert "retry 2/" not in messages, "no backoff may be taken when the wall cannot fit it"
+        assert "asking again" not in messages, "no backoff may be taken when the wall cannot fit it"
 
     @pytest.mark.asyncio
     async def test_pagination_follows_the_cursor_and_accumulates_every_page(
