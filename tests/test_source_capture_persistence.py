@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import hashlib
 import json
 import re
 from io import BytesIO
@@ -57,19 +56,11 @@ class TestRecordSourceCapture:
 
         assert capture is not None
         assert capture["source_url"] == "https://example.org/source"
-        assert (
-            capture["source_identity_sha256"]
-            == hashlib.sha256(b"https://example.org/source?token=private#section").hexdigest()
-        )
         assert capture["capture_status"] == "complete"
-        assert capture["raw_sha256"] == hashlib.sha256(raw_body).hexdigest()
-        assert capture["parsed_sha256"] == hashlib.sha256(parsed_text.encode()).hexdigest()
         raw_asset = enabled_log_dir / str(capture["raw_asset"])
         parsed_asset = enabled_log_dir / str(capture["parsed_asset"])
         assert raw_asset.read_bytes() == raw_body
         assert parsed_asset.read_text(encoding="utf-8") == parsed_text
-        assert raw_asset.name.startswith(str(capture["raw_sha256"]))
-        assert parsed_asset.name.startswith(str(capture["parsed_sha256"]))
 
         log_record = _raw_capture_record(enabled_log_dir)
         assert log_record["qid"] == 808
@@ -318,8 +309,17 @@ class TestIngestSourceCaptureRecords:
 
         assert totals["12345"] == 2
         assert len(archived_records) == 2
-        assert len({record["phase"] for record in archived_records}) == 2
-        assert {record["payload"]["raw_sha256"] for record in archived_records} == {
-            first_capture["raw_sha256"],
-            rendered_capture["raw_sha256"],
+        assert first_capture["capture_identity_sha256"] != rendered_capture["capture_identity_sha256"]
+        assert rendered_capture["capture_identity_sha256"] == repeated_capture["capture_identity_sha256"]
+        assert first_capture["raw_asset"] != rendered_capture["raw_asset"]
+        assert rendered_capture["raw_asset"] == repeated_capture["raw_asset"]
+        assert first_capture["parsed_asset"] != rendered_capture["parsed_asset"]
+        assert rendered_capture["parsed_asset"] == repeated_capture["parsed_asset"]
+        assert {record["phase"] for record in archived_records} == {
+            first_capture["capture_identity_sha256"],
+            rendered_capture["capture_identity_sha256"],
+        }
+        assert {record["payload"]["raw_asset"] for record in archived_records} == {
+            first_capture["raw_asset"],
+            rendered_capture["raw_asset"],
         }

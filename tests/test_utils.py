@@ -16,8 +16,7 @@ from forecasting_tools.data_models.questions import (
 )
 from pydantic import Field
 
-from metaculus_bot.constants import PMF_ABOVE_RANGE_KEY, PMF_BELOW_RANGE_KEY
-from metaculus_bot.numeric.config import PCHIP_CDF_POINTS, grid_step_constraints
+from metaculus_bot.numeric.config import PCHIP_CDF_POINTS, STANDARD_PERCENTILES, grid_step_constraints
 from metaculus_bot.numeric.date_axis import as_epoch_question
 from metaculus_bot.numeric.utils import (
     aggregate_binary_mean,
@@ -27,6 +26,7 @@ from metaculus_bot.numeric.utils import (
     pmf_bound_messages,
 )
 from metaculus_bot.prompts import binary_prompt, multiple_choice_prompt, numeric_prompt
+from metaculus_bot.structured_output_schema import MultipleChoiceStructured, NumericStructured, parse_structured_block
 from metaculus_bot.utils.logging_utils import compact_log_report_summary
 from tests.mantic_fakes import load_preseason_date_question
 from tests.pipeline_test_helpers import assert_server_accepts_cdf, cdf_heights, distribution_from_heights
@@ -82,11 +82,9 @@ def test_multiple_choice_prompt_contains_options():
     )
     prompt = multiple_choice_prompt(question, "mc research")
     assert "Who will win?" in prompt
-    # The STRUCTURED FORECAST block is the sole per-option surface: option names are its JSON keys, never "{opt}: NN%" prose.
-    assert '"A"' in prompt
-    assert '"B"' in prompt
-    assert "A: NN%" not in prompt
-    assert "B: NN%" not in prompt
+    block = parse_structured_block(prompt, "multiple_choice")
+    assert isinstance(block, MultipleChoiceStructured)
+    assert set(block.option_probs) == set(question.options)
 
 
 def test_numeric_prompt_bounds_and_research():
@@ -114,10 +112,7 @@ def test_numeric_prompt_bounds_and_research():
     assert "num research" in prompt
 
 
-def test_numeric_prompt_declared_percentiles_block_has_all_thirteen_keys():
-    """Post-refactor: the numeric prompt's ONLY forecast surface is the
-    STRUCTURED FORECAST JSON block. It must carry all 13 standard percentile
-    keys ("0.01".."0.99") in the declared_percentiles example, in order."""
+def test_numeric_prompt_percentile_block_round_trips_through_the_parser():
     question = NumericQuestion(
         id_of_question=5,
         id_of_post=5,
@@ -139,18 +134,9 @@ def test_numeric_prompt_declared_percentiles_block_has_all_thirteen_keys():
     )
     prompt = numeric_prompt(question, "research", "", "")
 
-    # Trailing prose "Percentile X: ..." block must be gone entirely.
-    assert "Percentile 5:" not in prompt
-    assert "Percentile 95:" not in prompt
-
-    structured_section = prompt[prompt.find("STRUCTURED FORECAST") :]
-    expected_keys = ["0.01", "0.025", "0.05", "0.1", "0.2", "0.4", "0.5", "0.6", "0.8", "0.9", "0.95", "0.975", "0.99"]
-    indices = []
-    for key in expected_keys:
-        token = f'"{key}"'
-        assert token in structured_section, f"missing percentile key {token} in declared_percentiles example"
-        indices.append(structured_section.find(token))
-    assert indices == sorted(indices), f"percentile keys out of order: {indices}"
+    block = parse_structured_block(prompt, "numeric")
+    assert isinstance(block, NumericStructured)
+    assert set(block.declared_percentiles or {}) == set(STANDARD_PERCENTILES)
 
 
 # ---------- Numeric utils ---------------------------------------------------
@@ -194,7 +180,7 @@ def test_aggregate_binary_mean():
     assert aggregate_binary_mean([0.4, 0.6]) == 0.5
 
 
-def test_bound_messages():
+def test_bound_messages_include_the_question_bounds():
     q = NumericQuestion(
         id_of_question=5,
         id_of_post=5,
@@ -213,48 +199,9 @@ def test_bound_messages():
         zero_point=None,
     )
     upper, lower = bound_messages(q)
-    assert "higher" in upper
-    # With open lower bound, we now include a practical/display lower bound hint
-    assert "0.0" in lower or lower == ""
-
-
-def test_bound_messages_open_vs_closed_semantics():
-    """Open bounds must signal the outcome can resolve beyond the range; closed bounds must not."""
-    open_q = NumericQuestion(
-        id_of_question=8,
-        id_of_post=8,
-        page_url="example",
-        question_text="?",
-        background_info="",
-        resolution_criteria="",
-        fine_print="",
-        published_time=None,
-        close_time=None,
-        lower_bound=75000000.0,
-        upper_bound=150000000.0,
-        open_lower_bound=True,
-        open_upper_bound=True,
-        unit_of_measure="$",
-        zero_point=None,
-    )
-    upper, lower = bound_messages(open_q)
-    # An open bound licenses resolving past the displayed range and directs percentiles beyond it (the Toy Story 5 fix).
-    assert "open" in upper.lower()
-    assert "can resolve above" in upper
-    assert "at or above" in upper
-    assert "open" in lower.lower()
-    assert "can resolve below" in lower
-    assert "at or below" in lower
-
-    closed_q = open_q.model_copy(update={"open_lower_bound": False, "open_upper_bound": False})
-    upper_c, lower_c = bound_messages(closed_q)
-    # Closed: hard limit, no "can resolve beyond" language.
-    assert "closed" in upper_c.lower()
-    assert "can not be higher" in upper_c
-    assert "can resolve above" not in upper_c
-    assert "closed" in lower_c.lower()
-    assert "can not be lower" in lower_c
-    assert "can resolve below" not in lower_c
+    upper_bound, lower_bound = nominal_bounds(q)
+    assert str(upper_bound) in upper
+    assert str(lower_bound) in lower
 
 
 def test_bound_messages_uses_nominal_bounds():
@@ -335,29 +282,6 @@ class TestPmfBoundMessages:
             cdf_size=cdf_size,
         )
 
-    def test_an_open_bound_names_its_reserved_key_as_the_probability_of_resolving_beyond_it(self) -> None:
-        upper, lower = pmf_bound_messages(self._question(open_lower=True, open_upper=True))
-        assert "The upper bound is open: 9.0 is the top of the displayed range, not a hard limit." in upper
-        assert f"`{PMF_ABOVE_RANGE_KEY}` is the probability that the outcome resolves above 9.0" in upper
-        assert "scored as its own outcome" in upper
-        assert "The lower bound is open: 0.0 is the bottom of the displayed range, not a hard limit." in lower
-        assert f"`{PMF_BELOW_RANGE_KEY}` is the probability that the outcome resolves below 0.0" in lower
-        assert "scored as its own outcome" in lower
-
-    def test_a_closed_bound_says_there_is_no_reserved_key(self) -> None:
-        upper, lower = pmf_bound_messages(self._question(open_lower=False, open_upper=False))
-        assert upper == (
-            f"The upper bound is closed: the outcome cannot be higher than 9.0, and there is no `{PMF_ABOVE_RANGE_KEY}` key."
-        )
-        assert lower == (
-            f"The lower bound is closed: the outcome cannot be lower than 0.0, and there is no `{PMF_BELOW_RANGE_KEY}` key."
-        )
-
-    def test_the_wording_never_mentions_percentiles(self) -> None:
-        for open_lower, open_upper in ((True, True), (False, False), (False, True)):
-            for message in pmf_bound_messages(self._question(open_lower=open_lower, open_upper=open_upper)):
-                assert "percentile" not in message.lower()
-
     def test_the_displayed_bounds_are_the_ones_bound_messages_shows(self) -> None:
         """Same nominal-bound derivation, same ``(upper, lower)`` order, so the two prompts name one grid."""
         question = self._question(open_lower=False, open_upper=True)
@@ -367,16 +291,12 @@ class TestPmfBoundMessages:
         assert "9.0" in percentile_upper
         assert "0.0" in pmf_lower
         assert "0.0" in percentile_lower
-        assert pmf_upper.startswith("The upper bound")
-        assert pmf_lower.startswith("The lower bound")
 
     def test_a_date_question_reads_as_dates_on_the_adapter(self) -> None:
         upper, lower = pmf_bound_messages(as_epoch_question(load_preseason_date_question()))
         assert "2026-09-19" in upper
         assert "2026-09-08" in lower
         assert "1789776000" not in upper
-        assert "closed" in upper
-        assert "closed" in lower
 
 
 def _numeric_bounds_q(

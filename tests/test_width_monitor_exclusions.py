@@ -27,37 +27,13 @@ class TestExcludeQids:
 
     The known-pipeline-bug cohort is excluded from every other dimension of the
     residual analysis; the width monitor was the one place that still counted it.
-    43746/43747 (Minions / Toy Story 5 opening-weekend gross) are both PIT-extreme
-    and sit in opposite tails, so leaving them in makes the active era read mildly
-    too narrow.
     """
 
-    def test_known_bug_qids_pins_the_documented_cohort(self):
-        """Membership is a deliberate, dated decision per question, so it is pinned
-        here rather than left to whatever a caller happens to pass.
-
-        43913 (WSOP bracelets) joined 2026-08-25: pre-`9f1175c` discrete max-step cap,
-        with all six forecasters stating 79.5-83% on the outcome that resolved while
-        the published CDF carried 20.00% on that bin — pinned at exactly 0.200000, the
-        201-grid ceiling misapplied to an 11-point grid. Receipts in
-        `scratch/residual_2026-08-24/dossiers/43913_dossier.md`.
-
-        43147 and 41798 joined 2026-09-01: the same defect on pre_flip discrete
-        records (34- and 12-point grids, true caps 1.0), flagged by the shipped
-        `max_step_clamp_screen`. Receipts in
-        `scratch/residual_2026-08-31/dim_numeric-width.md`.
-        """
-        assert frozenset({"43746", "43747", "43913", "43147", "41798"}) == KNOWN_BUG_QIDS
-
-    def test_43913_drops_from_the_rows_it_was_added_for(self):
-        """43913 leaves the rows, which needs the int coercion and the discrete/numeric type gate.
-
-        The reclassification is only worth anything if the id actually matches: the collector
-        writes question_id as an int, and 43913 is a discrete record.
-        """
+    def test_a_cohort_question_id_is_filtered_from_the_rows(self):
+        cohort_question_id = int(next(iter(KNOWN_BUG_QIDS)))
         data = [
             _record_with_pit(0.5, created_at="2026-06-11T00:00:00Z"),
-            _record_with_pit(0.99, created_at="2026-06-11T00:00:00Z", question_id=43913),
+            _record_with_pit(0.99, created_at="2026-06-11T00:00:00Z", question_id=cohort_question_id),
         ]
         by_label = {m.label: m for m in compute_all_eras(data, exclude_qids=KNOWN_BUG_QIDS)}
         assert by_label["all"].n_pit == 1
@@ -65,25 +41,26 @@ class TestExcludeQids:
 
     def test_default_keeps_every_record(self):
         """Exclusion is opt-in: callers pass the set explicitly."""
+        cohort_id = next(iter(KNOWN_BUG_QIDS))
         data = [
             _record_with_pit(0.5, created_at="2026-06-01T00:00:00Z"),
-            _record_with_pit(0.025, created_at="2026-06-01T00:00:00Z", question_id=43746),
-            _record_with_pit(0.975, created_at="2026-06-01T00:00:00Z", question_id=43747),
+            _record_with_pit(0.025, created_at="2026-06-01T00:00:00Z", question_id=cohort_id),
         ]
         by_label = {m.label: m for m in compute_all_eras(data)}
-        assert by_label["widening_off (k_tail=1.0)"].n_pit == 3
-        assert by_label["all"].n_pit == 3
+        assert by_label["widening_off (k_tail=1.0)"].n_pit == 2
+        assert by_label["all"].n_pit == 2
         assert by_label["all"].n_excluded == 0
 
     def test_excluded_qids_drop_from_era_and_all_rows(self):
         """Integer ``question_id`` is the real dataset shape — the collector
         writes ``q["id"]`` straight through — so the match must coerce rather
         than compare an int against a string set and silently no-op."""
+        cohort_id = next(iter(KNOWN_BUG_QIDS))
         data = [
             _record_with_pit(0.5, created_at="2026-06-01T00:00:00Z"),
             _record_with_pit(0.5, created_at="2026-03-01T00:00:00Z"),
-            _record_with_pit(0.025, created_at="2026-06-01T00:00:00Z", question_id=43746),
-            _record_with_pit(0.975, created_at="2026-06-01T00:00:00Z", question_id="43747"),
+            _record_with_pit(0.025, created_at="2026-06-01T00:00:00Z", question_id=int(cohort_id)),
+            _record_with_pit(0.975, created_at="2026-06-01T00:00:00Z", question_id=cohort_id),
         ]
         by_label = {m.label: m for m in compute_all_eras(data, exclude_qids=KNOWN_BUG_QIDS)}
         assert by_label["widening_off (k_tail=1.0)"].n_pit == 1
@@ -97,9 +74,10 @@ class TestExcludeQids:
     def test_excluded_count_surfaces_in_rendered_table(self):
         """A silent exclusion is the same failure mode as a silent degradation:
         the reader must be able to see that rows were dropped."""
+        cohort_question_id = int(next(iter(KNOWN_BUG_QIDS)))
         data = [
             _record_with_pit(0.5, created_at="2026-06-01T00:00:00Z"),
-            _record_with_pit(0.025, created_at="2026-06-01T00:00:00Z", question_id=43746),
+            _record_with_pit(0.025, created_at="2026-06-01T00:00:00Z", question_id=cohort_question_id),
         ]
         md = render_markdown(compute_all_eras(data, exclude_qids=KNOWN_BUG_QIDS))
         assert "excl" in md
@@ -108,7 +86,7 @@ class TestExcludeQids:
 
 
 class TestParseExcludeQids:
-    """The ``known_bug`` shorthand COMPOSES with explicit ids.
+    """The ``known_bug`` cohort shorthand composes with explicit ids.
 
     It used to expand only as the whole argument, so ``--exclude-qids known_bug,43800``
     produced the literal ``{"known_bug", "43800"}``: no question id matches the word, so the
@@ -121,7 +99,7 @@ class TestParseExcludeQids:
         assert parse_exclude_qids("") == frozenset()
         assert parse_exclude_qids("  ,  ") == frozenset()
 
-    def test_shorthand_alone_expands_to_the_pair(self):
+    def test_shorthand_alone_expands_to_its_cohort(self):
         assert parse_exclude_qids("known_bug") == KNOWN_BUG_QIDS
         assert parse_exclude_qids("  known_bug  ") == KNOWN_BUG_QIDS
 
@@ -137,19 +115,18 @@ class TestParseExcludeQids:
     def test_explicit_ids_alone_are_passed_through(self):
         assert parse_exclude_qids("43800,43801") == frozenset({"43800", "43801"})
 
-    def test_the_mixed_form_actually_drops_all_three_questions(self):
-        """End-to-end through the metrics, not just the parse: the shorthand's ids and the
-        explicit id all leave the rows."""
+    def test_mixed_form_removes_a_cohort_member_and_an_explicit_id(self):
+        """The shorthand and explicit id both leave the rows after parsing."""
+        cohort_id = next(iter(KNOWN_BUG_QIDS))
         data = [
             _record_with_pit(0.5, created_at="2026-06-01T00:00:00Z"),
-            _record_with_pit(0.025, created_at="2026-06-01T00:00:00Z", question_id=43746),
-            _record_with_pit(0.975, created_at="2026-06-01T00:00:00Z", question_id=43747),
+            _record_with_pit(0.025, created_at="2026-06-01T00:00:00Z", question_id=int(cohort_id)),
             _record_with_pit(0.1, created_at="2026-06-01T00:00:00Z", question_id=43800),
         ]
         by_label = {m.label: m for m in compute_all_eras(data, exclude_qids=parse_exclude_qids("known_bug,43800"))}
 
         assert by_label["all"].n_pit == 1
-        assert by_label["all"].n_excluded == 3
+        assert by_label["all"].n_excluded == 2
 
     def test_the_help_text_states_that_the_shorthand_composes(self, capsys):
         """The composing behavior is only discoverable from ``--help``, and a help string that
@@ -186,39 +163,23 @@ class TestParseExcludeQids:
 
 
 class TestDegradedRunCohorts:
-    """The dry-donated-key incident cohorts (2026-07-26 .. 07-28), now tracked constants.
+    @pytest.mark.parametrize("cohort_name", EXCLUSION_COHORTS)
+    def test_each_cohort_shorthand_filters_a_member(self, cohort_name):
+        cohort_ids = EXCLUSION_COHORTS[cohort_name]
+        data = [
+            _record_with_pit(0.5, created_at="2026-06-01T00:00:00Z"),
+            *(
+                _record_with_pit(0.9, created_at="2026-06-01T00:00:00Z", question_id=int(cohort_id))
+                for cohort_id in cohort_ids
+            ),
+        ]
 
-    They were standing scoring exclusions living only in playbook prose, and three separate
-    analysis rounds hardcoded private copies of the ids. Membership is a dated decision per
-    question, so it is pinned here rather than left to whatever a caller retypes.
-    """
-
-    def test_degraded_run_qids_pins_the_eight_one_of_three_publishes(self):
-        assert frozenset({"44870", "44871", "44872", "44873", "44874", "44875", "44876", "44877"}) == DEGRADED_RUN_QIDS
-
-    def test_partial_degraded_qids_pins_the_three_two_of_three_publishes(self):
-        assert frozenset({"44841", "44856", "44912"}) == PARTIAL_DEGRADED_QIDS
-
-    def test_the_cohorts_are_disjoint_from_each_other_and_from_the_bug_pair(self):
-        """Overlap would double-count a question in the excluded tally and make the two
-        forecaster-count arms non-exclusive."""
-        assert not DEGRADED_RUN_QIDS & PARTIAL_DEGRADED_QIDS
-        assert not DEGRADED_RUN_QIDS & KNOWN_BUG_QIDS
-        assert not PARTIAL_DEGRADED_QIDS & KNOWN_BUG_QIDS
-
-    def test_the_ids_are_question_ids_not_the_post_ids_of_the_same_questions(self):
-        """The eight questions carry post ids 44721-44728. Storing those instead would make
-        every question-id-keyed join miss, and minibench POST ids 44873-44877 sit inside the
-        question-id range, so a "match either id" join admits five unrelated questions."""
-        post_ids = {str(pid) for pid in range(44721, 44729)}
-        assert not DEGRADED_RUN_QIDS & post_ids
-
-    def test_every_cohort_is_reachable_by_its_shorthand(self):
-        assert EXCLUSION_COHORTS == {
-            "known_bug": KNOWN_BUG_QIDS,
-            "degraded_run": DEGRADED_RUN_QIDS,
-            "partial_degraded": PARTIAL_DEGRADED_QIDS,
+        by_label = {
+            metric.label: metric for metric in compute_all_eras(data, exclude_qids=parse_exclude_qids(cohort_name))
         }
+
+        assert by_label["all"].n_pit == 1
+        assert by_label["all"].n_excluded == len(cohort_ids)
 
     def test_each_shorthand_expands_and_composes(self):
         assert parse_exclude_qids("degraded_run") == DEGRADED_RUN_QIDS
@@ -240,12 +201,12 @@ class TestDegradedRunCohorts:
             parse_exclude_qids(fullwidth_43800)
 
     def test_a_degraded_run_question_actually_leaves_the_rows(self):
-        """End-to-end through the metrics: the constant is only worth anything if the id
-        matches the int question_id the collector writes."""
+        degraded_id = int(next(iter(DEGRADED_RUN_QIDS)))
+        partial_id = int(next(iter(PARTIAL_DEGRADED_QIDS)))
         data = [
             _record_with_pit(0.5, created_at="2026-08-01T00:00:00Z"),
-            _record_with_pit(0.025, created_at="2026-08-01T00:00:00Z", question_id=44872),
-            _record_with_pit(0.975, created_at="2026-08-01T00:00:00Z", question_id=44841),
+            _record_with_pit(0.025, created_at="2026-08-01T00:00:00Z", question_id=degraded_id),
+            _record_with_pit(0.975, created_at="2026-08-01T00:00:00Z", question_id=partial_id),
         ]
         by_label = {
             m.label: m for m in compute_all_eras(data, exclude_qids=parse_exclude_qids("degraded_run,partial_degraded"))

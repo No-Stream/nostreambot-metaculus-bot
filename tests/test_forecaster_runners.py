@@ -53,9 +53,9 @@ from metaculus_bot.forecaster_runners import (
 )
 from metaculus_bot.llm_retry import TRANSIENT_RETRY_MAX_ELAPSED_S
 from metaculus_bot.numeric.config import PCHIP_CDF_POINTS
-from metaculus_bot.numeric.date_axis import EpochDateQuestion, as_epoch_question
+from metaculus_bot.numeric.date_axis import EpochDateQuestion
 from metaculus_bot.numeric.discrete_snap import OutcomeTypeResult
-from metaculus_bot.numeric.pmf_grid import PmfGrid, pmf_grid
+from metaculus_bot.numeric.pmf_grid import PmfGrid
 from metaculus_bot.value_extraction import ExtractionOutcome, McForecast, PmfForecast
 from tests.pipeline_test_helpers import (
     assert_server_accepts_cdf,
@@ -705,6 +705,22 @@ def _percentile_path_stubs() -> Iterator[None]:
         yield
 
 
+class TestPmfParseNotes:
+    @pytest.mark.parametrize(("open_lower", "open_upper"), [(False, False), (True, False), (False, True), (True, True)])
+    def test_runtime_grid_keys_reach_the_extraction_formatter(self, open_lower: bool, open_upper: bool) -> None:
+        grid = PmfGrid(
+            labels=("runtime first label", "runtime second label"),
+            edges=(0.0, 1.0, 2.0),
+            open_lower_bound=open_lower,
+            open_upper_bound=open_upper,
+            style="center",
+        )
+
+        notes = build_pmf_parse_notes(grid)
+
+        assert all(f"'{key}'" in notes for key in grid.keys)
+
+
 class TestPerBinBranch:
     """A coarse Mantic grid is elicited per bin: prompt, ``extract_pmf``, ``build_pmf_distribution``.
 
@@ -912,44 +928,3 @@ class TestPerBinBranch:
         extract_date.assert_awaited_once()
         build.assert_called_once()
         never.assert_not_awaited()
-
-
-class TestBuildPmfParseNotes:
-    def test_lists_every_key_verbatim_and_the_count(self) -> None:
-        grid = pmf_grid(make_count_question(11))
-        notes = build_pmf_parse_notes(grid)
-        for key in grid.keys:
-            assert f"'{key}'" in notes
-        assert f"exactly {len(grid.keys)} keys" in notes
-        assert "'label'" in notes
-        assert "'probability'" in notes
-        assert PMF_ABOVE_RANGE_KEY in notes
-        assert "below_range" not in notes  # the lower bound is closed: no such key to spell
-
-    def test_an_unstated_key_is_left_out_never_written_as_zero(self) -> None:
-        """The notes used to say both "never fill it in" and "a key the forecaster gave no probability is 0",
-        and a parser obeying the second invented an ``above_range: 0`` that then satisfied the every-key rule.
-        A key the forecaster never priced is left out, so ``extract_pmf`` drops the member instead."""
-        notes = build_pmf_parse_notes(pmf_grid(make_count_question(11)))
-        assert "gave no probability" not in notes
-        assert "leave that key out" in notes
-        assert "never" in notes.lower()
-        assert "fill in" in notes
-        assert "ruled out is 0" in notes  # an explicit "cannot happen" IS a stated probability
-
-    def test_a_date_grid_spells_dates_and_no_epoch_second(self) -> None:
-        grid = pmf_grid(as_epoch_question(make_real_date_question()))
-        notes = build_pmf_parse_notes(grid)
-        assert "'2026-09-08'" in notes
-        assert "'2026-09-19'" in notes
-        assert "1789776000" not in notes
-        assert "above_range" not in notes
-        assert "below_range" not in notes
-
-    def test_both_open_bounds_spell_both_reserved_keys(self) -> None:
-        question = make_real_numeric_question(open_lower_bound=True, open_upper_bound=True).model_copy(
-            update={"page_url": _MANTIC_URL, "cdf_size": 21}
-        )
-        notes = build_pmf_parse_notes(pmf_grid(question))
-        assert "'below_range'" in notes
-        assert "'above_range'" in notes

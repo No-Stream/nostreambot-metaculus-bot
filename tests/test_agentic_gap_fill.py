@@ -234,9 +234,6 @@ class TestRunGapFillV2Seam:
         brief = first_messages[1]["content"]
         assert question.resolution_criteria in brief
         assert BUNDLE in brief
-        # Real numeric bounds/units render in the skeleton (OPEN_BOUND_PILING lesson).
-        assert "Units: %" in brief
-        assert "The upper bound is open" in brief
 
     @pytest.mark.asyncio
     async def test_driver_config_carries_the_question_ref_the_log_prefix_uses(

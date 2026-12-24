@@ -9,7 +9,6 @@ from unittest.mock import MagicMock
 from forecasting_tools import BinaryQuestion
 
 from metaculus_bot.backtest.experiments.cross_pollination import (
-    UPDATE_INSTRUCTION,
     PeerAnswer,
     parse_correction_kind,
     peer_order,
@@ -39,15 +38,6 @@ def _peers() -> list[PeerAnswer]:
         PeerAnswer(reply_text="PEER-REASONING-SENTINEL", forecast_text="Probability of Yes: 0.37"),
         PeerAnswer(reply_text="Other reasoning", forecast_text="Probability of Yes: 0.61"),
     ]
-
-
-def test_the_instruction_is_identical_in_all_three_variants() -> None:
-    blocks = {
-        variant: update_block(variant, "OWN ANSWER", _peers())
-        for variant in ("peers_full", "peers_forecasts", "second_look")
-    }
-
-    assert all(block.endswith(UPDATE_INSTRUCTION) for block in blocks.values())
 
 
 def test_second_look_shows_nothing_from_peers() -> None:

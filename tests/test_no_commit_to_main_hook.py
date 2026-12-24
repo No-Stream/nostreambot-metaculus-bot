@@ -30,8 +30,10 @@ from __future__ import annotations
 
 import os
 import subprocess
+import sys
 from pathlib import Path
 
+import pytest
 import yaml
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -98,6 +100,26 @@ def _run_hook(repo: Path) -> subprocess.CompletedProcess[str]:
     )
 
 
+def _run_configured_hook(
+    repo: Path, config_dir: Path, stage: str, *, run_all: bool = False
+) -> subprocess.CompletedProcess[str]:
+    hook = _local_hook_entry().copy()
+    hook["entry"] = str(_REPO_ROOT / str(hook["entry"]))
+    config_path = config_dir / "pre-commit-config.yaml"
+    config_path.write_text(yaml.safe_dump({"repos": [{"repo": "local", "hooks": [hook]}]}), encoding="utf-8")
+    arguments = [sys.executable, "-m", "pre_commit", "run"]
+    arguments.extend(["--all-files"] if run_all else [_HOOK_ID])
+    arguments.extend(["--config", str(config_path), "--hook-stage", stage])
+    return subprocess.run(
+        arguments,
+        cwd=repo,
+        env={**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
 class TestHookScriptIsExecutableAndShellShaped:
     def test_script_exists_at_the_wired_path(self) -> None:
         assert _HOOK.is_file(), f"{_HOOK_RELPATH} must exist — `language: script` execs it directly"
@@ -125,26 +147,27 @@ class TestHookScriptIsExecutableAndShellShaped:
 
 
 class TestPreCommitConfigWiresTheGuardAtCommitTime:
-    def test_entry_points_at_a_script_that_exists(self) -> None:
-        # A typo here fails only at commit time, on somebody else's machine.
-        entry = _local_hook_entry()["entry"]
-        assert entry == _HOOK_RELPATH, f"entry must be {_HOOK_RELPATH!r}, got {entry!r}"
-        assert (_REPO_ROOT / str(entry)).is_file()
+    @pytest.mark.parametrize(
+        ("branch", "stage", "run_all", "expected_returncode"),
+        [
+            ("main", "pre-commit", False, 1),
+            ("feature/test", "pre-commit", False, 0),
+            ("main", "pre-push", True, 0),
+        ],
+    )
+    def test_configured_hook_runs_only_at_its_intended_stage(
+        self,
+        tmp_path: Path,
+        branch: str,
+        stage: str,
+        run_all: bool,
+        expected_returncode: int,
+    ) -> None:
+        repo = _repo_on_branch(tmp_path, branch)
 
-    def test_runs_at_the_commit_stage_only(self) -> None:
-        # Explicit, not defaulted: an entry with no `stages` inherits `default_stages`,
-        # which is EVERY stage, so the guard would also fire on push and print a
-        # "commit refused" message at a push it is not guarding.
-        assert _local_hook_entry().get("stages") == ["pre-commit"]
+        result = _run_configured_hook(repo, tmp_path, stage, run_all=run_all)
 
-    def test_language_script_and_no_filenames(self) -> None:
-        entry = _local_hook_entry()
-        # `language: script` is what execs the file directly (hence the exec-bit test
-        # above); `always_run` + `pass_filenames: false` make the guard branch-scoped
-        # rather than dependent on which files a commit happens to touch.
-        assert entry["language"] == "script"
-        assert entry["pass_filenames"] is False
-        assert entry["always_run"] is True
+        assert result.returncode == expected_returncode, f"stdout={result.stdout!r}; stderr={result.stderr!r}"
 
 
 class TestHookBehaviorInARealRepo:

@@ -17,6 +17,7 @@ from forecasting_tools.data_models.questions import NumericQuestion
 from pydantic import ValidationError
 
 from main import TemplateForecaster
+from metaculus_bot.forecaster_runners import BINARY_PARSE_NOTES
 from metaculus_bot.numeric.discrete_snap import OutcomeTypeResult
 from metaculus_bot.numeric.pipeline import _apply_jitter_and_clamp as apply_jitter_and_clamp
 from metaculus_bot.value_extraction import ExtractionOutcome
@@ -356,7 +357,4 @@ async def test_binary_parse_additional_instructions_capture():
     with patch("metaculus_bot.forecaster_runners.extract_binary", _fake_extract_binary):
         await bot._run_forecast_on_binary(q, "", llm)
 
-    ai = seen.get("prompt_notes", "")
-    assert "decimal in [0,1]" in ai
-    assert "NN%" in ai
-    assert "NN/100" in ai
+    assert seen["prompt_notes"] == BINARY_PARSE_NOTES

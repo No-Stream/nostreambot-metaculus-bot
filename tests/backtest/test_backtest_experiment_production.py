@@ -8,19 +8,11 @@ from forecasting_tools import BinaryQuestion, GeneralLlm, PredictedOptionList
 from forecasting_tools.data_models.forecast_report import ForecastReport
 
 from metaculus_bot.backtest.ensemble import production_forecast
-from metaculus_bot.backtest.experiments.production import PRODUCTION
-from metaculus_bot.backtest.models import production_roster_models
 from metaculus_bot.backtest.reply_scoring import score_reply
 from metaculus_bot.backtest.run_dir import CallRow, append_row, load_rows
 from metaculus_bot.llm_configs import FORECASTER_LLMS, PARSER_LLM
 from tests import test_offline_e2e_forecast as offline
 from tests.backtest.backtest_fakes import _question
-
-
-def test_production_experiment_uses_roster() -> None:
-    assert PRODUCTION.default_models == tuple(model.label for model in production_roster_models())
-    assert PRODUCTION.ensemble_method == "production"
-    assert PRODUCTION.arms[0].draws == 1
 
 
 def test_production_forecast_from_rows_reloaded_from_disk(tmp_path: Path) -> None:

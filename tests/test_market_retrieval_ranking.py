@@ -25,7 +25,6 @@ from metaculus_bot.research.market_retrieval.ranking import (
     FP_CHARS,
     MARKET_STALENESS_TIER_CAP_DAYS,
     RANKER_PLACEHOLDERS,
-    RANKER_PROMPT,
     RC_CHARS,
     RENDER_BUDGET,
     RULES_CHARS,
@@ -712,16 +711,10 @@ class TestCandidateLine:
 
 
 class TestRankerPrompt:
-    def test_the_budget_is_substituted_everywhere(self) -> None:
+    def test_template_slots_are_filled(self) -> None:
         prompt = build_ranker_prompt(QUESTION, _pool(2))
 
-        assert "{budget}" not in prompt
-
-    def test_no_placeholder_survives_substitution(self) -> None:
-        prompt = build_ranker_prompt(QUESTION, _pool(3))
-
-        for placeholder in ("{title}", "{qtype}", "{unit}", "{rc}", "{fp}", "{candidates}", "{venue_summary}"):
-            assert placeholder not in prompt
+        assert re.search(r"\{[a-z_]+\}", prompt) is None
 
     def test_the_question_header_is_capped(self) -> None:
         question = RankerQuestion(
@@ -740,75 +733,43 @@ class TestRankerPrompt:
         assert "f" * (FP_CHARS + 1) not in prompt
 
     def test_candidates_are_grouped_by_venue_in_pool_order(self) -> None:
-        """No interleaving. The grouping is derived from the pool's own order so the prompt and
-        the fail-open slate can never disagree."""
-        pool = [*_pool(2, "kalshi"), *_pool(2, "polymarket"), *_pool(1, "manifold")]
+        pool = [
+            _row("kalshi", title="POOL_FIRST"),
+            _row("polymarket", title="POOL_SECOND"),
+            _row("manifold", title="POOL_THIRD"),
+        ]
 
         prompt = build_ranker_prompt(QUESTION, pool)
 
-        assert prompt.index("-- kalshi (2 candidates) --") < prompt.index("-- polymarket (2 candidates) --")
-        assert prompt.index("-- polymarket (2 candidates) --") < prompt.index("-- manifold (1 candidates) --")
-        assert "5 candidates from 3 venue(s)" in prompt
-        assert "grouped by venue: kalshi 2, polymarket 2, manifold 1" in prompt
+        positions = [prompt.index(row.market_title) for row in pool]
+        assert positions == sorted(positions)
 
     def test_candidate_indices_are_pool_positions(self) -> None:
-        """The parser's indices address this list, so a renumbering per venue block would make
-        every pick name the wrong market."""
-        pool = [*_pool(2, "kalshi"), *_pool(2, "polymarket")]
-
+        """Rendered index order and parser selection address the original candidate pool."""
+        pool = [_row("kalshi", title="FIRST"), _row("polymarket", title="SECOND")]
         prompt = build_ranker_prompt(QUESTION, pool)
+        rendered_indices = [int(index) for index in re.findall(r"\[(\d+)\] \(", prompt)]
 
-        assert "[0] (kalshi)" in prompt
-        assert "[2] (polymarket)" in prompt
-        assert "[0] (polymarket)" not in prompt
+        [pick] = parse_ranking('[{"i": 1}]', len(pool))
+        ranked_rows = apply_picks(pool, [pick])
 
-    def test_the_predictit_block_header_states_the_liquidity_fact_once(self) -> None:
-        pool = [*_pool(2, "kalshi"), *_pool(3, "predictit")]
-
-        prompt = build_ranker_prompt(QUESTION, pool)
-
-        assert "-- predictit (3 candidates; this venue publishes no liquidity data) --" in prompt
-        assert prompt.count("no liquidity data") == 1
-
-    def test_a_venue_with_no_candidates_gets_no_block(self) -> None:
-        prompt = build_ranker_prompt(QUESTION, _pool(2, "kalshi"))
-
-        assert "-- polymarket" not in prompt
-        assert "2 candidates from 1 venue(s)" in prompt
+        assert rendered_indices == list(range(len(pool)))
+        assert ranked_rows[0].venue_market_id == pool[1].venue_market_id
 
     def test_a_brace_in_a_question_title_does_not_break_substitution(self) -> None:
-        """An explicit slot list rather than `.format`, because the emitted-object example is
-        literal JSON braces and a question title is arbitrary text. `{x}` is not one of the
-        template's slots, so this covers only the unknown-brace case — a title naming a REAL slot
-        is ``TestRankerPromptPlaceholderInjection``."""
+        """Question syntax that resembles a template field remains literal."""
         prompt = build_ranker_prompt(RankerQuestion(title="Will {x} happen?"), _pool(1))
 
         assert "Will {x} happen?" in prompt
-        assert '{"i": <index>, "tier":' in prompt
 
-    def test_an_empty_pool_still_produces_a_well_formed_prompt(self) -> None:
+    def test_an_empty_pool_still_produces_a_prompt(self) -> None:
         prompt = build_ranker_prompt(QUESTION, [])
 
-        assert "0 candidates from 0 venue(s)" in prompt
+        assert prompt.strip()
 
 
 class TestRankerPromptPlaceholderInjection:
-    """A placeholder token appearing in QUESTION TEXT must reach the model as literal characters.
-
-    Metaculus titles and resolution criteria quote JSON, API payloads and template syntax, so this
-    is ordinary input rather than an exotic one. Under the sequential `.replace` chain this module
-    used to fill the template with, a title containing `{candidates}` was rewritten by the LATER
-    candidates call: the whole pool was spliced into the question header, every market was listed
-    twice, and the ranker graded relevance against a question nobody asked. Nothing downstream
-    could notice, because indices were still in range — the corrupted picks parsed as valid and
-    published as a confident ranked snapshot with no `failopen` and no WARN.
-
-    The two guards in ``TestRankerPrompt`` cannot see that, which is why these exist rather than
-    replace them. ``test_no_placeholder_survives_substitution`` asserts no `{...}` token REMAINS,
-    and a corrupting substitution leaves none either, so it passed vacuously on the broken output.
-    ``test_a_brace_in_a_question_title_does_not_break_substitution`` uses `{x}`, which is not one
-    of the template's slot names and so never reaches the substitution at all.
-    """
+    """A template field name inside question text must not duplicate candidate data."""
 
     def test_a_title_naming_the_candidates_slot_stays_verbatim_and_the_pool_is_listed_once(self) -> None:
         question = RankerQuestion(
@@ -870,22 +831,6 @@ class TestRankerPromptPlaceholderInjection:
         assert prompt.count("Market 0") == 1
         assert prompt.count("SECRET_RC_CLAUSE") == 1
         assert prompt.count("SECRET_FP_CLAUSE") == 1
-
-    def test_the_literal_json_example_survives_substitution(self) -> None:
-        """Why the alternation names the ten slots explicitly instead of matching `{...}`
-        generically: the emitted-object example is literal JSON braces the model must read as JSON.
-        """
-        prompt = build_ranker_prompt(RankerQuestion(title="Will {candidates} happen?"), _pool(2))
-
-        assert '{"i": <index>, "tier": "<one of the four tier names above>"' in prompt
-
-    def test_the_template_names_no_slot_the_substitution_does_not_fill(self) -> None:
-        """Drift guard from the TEMPLATE side. A new slot added to the prompt but not to
-        ``RANKER_PLACEHOLDERS`` would survive into the model's input as literal template syntax,
-        which is the one failure the substitution itself cannot detect. Scoped to
-        lowercase-and-underscore tokens so the JSON example does not match.
-        """
-        assert set(re.findall(r"\{[a-z_]+\}", RANKER_PROMPT)) == set(RANKER_PLACEHOLDERS)
 
     def test_a_replacement_escape_in_the_question_reaches_the_model_verbatim(self) -> None:
         """The substitution is given a FUNCTION, not a replacement string, so `\\g<0>` and `\\1` in

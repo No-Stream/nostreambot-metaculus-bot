@@ -271,19 +271,6 @@ class TestColumns:
 
         header = next(line for line in rendered.split("\n") if line.startswith("| platform"))
         assert header == "| platform|title|prob|total_vol|OI|signal|metadata|close|status|relation|why |"
-        assert TABLE_COLUMNS == (
-            "platform",
-            "title",
-            "prob",
-            "total_vol",
-            "OI",
-            "signal",
-            "metadata",
-            "close",
-            "status",
-            "relation",
-            "why",
-        )
         assert "conf" not in header
         assert "relevance" not in header
 
