@@ -168,7 +168,8 @@ forecaster fan-out, aggregation, and publish all draw from that one budget.
         ┌────────────────────────────────────────────────┐
         │  3. FORECASTER FAN-OUT                           │
         │  Opus continues its research conversation;       │
-        │  Astra and Sol read the bundle and transcript.   │
+        │  Astra and Sol then read the bundle, transcript  │
+        │  and any pages Opus opened while forecasting.    │
         │  Each capped by FORECASTER_SOFT_DEADLINE.        │
         │  Type-specific runner per question               │
         │  (binary/MC/numeric/date).                       │
@@ -288,8 +289,9 @@ the comment-bound `research_report` strings only.
 
 ### 3. Forecaster fan-out
 
-Opus continues the research conversation to forecast; Astra and Sol read the bundle and
-visible transcript. On Mantic Opus is the sole normal member, with Sol as fallback.
+Opus continues the research conversation to forecast, with its research tools still available. Astra and
+Sol start when that turn ends and read the bundle, the visible transcript and any late tool results. `PeerHandoff`
+prepares their inputs once, and they stop waiting while the budget still holds a full `FORECASTER_SOFT_DEADLINE`. On Mantic Opus is the sole normal member, with Sol as fallback.
 
 Each forecaster LLM runs through `_forecaster_with_soft_deadline` (`forecaster.py`),
 which caps a single model at `FORECASTER_SOFT_DEADLINE` so one stuck

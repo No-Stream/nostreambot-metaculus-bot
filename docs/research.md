@@ -31,10 +31,10 @@ Every question goes through `ResearchOrchestrator.run_research`
    header (`provider_header`, `research/section_format.py`) and the sections
    are joined with `---` rules. Any stray `#`/`##` heading inside a provider's
    body is demoted two levels so it never competes with the section headers.
-5. **Agentic research loop.** Opus 5.5 at high effort researches the assembled
+5. **Agentic research loop.** Opus 5.6 at high effort researches the assembled
    bundle with tools including Python, then forecasts by continuing the same
    conversation. Gap-fill v1 was removed (backlog decision-43). Astra and Sol
-   read the bundle and Opus's peer transcript.
+   read the bundle, Opus's peer transcript and anything it opened while forecasting.
 6. **Diagnostics + persistence.** A provider-diagnostics block (which provider
    succeeded, char counts, latency) is logged and stashed for the published
    Metaculus comment, but is deliberately kept OUT of the text forecasters read.
@@ -242,7 +242,7 @@ briefing rendered under the AskNews header as though it were research. The
 formatter now logs `ASKNEWS_NO_ARTICLES`, records an `articles: empty(no_articles)`
 source loss so the diagnostics line reads `empty | 0 chars | lost=articles:...`
 rather than a bare `empty`, and the orchestrator skips the summarizer call
-entirely. Gemini's cited-link floor is the same pattern one provider over.
+entirely. Gemini's suppression of answers that show no research is the same pattern one provider over.
 
 `_format_asknews_dual_sections` stays pure and does none of that reporting itself. The
 `ASKNEWS_NO_ARTICLES` WARN and the `lost=articles:...` registry token belong to
@@ -382,136 +382,34 @@ redirect is verified only when it resolves to an absolute HTTP(S) target. A
 non-redirect link is verified only when the response's `url_context` telemetry
 records a successful read of that exact URL. The formatter rewrites verified
 links to `<label> [N]`, shares a number when distinct redirect tokens resolve to
-the same target, and rewrites every other link to `<label> [unverified link]`.
+the same target, and writes every other link as `<label> (<url>) [link not auto-checked]`,
+so a reader can still open it (the URL was dropped until 2026-12-21). A search link written without
+a label (`[(url)]`, a gemini-3.8-flash habit) is resolved and numbered the same way.
 The `### Sources` block lists each numbered target as its resolved hostname and
 URL, never the model's label or a raw Google redirect token.
 
-The floor now asks whether the response cites at least one verified search hit.
-Successful `url_context` reads that the response does not cite do not pass the
-floor, and text with no verified cited links is suppressed with
-`GEMINI_UNGROUNDED_SUPPRESSED`. This blocks the Q38195 shape: confident prose
-with fake tier tags and no links. The provider still strips old numeric citation
-indices and runs `_check_attributions` / `rewrite_unsupported_attributions`
-against the verified source domains. Google's per-sentence `groundingSupports`
-alignment is gone; self-attribution is checked only for whether a cited link is
-a real search hit, using the same standard as the OpenRouter native-search
-provider's markdown citations. The resolved-link counts are recorded by
-`GEMINI_SELF_CITATION`.
+**An answer with no confirmed link is kept when it shows that it did research** (2026-12-21,
+`_shows_research`). Any one of these counts: a recorded search query or grounding chunk, a search link in the
+text (only the search tool hands those out), or a successful `url_context` read. The answer then opens with a
+one-line note saying that no link could be confirmed and that it is probably still right. This includes the
+case where resolving the links ran out of time. An answer that shows none of these is suppressed with
+`GEMINI_UNGROUNDED_SUPPRESSED`, as recall rather than research.
 
-**Attributions the response's verified source record cannot back.** Gemini also
-writes self-invented source-tier tags (`[A: NASA]`, `[B: Reuters]`,
-`[C: Time and Date]`), and across the 323 archived sections, 478 of the 681
-outlet-named tier attributions (70%) name an outlet absent from that same
-response's verified-domain list. q44953 claimed `[A: NASA]` for the eclipse path
-over a source list of perlan.is / guidetoiceland.is / timeanddate.com; q45401
-named 19 institutions (Bloomberg, FactSet, Goldman Sachs, Kalshi, AP, …) over a
-single verified domain. The forecaster prompts instruct weighting by source tier,
-so an unbacked tier tag is an authority claim we
-manufactured. `_check_attributions` → `rewrite_unsupported_attributions`
-(`research/gemini_attribution.py`, shipped 2026-09-01)
-replaces each one with `[unverified attribution]` at format time, after link
-rewriting and before the `### Sources` block is appended. The verified source
-labels are the single evidence base for both the check and the rendered block,
-so the two can never disagree about what our record says.
-A supported outlet in the same bracket survives verbatim with its own separator:
-`[A: FDA, B: Food Safety Magazine]` on a record holding fda.gov renders
-`[A: FDA, unverified attribution]`. Several unsupported names in one bracket
-collapse to a single marker. The tier grade goes with the outlet it was read off,
-because the grade IS the claim. It never touches a word outside a bracket: the
-FACT is not what is being disputed (an aggregator domain can carry another
-outlet's copy), only the provenance claim, which is why the marker says
-*unverified* and not *false*.
+Until then every answer without a confirmed link was suppressed. Of the 62 dropped between July and December 2026,
+30 carried proof of research, and 9 of those had 10 to 26 real search links in the unlabelled format above, which the
+parser missed. The ones read by hand looked specific and researched. The rule came from Q38195 (30 queries, no links and a made-up
+contract table). The new rule would keep that answer behind the note. The operator chose that trade on
+2026-12-21, one bad case against many good ones lost. The page readers (`read_document` and the resolution-source
+`url_context` rung) still discard an answer whose page never loaded.
 
-Tags that name a CLASS of source rather than an outlet (`[A: official]`,
-`[A: peer-reviewed journal]`, `[C: prediction platform]`) are rewritten to the same
-marker since 2026-09-24, and counted apart as `generic`. Until then they passed
-through untouched, and the prompt's own examples (`"[A: official]"`,
-`"[C: aggregator]"`) taught them: in the 2026-09-24 Q14333 smoke (run 36008672128)
-10 of Gemini's 12 tags were class descriptions, and the 2026-09-22 probe's
-old-prompt calls show 85% of tags in that style. A class tag lets the model claim
-tier A with nothing to check it against, so it is read as not following the prompt,
-which now asks for the outlet (`prompts._SOURCE_TIER_TAG_INSTRUCTION`). A name is
-generic when every identity token is in `_DESCRIPTOR_TOKENS`, a vocabulary built
-from the archive's and the probes' descriptive tags; a slash-joined tag keeps its
-named half (`[A: official / GRG]` is checked as GRG). Replayed over the archive,
-420 generic tags flip to rewritten and no named tag changes verdict
-(`scratch/attribution_named_tags_2026-09-24/`). Once tags name the outlet, Gemini
-tends to make the tag the link label (`[A: NOAA](url)`, sometimes inside one more
-bracket pair): 4 of 5 responses in the 2026-09-24 named-tag probe, about 95 of 101
-tags. Rendered as a plain label that loses its brackets (`A: NOAA [1]`) and escapes
-the check, so the formatter first rewrites a tier-tag label to the double-bracket
-form (`gemini_search._bracket_tier_tag_link_labels`), which renders `[A: NOAA] [1]`.
-A second live run with both fixes (6 responses) wrote 82 tag-as-label links and 14
-wrapped ones, all rendered as checked tags with none escaping, and produced 127 named
-tags, 0 generic, 122 backed. The 5 rewritten tags each name the originator of copy the
-model read elsewhere (AP News on pbs.org, a Nature paper on sciencedaily.com and on
-PubMed, Guinness World Records with no link of its own). Matching of named tags is biased
-hard toward KEEPING, because a false
-strip discards real provenance while a false keep merely leaves one tag standing.
-Any one of six rules credits a name: it concatenates into the domain
-(`Golf Channel` / golfchannel.com); all of its identity tokens appear in the
-domain (`The Guardian` / guardian.co.uk); the token sets intersect on a token
-that is not a class word (`LSE Blogs` / lse.ac.uk, while a shared "research" alone
-cannot credit `Research Institute of Foo` against demographic-research.org); a
-domain core sits inside the name, the sub-brand shape (`Chosunbiz` / chosun.com);
-a single-token name is a subsequence of the label (`WaPo` / washingtonpost.com:
-single-token only, since a subsequence test over a multiword name credits almost
-anything); or a domain core abbreviates the name (`Times of Central Asia` /
-timesca.com). The domain cores are every label left of the public suffix
-(`research/public_suffix.registrable_domain`), each read by its first alphanumeric
-run, less stop and class words: `nhc` and `noaa` for nhc.noaa.gov, `colostate` for
-tropical.colostate.edu, `grg` for grg-supercentenarians.org. Self-cited sources list
-full hostnames, and until 2026-09-24 only the first label counted, which read
-tropical.colostate.edu as `tropical` and stripped 9 correctly linked `Colorado
-State University` tags in the named-tag probe. A response with no renderable
-verified source label is skipped rather than blanket-marked (q44802): with no
-evidence base, a rewrite would dress our own render failure as the model's
-embellishment.
-That skip is what makes the count's ABSENCE meaningful: on a schema-v2 record an
-absent `unsupported_attributions` means the check had no evidence base or the
-record predates the change, while a recorded 0 means it ran and found nothing.
-The token is defined where the forecaster reads it: `prompts._SOURCE_PROVENANCE_LADDER`
-carries one bullet saying the tag named no outlet, or one the pipeline could not
-match against its own retrieval record, that the claim itself may still be correct, and that the
-evidence is untiered rather than low-tier. Without that, the ladder tells the model
-to weight by tier while a token it has never seen stands where the tier was.
-Per-response counts ride
-`GEMINI_UNSUPPORTED_ATTRIBUTION: question=... tagged=N unsupported=N groups=N
-labels=N generic=N` (INFO; `generic` appended 2026-09-24, emitted only when `unsupported` > 0, harvested as
-`gemini_unsupported_attribution`, and deliberately NOT alertable: the habit is the
-model's, not a bot defect) and the provider-diagnostics
-`unsupported_attributions` count (always, so a zero is a measurement); nothing
-keys on either. `labels` rides the line because the same `unsupported` count reads
-completely differently against it: q38195 named 21 outlets over ONE grounded
-domain, aft.org. `groups` is the render footprint, which sits below `unsupported`
-because of the collapse, and since 2026-09-24 also counts groups rewritten only for
-a generic tag. There is no `rewritten` or `stripped` field, because rewritten items
-are always `unsupported` plus `generic` and the check never removes a bracket
-outright. The diagnostics line carries its
-denominator, `tier_tags`, next to it, because the marker is gated on
-`unsupported`: without the denominator a response that carried no outlet-named
-tier tag at all and one whose every tag was backed both archive as
-`unsupported_attributions=0`, so a model that quietly stopped tagging would read
-as a model that tagged accurately. `tier_tags` counts outlet-named items only and
-`generic_tier_tags` the class-description items, so the two together are every
-checked tier item (both always recorded; the diagnostics line shows the nonzero
-ones).
+The provider strips old numeric citation indices, and leaves Gemini's source-tier tags (`[A: NASA]`) as written.
+From 2026-09-01 to 2026-12-21 a name check replaced tags that matched no linked domain. It was removed because most
+misses were real sources (syndicated copy, abbreviations, dates inside a tag), and no score evidence supported it.
+Gemini often makes the tag the link label (`[A: NOAA](url)`), so `_bracket_tier_tag_link_labels` keeps its brackets
+and it renders `[A: NOAA] [1]`.
 
-Measured over all 323 sections: 48 sections rewritten, 203 attributions kept, 478
-marked, 0 idempotency failures, and 0 sections where any text outside a bracket
-changed. The 70% headline reconciles with the audit's published 87% (276/318) via
-86% (590/685), which is what the audit's own matching rule gives through this
-harness's extraction (the residual gap is occurrence- versus distinct-name
-counting and the three-source union versus artifact-only), and the six keep rules
-then move 86% → 70%. All 11 fully-unsupported sections were read in context and
-all 11 are true positives; one residual arguable case is test-pinned
-(`NewsRadio WFLA` against a grounded iheart.com, 2 of 681: Google reported only
-the parent domain, and no general rule recovers a subdomain the SDK never sent);
-and the deliberate false-KEEP exposure is enumerated at 20 occurrences across 10
-distinct names (2.9%), all short acronyms or shared tokens. Rules, counts, both
-review sets and the similarity screen behind the false-strip review:
-`scratch/next_season_bundle_2026-09/item4_attribution_check/VALIDATION.md`; the 87%
-receipt is `scratch/residual_2026-08-31/gemini_search_audit/cutB_pattern.md` §3.2.
+`GEMINI_SELF_CITATION` records the link counts of every answer. The provider details carry `verified_links` and
+`unchecked_links` for every kept answer, so `verified_links=0` marks one kept behind the note.
 
 This provider uses the operator's personal `GOOGLE_API_KEY` (a paid-tier Google
 AI Studio key). There is no Metaculus-donated key on the google-genai side: the
@@ -725,9 +623,12 @@ Four stages per question:
    check cannot see a pull that has started and not finished, so a run's concurrent
    questions used to open one whole pagination each against the same venue and be
    rate-limited for it. Callers arriving while a pull is in flight await that pull and
-   share its outcome, a failure included, since re-asking a rate limiter from three
-   more questions is a second violation rather than a retry. One lost pull therefore
+   share its outcome, a failure included, since the pull has already retried inside its
+   wall and three more questions re-asking would only add load. One lost pull therefore
    bumps `kalshi_catalogue_fetch_failures` once rather than once per waiting question.
+   A Kalshi 429 is not a failure: the pull waits for as long as the response's own
+   `x-ratelimit-*` headers say, and only its wall ends that (docs/constants.md
+   "KALSHI_PAGE_SLEEP_S").
    The catalogue is read from `api.elections.kalshi.com`, while Kalshi's current docs name
    `external-api.kalshi.com`. A read-only check on 2026-09-09 found no drift: both hosts
    returned byte-identical payloads for the same market and event endpoints and both
@@ -1445,7 +1346,7 @@ by whichever of the question's concurrently fetched URLs reaches the gate first,
 can take both slots ahead of a `blocked` page, whose Google-egress advantage is the rung's whole
 reason to exist. `docs/operations.md` prices both against the calibration census. Zero successful
 retrievals DISCARDS the text under the new terminal status `ungrounded`, the same floor
-`gemini_search` and v2's `read_document` apply: Gemini answers fluently out of parametric memory
+v2's `read_document` applies: Gemini answers fluently out of parametric memory
 when every
 retrieval failed, and a fluent unsourced answer under the primary-grading-evidence caption is
 the Q38195 failure with a forecaster-facing blast radius. A read whose answer opens with the
@@ -2055,7 +1956,7 @@ CSV/XLS and the `query1` chart endpoint, and the fetcher's skip accepts the regi
 
 ## Agentic research loop
 
-Gap-fill v1 was removed under backlog decision-43. The current loop runs Opus 5.5
+Gap-fill v1 was removed under backlog decision-43. The current loop runs Opus 5.6
 at high effort, with a bounded tool budget and wall deadline. Its tools include
 Python execution (`run_python`) so it can compute from retrieved data. The loop
 adds a findings section to the research bundle and returns the conversation for
@@ -2076,8 +1977,8 @@ A provider's `details` dict carries two conventions, and they answer different
 questions. `details["sources"]` is the per-source outcome map, rendered into the
 `lost=` suffix. `details["counts"]` (`provider_diagnostics._counts_suffix`) is the
 second: an ordered `{name: number}` map of provider-INTERNAL quantities that are
-neither a source outcome nor a failure: Gemini's `tier_tags` / `generic_tier_tags` /
-`unsupported_attributions`, financial-data's `fx_identifiers_empty`, and the
+neither a source outcome nor a failure: Gemini's `verified_links` /
+`unchecked_links`, financial-data's `fx_identifiers_empty`, and the
 resolution-source rung counts. **A zero renders nothing**, so every healthy provider's
 `## Provider Diagnostics` line stays byte-identical to what it was before the map
 existed, while `asdict` keeps the zero in the schema-v2 archive, which is exactly what

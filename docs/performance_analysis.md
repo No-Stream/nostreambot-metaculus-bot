@@ -109,7 +109,7 @@ from the newest round plus a fresh paced pull:
   (`NUMERIC_DEGENERATE_DECLARATION`, `NUMERIC_AGGREGATE_GRID_MISMATCH`,
   `SPREAD_UNDEFINED`, `MARKET_RANKING_DEGRADED`, `CDF_MAXSTEP_CLIP`), the 2026-09-01
   bundle's set (`EXTREME_CALL`, `THIN_PUBLISH_FLOOR`, `RESOLUTION_SOURCE_FETCH`,
-  `CREDIT_ROLE_SPEND`, `GEMINI_GROUNDING_DENSITY` (historical; retired 2026-09-22), `GEMINI_UNSUPPORTED_ATTRIBUTION`,
+  `CREDIT_ROLE_SPEND`, `GEMINI_GROUNDING_DENSITY` (historical; retired 2026-09-22), `GEMINI_UNSUPPORTED_ATTRIBUTION` (historical; retired 2026-12-21),
   `FINANCIAL_NOISE_FLAG`, `MARKET_TIER_CAPPED`, `FRED_UNKNOWN_SERIES`), the 2026-09-02
   additions (`AGENTIC_FETCH_THROTTLED`, `MEMBER_FORECAST`), plus `GEMINI_USAGE` (the
   google-genai token and grounded-query accounting for all three Gemini surfaces, which bill
@@ -455,7 +455,7 @@ bot published its comment) and return the fields a round's tagging pass writes:
 |---|---|---|---|
 | `config_era` | `era_of` | `pre_flip`, `post_flip`, `triple_era`, `no_ts` | `era_gap` (its default `ERA_FIELD`), the clip sweep's era windows |
 | `triple_subera` | `triple_subera_of` | `triple_pre_market`, `triple_ranked_market`, `triple_time_budget`, `triple_fall_config`, `triple_agent_forecaster` | the coarse pooling, where every fall merge is one bucket and the agent forecaster opens its own |
-| `triple_subera_fine` | `triple_subera_fine_of` | `pre_ft_unfreeze`, `ft_0292`, `july25`, `post_dry_key_fix`, `ranked_markets`, `time_budget`, `fall_config`, `fall_gpt6_opus55`, `fall_gpt61_sol`, `fall_gemini4_argon`, `fall_terra_research`, `fall_market_metadata`, `fall_gemini4_hydrogen`, `fall_gemini4_carbon`, `fall_gemini4_argon_return`, `fall_four_member`, `agent_forecaster`, `astra_63`, `fall_helium_research_brief` | per-merge labels; the fall season's pooled read selects on the coarse field instead (below) |
+| `triple_subera_fine` | `triple_subera_fine_of` | `pre_ft_unfreeze`, `ft_0292`, `july25`, `post_dry_key_fix`, `ranked_markets`, `time_budget`, `fall_config`, `fall_gpt6_opus55`, `fall_gpt61_sol`, `fall_gemini4_argon`, `fall_terra_research`, `fall_market_metadata`, `fall_gemini4_hydrogen`, `fall_gemini4_carbon`, `fall_gemini4_argon_return`, `fall_four_member`, `agent_forecaster`, `astra_63`, `fall_helium_research_brief`, `opus56_simpler_research` | per-merge labels; the fall season's pooled read selects on the coarse field instead (below) |
 | `ft_unfreeze_side` | `ft_unfreeze_side_of` | `pre_ft_0292`, `ft_0292` | the MC-clamp cuts |
 | `post_linters_merge` | `post_linters_merge_of` | `True` / `False` | provenance only |
 

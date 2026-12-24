@@ -19,7 +19,6 @@ from litellm.types.utils import Choices, Message, ModelResponse, Usage
 
 from metaculus_bot import forecaster
 from metaculus_bot.aggregation_strategies import AggregationStrategy
-from metaculus_bot.constants import CONTINUATION_MAX_PYTHON_CALLS
 from metaculus_bot.llm_configs import ASTRA_FORECASTER, OPUS_FORECASTER, SOL_FORECASTER
 from metaculus_bot.research import agentic_gap_fill
 from metaculus_bot.research.agentic import llm as agentic_llm
@@ -76,7 +75,7 @@ class TestAgentForecasterProbe:
             original_member_completion=MagicMock(),
             original_research=MagicMock(),
         )
-        instruction = forecaster.CONTINUATION_INSTRUCTION.format(max_calls=CONTINUATION_MAX_PYTHON_CALLS)
+        instruction = forecaster.CONTINUATION_INSTRUCTION
         content = [{"type": "text", "text": instruction + "forecast"}] if multipart else instruction + "forecast"
         messages = [{"role": "user", "content": content}]
         await capture.capture_completion(messages=messages)
@@ -369,13 +368,11 @@ class TestAgentForecasterProbe:
             async def forecast_questions(self, questions: Sequence[MetaculusQuestion]) -> list[_FakeForecastReport]:
                 await agentic_gap_fill.run_agentic_loop("system", "brief", [], LoopConfig(model="test"))
                 await agentic_llm.acompletion(
-                    model="openrouter/anthropic/claude-opus-5.5",
+                    model=OPUS_FORECASTER.model,
                     messages=[
                         {
                             "role": "user",
-                            "content": forecaster.CONTINUATION_INSTRUCTION.format(
-                                max_calls=CONTINUATION_MAX_PYTHON_CALLS
-                            ),
+                            "content": forecaster.CONTINUATION_INSTRUCTION,
                         }
                     ],
                 )
@@ -588,7 +585,7 @@ class TestCallCapture:
             raise TimeoutError("fixture timeout")
 
         capture = _CallCapture(build_forecaster(loop_only=True), MagicMock(), timeout, timeout, MagicMock())
-        instruction = forecaster.CONTINUATION_INSTRUCTION.format(max_calls=CONTINUATION_MAX_PYTHON_CALLS)
+        instruction = forecaster.CONTINUATION_INSTRUCTION
         with pytest.raises(TimeoutError):
             await capture.capture_completion(
                 model=OPUS_FORECASTER.model, messages=[{"role": "user", "content": instruction}]
@@ -613,6 +610,6 @@ class TestCallCapture:
 
         capture = _CallCapture(build_forecaster(loop_only=True), unused, litellm_shaped, unused, unused)
         await capture.capture_completion(
-            model="openrouter/anthropic/claude-opus-5.5", messages=[{"role": "user", "content": "q"}], tools=[]
+            model=OPUS_FORECASTER.model, messages=[{"role": "user", "content": "q"}], tools=[]
         )
         assert capture.turn_output_tokens == [7]

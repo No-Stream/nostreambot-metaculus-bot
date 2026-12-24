@@ -86,7 +86,8 @@ Per question, in `forecaster.py:_research_and_make_predictions`. Stage by stage:
 0. **Time budget** from close time, before any spend: it can skip the question, take a fast path dropping the slow
    optional providers and the agentic research loop, or cancel stragglers. Logs `TIME_BUDGET`.
 1. **Research**: AskNews as the only primary provider and env-gated add-ons in parallel, then an Opus agentic loop.
-2. **Forecaster fan-out**: Opus continues its research conversation; Astra and Sol read the bundle and loop transcript.
+2. **Forecaster fan-out**: Opus continues its research conversation, tools included; Astra and Sol then read the
+   bundle, the loop transcript and any late tool results.
    Under `FORECASTER_SOFT_DEADLINE`, values are read out of a fenced STRUCTURED FORECAST block by the
    extraction ladder. A Mantic question on an enumerable grid (`elicit_per_bin`) is elicited PER BIN instead and
    bypasses the sanitizing, PCHIP repair and unit-mismatch guard.

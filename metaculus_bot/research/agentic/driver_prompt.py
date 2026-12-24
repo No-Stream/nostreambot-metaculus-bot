@@ -1,5 +1,3 @@
-from textwrap import dedent
-
 from forecasting_tools import BinaryQuestion, MultipleChoiceQuestion, NumericQuestion
 from forecasting_tools.data_models.questions import DateQuestion
 
@@ -8,15 +6,11 @@ from metaculus_bot.numeric.date_axis import as_epoch_question
 from metaculus_bot.numeric.pmf_grid import pmf_grid
 from metaculus_bot.numeric.utils import _displayed_bounds
 from metaculus_bot.prompts import (
-    _COUNT_IN_PERIOD_REFERENCE_CLASS,
     _MARKET_READING_RULES,
-    _NULL_RESULT_READING,
-    _SOURCE_PROVENANCE_LADDER,
     _STANDARD_PERCENTILES_DECIMAL_CSV,
     MARKET_SNAPSHOT_SECTION_HEADER,
     _forecasting_window_str,
     _pmf_grid_clause,
-    _resolution_metric_echo_bullets,
     _scoring_grid_clause,
 )
 
@@ -25,6 +19,14 @@ SupportedQuestion = BinaryQuestion | MultipleChoiceQuestion | NumericQuestion | 
 _PRIVATE_OPENING_RULE = (
     "On your first turn, submit your initial estimate from the briefing alone through private_forecast. "
     "You can make your first research calls in the same turn. Organize the investigation however you find useful."
+)
+
+
+_SOURCE_TAG_GLOSS = (
+    "Claims in the briefing can carry a source tag: [A: outlet] official or primary record, [B: outlet] wire services "
+    "and papers of record, [C: outlet] aggregators, advocacy or single-outlet reports, [D: outlet] anonymous, social or "
+    "untraceable. `[link not auto-checked]` means that a simple automatic check could not open the link. It often misses "
+    "real sources, so the claim is probably still right."
 )
 
 
@@ -46,8 +48,8 @@ changes to your odds private. You may make any number of private_forecast update
 alongside a tool call is public. Put any private explanation of what changed your assessment in the tool's
 explanation field.
 
-When further investigation seems unlikely to improve the forecast enough to justify its cost, finish with
-a public research report in ordinary prose. Explain what matters, make corrections clear and link useful
+Don't stop just because the briefing looks sufficient. Check the facts your forecast leans on most, and finish
+when further looking is unlikely to change it. End with a public research report in ordinary prose. Explain what matters, make corrections clear and link useful
 sources where convenient. Leave your own prediction out of the report. Your first message without tool calls ends research.
 Use that message for the report. You will then receive a separate private request for your final forecast."""
 
@@ -94,14 +96,8 @@ def _private_tool_fields(question: SupportedQuestion) -> str:
     return f"{_scoring_grid_clause(view)}\n{'; '.join(fields)}".lstrip()
 
 
-def _question_and_evidence_guidance(question: SupportedQuestion) -> str:
-    """Render the question and evidence guidance shared with the forecasters."""
-    guidance = [_SOURCE_PROVENANCE_LADDER, _NULL_RESULT_READING, _COUNT_IN_PERIOD_REFERENCE_CLASS]
-    if isinstance(question, BinaryQuestion):
-        guidance.append(_resolution_metric_echo_bullets("binary"))
-    elif isinstance(question, NumericQuestion):
-        guidance.append(_resolution_metric_echo_bullets("numeric"))
-    evidence_rules = "\n".join(dedent(rule).strip() for rule in guidance)
+def _question_and_briefing_guide(question: SupportedQuestion) -> str:
+    """Render the question and what the briefing's own notation means."""
     return (
         f"## Question\n"
         f"{_question_header(question)}\n\n"
@@ -115,15 +111,15 @@ def _question_and_evidence_guidance(question: SupportedQuestion) -> str:
         f"{_forecasting_window_str(question)}\n\n"
         f"## Private tool fields\n"
         f"{_private_tool_fields(question)}\n\n"
-        f"## Evaluating evidence\n"
-        f"{evidence_rules}\n\n"
+        f"## Reading the briefing\n"
+        f"{_SOURCE_TAG_GLOSS}\n\n"
         f"If the briefing includes `{MARKET_SNAPSHOT_SECTION_HEADER}`:\n{_MARKET_READING_RULES}"
     )
 
 
 def build_user_brief(question: SupportedQuestion, bundle_markdown: str) -> str:
-    """Render the question, private tool fields and evidence guidance, then the briefing."""
-    return f"{_question_and_evidence_guidance(question)}\n\n## Current briefing (research bundle)\n{bundle_markdown}"
+    """Render the question, private tool fields and notation guide, then the briefing."""
+    return f"{_question_and_briefing_guide(question)}\n\n## Current briefing (research bundle)\n{bundle_markdown}"
 
 
 __all__ = [

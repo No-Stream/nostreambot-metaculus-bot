@@ -73,8 +73,8 @@ class TestPeerReplay:
         snapshot = {}
         prepare = bot._prepare_peer_inputs
 
-        def capture(q, research, result):
-            inputs = prepare(q, research, result)
+        def capture(q, research, result, **kwargs):
+            inputs = prepare(q, research, result, **kwargs)
             snapshot.update(make_snapshot(q, inputs[0], inputs[1], inputs[2]))
             return inputs
 

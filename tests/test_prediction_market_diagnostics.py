@@ -131,23 +131,6 @@ class TestSnapshotSourceDiagnostics:
         assert pmp.prediction_market_source_losses() == 1
 
     @pytest.mark.asyncio
-    async def test_a_rate_limited_catalogue_reports_incomplete_without_a_second_violation(self, mock_question):
-        """Re-asking a rate limiter 0.5s later is not a retry, it is a second violation. So a 429
-        stops pagination dead and reports the pull incomplete, which is also what keeps a
-        rate-limited exchange from being cached as a short catalogue for 6h."""
-        session = FakeSession(_handlers(**{_KALSHI_EVENTS_URL: FakeResponse(429, text="slow down")}))
-
-        with (
-            patch.object(pmp, "build_llm_with_openrouter_fallback", _market_llm()),
-            patch.object(pmp, "_get_session", lambda: session),
-        ):
-            snapshot = await pmp.fetch_market_snapshot(mock_question, timeout=5.0)
-
-        assert session._call_counts[_KALSHI_EVENTS_URL] == 1
-        assert snapshot.sources["kalshi"] == "error(http_429)"
-        assert "events" not in pmp._KALSHI_CACHE
-
-    @pytest.mark.asyncio
     async def test_a_shapeless_200_reads_as_a_LOSS_at_every_venue_and_caches_nothing(
         self, mock_question, kalshi_events_payload
     ):

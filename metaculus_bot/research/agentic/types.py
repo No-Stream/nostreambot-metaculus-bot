@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
+from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
 from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Any, Literal
@@ -121,6 +122,17 @@ class ContinuationContext:
     driver_model: str
     workspace: PythonWorkspace | None = None
     _temp_dir: TemporaryDirectory[str] | None = None
+    # What the forecast turn needs to keep researching: the loop's own tools and the images its transport resolves.
+    config: LoopConfig | None = None
+    tools_by_name: dict[str, ToolSpec] = field(default_factory=dict)
+    tool_observer: Callable[[str, dict[str, Any], ToolOutcome], None] | None = None
+    image_views: dict[str, ImageView] = field(default_factory=dict)
+    image_sources: dict[str, set[str]] = field(default_factory=dict)
+    # Research done during the forecast turn, as the peers will see it.
+    late_research: list[str] = field(default_factory=list)
+    late_images: list[ImageView] = field(default_factory=list)
+    # The HTTP session the tools were built on; it has to outlive the loop.
+    resources: AsyncExitStack = field(default_factory=AsyncExitStack)
 
     def take_workspace(self, workspace: PythonWorkspace, directory: TemporaryDirectory[str] | None) -> None:
         if directory is not None and self._temp_dir is not None:
@@ -138,6 +150,7 @@ class ContinuationContext:
             if self._temp_dir is not None:
                 self._temp_dir.cleanup()
                 self._temp_dir = None
+            await self.resources.aclose()
         self.workspace = None
 
 

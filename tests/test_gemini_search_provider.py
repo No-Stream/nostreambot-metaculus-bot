@@ -1,12 +1,17 @@
 """Offline tests for Gemini's self-cited search-link research provider."""
 
+import asyncio
 import logging
 import re
+from collections.abc import AsyncIterator
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
+from urllib.parse import urlsplit
 
 import pytest
+from aiohttp import web
+from aiohttp.test_utils import BaseTestServer, TestServer
 from forecasting_tools import GeneralLlm
 from google.genai import types as genai_types
 
@@ -16,10 +21,11 @@ from metaculus_bot.constants import (
     GEMINI_SEARCH_THINKING_LEVEL,
     GEMINI_SEARCH_TIMEOUT,
 )
-from metaculus_bot.research import gemini_search
+from metaculus_bot.research import gemini_search, search_redirects
 from metaculus_bot.research.gemini_search import _strip_model_citation_indices
+from metaculus_bot.research.http_fetch import build_session
 from metaculus_bot.research.orchestrator import ResearchOrchestrator
-from metaculus_bot.research.provider_diagnostics import _is_lost_source, pop_provider_detail
+from metaculus_bot.research.provider_diagnostics import pop_provider_detail
 
 _SEARCH_REDIRECT = "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQGsgBp9B9QB"
 _SEARCH_REDIRECT_TWO = "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQHUQAyVQ-abnnoImmTBrN9GLRlN3oZc1jKzDnDIwJH0A_vTj5tw2w-vzZTLbSsQlm-Fp3CjnxUN1BpO2lhQTyToWWym2m9VYVY7SfkkaUNHq_OYpP5PIhXvg65kuU0da4E2EQ=="
@@ -271,11 +277,8 @@ async def test_real_selfcite_fixture_links_are_numbered_and_redirects_removed(
 
     assert "vertexaisearch.cloud.google.com" not in out
     assert "grounding-api-redirect" not in out
-    # The fixture's tier tags are class descriptions, which name no outlet, so they are
-    # rewritten; the link numbers beside them survive.
-    assert "[unverified attribution] [1]" in out
-    assert "[unverified attribution] [3]" in out
-    assert "[A: official]" not in out
+    assert "[A: official] [1]" in out
+    assert "[C: aggregator] [3]" in out
     assert "### Sources" in out
     assert "[1] example.com — https://www.example.com/report" in out
     assert "[2] news.example.org — https://news.example.org/briefing" in out
@@ -323,9 +326,10 @@ async def test_duplicate_resolved_targets_share_a_source_number(monkeypatch: pyt
 
 
 @pytest.mark.asyncio
-async def test_unresolved_link_is_marked_without_leaking_the_token(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_unverified_links_keep_their_url(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("GOOGLE_API_KEY", "fake-key")
-    text = f"Known [known]({_SEARCH_REDIRECT}) and missing [missing]({_SEARCH_REDIRECT_TWO})."
+    unread = "https://unread.example/article"
+    text = f"Known [known]({_SEARCH_REDIRECT}), missing [missing]({_SEARCH_REDIRECT_TWO}) and unread [page]({unread})."
     fake_client = _make_client_with_response(_make_response(text))
 
     with (
@@ -337,37 +341,42 @@ async def test_unresolved_link_is_marked_without_leaking_the_token(monkeypatch: 
     ):
         out = await gemini_search.invoke_gemini_grounded("prompt", qid=6003)
 
-    assert "Known known [1] and missing missing [unverified link]." in out
-    assert "vertexaisearch" not in out
-    assert "grounding-api-redirect" not in out
+    assert (
+        f"Known known [1], missing missing ({_SEARCH_REDIRECT_TWO}) [link not auto-checked] "
+        f"and unread page ({unread}) [link not auto-checked]."
+    ) in out
     assert "[1] example.com — https://www.example.com/report" in out
+    assert pop_provider_detail(6003, "gemini_search")["counts"] == {"verified_links": 1, "unchecked_links": 2}
 
 
+@pytest.mark.parametrize(
+    ("cited", "rendered"),
+    [
+        # Link shapes from October and November 2026 answers. The first two were dropped as "no links".
+        ("Rates held [({one})].", "Rates held [([1])]."),
+        ("Rates held [({one}),({two})].", "Rates held [([1]),([2])]."),
+        ("Rates held [A: Fed]([{one}]({one})).", "Rates held [A: Fed]([1])."),
+        # Only a label that is nothing but a URL is dropped.
+        ("[Rates held, per https://fed.example]({one}).", "Rates held, per https://fed.example [1]."),
+    ],
+)
 @pytest.mark.asyncio
-async def test_zero_verified_links_suppresses_and_records_loss(
-    monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
+async def test_search_links_in_odd_shapes_are_numbered(
+    monkeypatch: pytest.MonkeyPatch, cited: str, rendered: str
 ) -> None:
     monkeypatch.setenv("GOOGLE_API_KEY", "fake-key")
-    text = f"Confident claim [source]({_SEARCH_REDIRECT})."
-    response = _make_response(text, web_search_queries=[f"query {i}" for i in range(30)])
-    fake_client = _make_client_with_response(response)
+    text = cited.format(one=_SEARCH_REDIRECT, two=_SEARCH_REDIRECT_TWO)
+    fake_client = _make_client_with_response(_make_response(text))
+    resolver = AsyncMock(return_value={_SEARCH_REDIRECT: _TARGET_ONE, _SEARCH_REDIRECT_TWO: _TARGET_TWO})
 
     with (
         patch("metaculus_bot.research.gemini_search.genai.Client", return_value=fake_client),
-        patch("metaculus_bot.research.gemini_search.resolve_search_redirects", new=AsyncMock(return_value={})),
-        caplog.at_level(logging.INFO),
+        patch("metaculus_bot.research.gemini_search.resolve_search_redirects", new=resolver),
     ):
         out = await gemini_search.invoke_gemini_grounded("prompt", qid=6004)
 
-    assert out == ""
-    assert "GEMINI_SELF_CITATION: question=6004" in caplog.text
-    assert "links=1 unique=1 resolved=0 unverified=1 sources=0" in caplog.text
-    assert (
-        f"GEMINI_UNGROUNDED_SUPPRESSED: question=6004 model={gemini_search.GEMINI_SEARCH_DEFAULT_MODEL} queries=30"
-    ) in caplog.text
-    detail = pop_provider_detail(6004, "gemini_search")
-    assert _is_lost_source(detail["sources"]["grounding"])
+    assert out.startswith(rendered)
+    assert "[1] example.com — https://www.example.com/report" in out
 
 
 @pytest.mark.asyncio
@@ -391,66 +400,19 @@ async def test_successful_url_context_link_is_verified(monkeypatch: pytest.Monke
     assert "### URL Context Fetches" in out
 
 
-@pytest.mark.asyncio
-async def test_nonredirect_link_not_read_is_unverified(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("GOOGLE_API_KEY", "fake-key")
-    unread = "https://unread.example/article"
-    text = f"Search result [search]({_SEARCH_REDIRECT}); unrelated [page]({unread})."
-    fake_client = _make_client_with_response(_make_response(text))
-
-    with (
-        patch("metaculus_bot.research.gemini_search.genai.Client", return_value=fake_client),
-        patch(
-            "metaculus_bot.research.gemini_search.resolve_search_redirects",
-            new=AsyncMock(return_value={_SEARCH_REDIRECT: _TARGET_ONE}),
-        ),
-    ):
-        out = await gemini_search.invoke_gemini_grounded("prompt", qid=6006)
-
-    assert "search [1]" in out
-    assert "page [unverified link]" in out
-    assert unread not in out
-
-
-@pytest.mark.asyncio
-async def test_attribution_check_uses_resolved_domains(
-    monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    monkeypatch.setenv("GOOGLE_API_KEY", "fake-key")
-    text = f"The claim [[A: NASA]]({_SEARCH_REDIRECT}) is disputed."
-    fake_client = _make_client_with_response(_make_response(text))
-
-    with (
-        patch("metaculus_bot.research.gemini_search.genai.Client", return_value=fake_client),
-        patch(
-            "metaculus_bot.research.gemini_search.resolve_search_redirects",
-            new=AsyncMock(return_value={_SEARCH_REDIRECT: "https://timeanddate.com/eclipse"}),
-        ),
-        caplog.at_level(logging.INFO),
-    ):
-        out = await gemini_search.invoke_gemini_grounded("prompt", qid=6007)
-
-    assert "[unverified attribution]" in out
-    assert "NASA" not in out
-    assert "[1] timeanddate.com — https://timeanddate.com/eclipse" in out
-    assert "GEMINI_UNSUPPORTED_ATTRIBUTION: question=6007" in caplog.text
-
-
 @pytest.mark.parametrize(
     "cited",
     [
         # 2026-09-24 named-tag probe: once tags name the outlet, Gemini makes the tag the link
         # label (3 of 5 responses), sometimes inside an extra bracket (2 of 5). Rendered as
-        # plain labels these became "A: NOAA [1]" and "[A: NOAA [1]]", which the attribution
-        # check's bracket grammar cannot see.
+        # plain labels these became "A: NOAA [1]" and "[A: NOAA [1]]".
         "[A: NOAA]({redirect})",
         "[[A: NOAA]({redirect})]",
         "[[A: NOAA]]({redirect})",
     ],
 )
 @pytest.mark.asyncio
-async def test_a_tier_tag_used_as_a_link_label_renders_as_a_checked_tag(
+async def test_a_tier_tag_used_as_a_link_label_renders_as_a_tag(
     monkeypatch: pytest.MonkeyPatch,
     cited: str,
 ) -> None:
@@ -468,12 +430,7 @@ async def test_a_tier_tag_used_as_a_link_label_renders_as_a_checked_tag(
         out = await gemini_search.invoke_gemini_grounded("prompt", qid=6011)
 
     assert "Zero major hurricanes so far [A: NOAA] [1]." in out
-    assert "Six storms [unverified attribution]." in out
-    assert pop_provider_detail(6011, "gemini_search")["counts"] == {
-        "tier_tags": 2,
-        "generic_tier_tags": 0,
-        "unsupported_attributions": 1,
-    }
+    assert "Six storms [B: Reuters]." in out
 
 
 def test_ordinary_link_labels_and_bracketed_prose_are_left_alone() -> None:
@@ -484,39 +441,6 @@ def test_ordinary_link_labels_and_bracketed_prose_are_left_alone() -> None:
     assert gemini_search._bracket_tier_tag_link_labels(text) == (
         f"See [the NHC outlook]({_SEARCH_REDIRECT}) and [notes: see [[A: NOAA]]({_SEARCH_REDIRECT}) above]. "
         f"Q: why? [Reuters]({_SEARCH_REDIRECT})"
-    )
-
-
-@pytest.mark.asyncio
-async def test_generic_tier_tags_are_rewritten_and_counted(
-    monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    """A class tag names no outlet, so it is rewritten like an unmatched name and counted
-    apart in the provider details; the zero counts are recorded too, as measurements."""
-    monkeypatch.setenv("GOOGLE_API_KEY", "fake-key")
-    text = f"The oldest age is 122 [[A: peer-reviewed journal]]({_SEARCH_REDIRECT}) and [B: NASA] agrees."
-    fake_client = _make_client_with_response(_make_response(text))
-
-    with (
-        patch("metaculus_bot.research.gemini_search.genai.Client", return_value=fake_client),
-        patch(
-            "metaculus_bot.research.gemini_search.resolve_search_redirects",
-            new=AsyncMock(return_value={_SEARCH_REDIRECT: "https://demographic-research.org/paper"}),
-        ),
-        caplog.at_level(logging.INFO),
-    ):
-        out = await gemini_search.invoke_gemini_grounded("prompt", qid=6010)
-
-    assert "peer-reviewed journal" not in out
-    assert out.count("[unverified attribution]") == 2
-    assert pop_provider_detail(6010, "gemini_search")["counts"] == {
-        "tier_tags": 1,
-        "generic_tier_tags": 1,
-        "unsupported_attributions": 1,
-    }
-    assert "GEMINI_UNSUPPORTED_ATTRIBUTION: question=6010 tagged=1 unsupported=1 groups=2 labels=1 generic=1" in (
-        caplog.text
     )
 
 
@@ -542,26 +466,6 @@ async def test_self_citation_marker_reports_link_counts(
 
 
 @pytest.mark.asyncio
-async def test_resolution_is_skipped_when_the_shared_wall_is_exhausted(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setenv("GOOGLE_API_KEY", "fake-key")
-    monkeypatch.setattr(gemini_search, "GEMINI_SEARCH_TIMEOUT", 0.0)
-    response = _make_response(f"Claim [source]({_SEARCH_REDIRECT}).")
-    resolver = AsyncMock(return_value={_SEARCH_REDIRECT: _TARGET_ONE})
-
-    with (
-        patch.object(gemini_search, "build_gemini_client", return_value=MagicMock()),
-        patch.object(gemini_search, "_generate_grounded", new=AsyncMock(return_value=response)),
-        patch.object(gemini_search, "resolve_search_redirects", new=resolver),
-    ):
-        out = await gemini_search.invoke_gemini_grounded("prompt", qid=6009)
-
-    assert out == ""
-    resolver.assert_not_awaited()
-
-
-@pytest.mark.asyncio
 async def test_one_sdk_call_and_no_grounding_retry(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -580,26 +484,101 @@ async def test_one_sdk_call_and_no_grounding_retry(
     assert "grounding retry" not in caplog.text.lower()
 
 
+class _HangingRedirectSession:
+    """Sends every search redirect to a local server that never answers, over a real aiohttp session."""
+
+    def __init__(self, server: BaseTestServer, timeout_s: float) -> None:
+        self._server = server
+        self._session = build_session(timeout_s=timeout_s)
+
+    async def __aenter__(self) -> "_HangingRedirectSession":
+        return self
+
+    async def __aexit__(self, *exc: object) -> None:
+        await self._session.close()
+
+    def get(self, url: str, *, allow_redirects: bool):
+        return self._session.get(self._server.make_url(urlsplit(url).path), allow_redirects=allow_redirects)
+
+
+@pytest.fixture
+async def hanging_redirects(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[None]:
+    async def hang(_request: web.Request) -> web.Response:
+        await asyncio.sleep(1)
+        return web.Response(status=302, headers={"Location": _TARGET_ONE})
+
+    app = web.Application()
+    app.router.add_get("/{tail:.*}", hang)
+    async with TestServer(app) as server:
+        monkeypatch.setattr(gemini_search, "GEMINI_SEARCH_LINK_RESOLVE_TIMEOUT_S", 0.05)
+        monkeypatch.setattr(
+            search_redirects, "build_session", lambda *, timeout_s: _HangingRedirectSession(server, timeout_s)
+        )
+        yield
+
+
+@pytest.mark.parametrize(
+    ("answer", "evidence", "kept"),
+    [
+        # The links are real, but resolving them ran out of time. Google left out its search record.
+        (f"Turnout was 61% [[A: Electoral Commission]]({_SEARCH_REDIRECT}).", {}, True),
+        # It searched and forgot to cite.
+        ("Turnout was 61% [A: Electoral Commission].", {"web_search_queries": ["turnout"]}, True),
+        # Google recorded the pages it found but not the queries.
+        ("Turnout was 61% [A: Electoral Commission].", {"grounding_chunks": [SimpleNamespace()]}, True),
+        # It read a page and forgot to cite.
+        (
+            "Turnout was 61% [A: Electoral Commission].",
+            {"url_metadata": [CannedUrlMeta(_TARGET_ONE, CannedStatus("URL_RETRIEVAL_STATUS_SUCCESS"))]},
+            True,
+        ),
+        # Its only page read failed and nothing shows a search.
+        (
+            "Turnout was 61% [A: Electoral Commission].",
+            {"url_metadata": [CannedUrlMeta(_TARGET_ONE, CannedStatus("URL_RETRIEVAL_STATUS_ERROR"))]},
+            False,
+        ),
+        # It copied the prompt's example in place of a link.
+        (f"Turnout was 61% [[A: Electoral Commission]]({_SEARCH_REDIRECT.rpartition('/')[0]}/...).", {}, False),
+    ],
+    ids=["links_timed_out", "searched", "found_pages", "read_a_page", "no_research", "copied_example"],
+)
 @pytest.mark.asyncio
-async def test_q38195_confident_fake_tags_without_links_are_suppressed(
+async def test_forecasters_get_an_unconfirmed_answer_only_if_it_did_research(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
+    hanging_redirects: None,
+    answer: str,
+    evidence: dict,
+    kept: bool,
 ) -> None:
     monkeypatch.setenv("GOOGLE_API_KEY", "fake-key")
-    fabricated = "Generative AI drove labor tension. Key contract expirations: Boeing IAM 837 [A: official]."
-    response = _make_response(fabricated, web_search_queries=[f"query {i}" for i in range(30)])
-    fake_client = _make_client_with_response(response)
+    monkeypatch.setenv("GAP_FILL_V2_ENABLED", "false")
+    fake_client = _make_client_with_response(_make_response(answer, **evidence))
+    question = _make_q("What will turnout be?")
+    question.id_of_question = 6020
+    llm = GeneralLlm(model="test/model", temperature=0.0)
+    orchestrator = ResearchOrchestrator(default_llm=llm, summarizer_llm=llm)
+    providers = [
+        (gemini_search.gemini_search_provider(), "gemini_search"),
+        (AsyncMock(return_value="Other research."), "native_search"),
+    ]
 
     with (
         patch("metaculus_bot.research.gemini_search.genai.Client", return_value=fake_client),
-        patch("metaculus_bot.research.gemini_search.resolve_search_redirects", new=AsyncMock(return_value={})),
+        patch.object(orchestrator, "_select_research_providers", return_value=providers),
         caplog.at_level(logging.INFO),
     ):
-        out = await gemini_search.invoke_gemini_grounded("prompt", qid=38195)
+        bundle = await orchestrator.run_research(question)
+    diagnostics = orchestrator.pop_provider_diagnostics(6020)
 
-    assert out == ""
-    assert "Boeing" not in out
-    assert "GEMINI_UNGROUNDED_SUPPRESSED" in caplog.text
+    assert "Other research." in bundle
+    assert ("Turnout was 61% [A: Electoral Commission]" in bundle) is kept
+    assert ("could not confirm any link in this answer" in bundle) is kept
+    assert (_SEARCH_REDIRECT in bundle) is (_SEARCH_REDIRECT in answer)
+    assert ("GEMINI_UNGROUNDED_SUPPRESSED: question=6020" in caplog.text) is not kept
+    assert ("- gemini_search: ok" in diagnostics) is kept
+    assert ("lost=grounding:error(ungrounded_suppressed)" in diagnostics) is not kept
 
 
 # ---------------------------------------------------------------------------
@@ -781,7 +760,6 @@ class TestGeminiClientConfigAndUsage:
         monkeypatch.setenv("GOOGLE_API_KEY", "fake-key")
         response = _make_response(
             "Ungrounded prose.",
-            web_search_queries=[f"query {i}" for i in range(30)],
             usage_metadata=_make_usage(thoughts=7000, total=9000),
         )
         fake_client = _make_client_with_response(response)

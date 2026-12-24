@@ -40,6 +40,7 @@ incidents behind the design.
 | `OPEN_BOUND_PILING` | `numeric/diagnostics.py:log_open_bound_piling_diagnostics` | Per-forecaster open-bound piling on a numeric declaration. |
 | `CLOSE_MARGIN` | `close_margin.py:format_close_margin_marker`, emitted from `forecaster.py` at submit time | Per-question submit-time close margin. |
 | `MARKET_RANKING` | `research/prediction_market.py:_log_ranking_telemetry` | Per-question ranked market-retrieval outcome. |
+| `KALSHI_CATALOGUE` (matches the log line `Kalshi catalogue:`) | `research/market_retrieval/venues/kalshi.py:kalshi_prefetch_events` | Per-scan Kalshi catalogue outcome and how much of the rate allowance other callers spent. |
 | `MARKET_CHILD_RENDER` | `research/prediction_market.py:_log_child_render_telemetry` | Per-question multi-outcome child-render accounting. |
 | `MARKET_RANKING_DEGRADED` | `research/prediction_market.py:_rank_pool` | Per-question ranker fail-open, and why. |
 | `MARKET_TIER_CAPPED` | `research/prediction_market.py:_log_tier_caps` | Per-question staleness tier cap. |
@@ -90,7 +91,7 @@ incidents behind the design.
 | `GEMINI_UNGROUNDED_SUPPRESSED` | `research/gemini_search.py:_format_grounded_response` | Gemini grounded-search suppression. |
 | `GEMINI_SELF_CITATION` | `research/gemini_search.py:_format_grounded_response` | Per-response self-citation verification counts, emitted before the grounded-search floor decision. |
 | `GEMINI_GROUNDING_DENSITY` | Retired parse-only spec (historical production logs; 2026-09-22) | Historical grounded-chunk density; no longer emitted after the self-citation migration. |
-| `GEMINI_UNSUPPORTED_ATTRIBUTION` | `research/gemini_search.py:_check_attributions` | The embellishment channel, per response. |
+| `GEMINI_UNSUPPORTED_ATTRIBUTION` | none (historical) | Retired 2026-12-21 with the source-name check. |
 | `GEMINI_USAGE` | `research/gemini_search.py`, `research/agentic/tool_backends.py`, `research/resolution_source.py` | Per-call google-genai token and grounded-query accounting for all three Gemini surfaces. |
 | `AGENTIC_DOCUMENT_UNGROUNDED_SUPPRESSED` | `research/agentic/tools.py:read_document` | The `read_document` twin of `GEMINI_UNGROUNDED_SUPPRESSED`. |
 | `GAP_FILL_ANALYZER_FAILED` | Historical, no longer emitted | Gap-fill v1's analyzer died. |
@@ -381,6 +382,20 @@ expire from GHA at 90 days, so an unharvested line is an unanswerable question l
 whole field; the "none" sentinel (no rows rendered) coerces to None, which reads correctly
 alongside `rows=0`. A pool index of -1 means the row could not be traced back to a pool entry.
 `qid_kind` is `question_id` (`prediction_market.py` emits `question.id_of_question`).
+
+### KALSHI_CATALOGUE
+
+One line per whole-catalogue scan (`research/market_retrieval/venues/kalshi.py:kalshi_prefetch_events`), so
+several per run when an incomplete scan is followed by another question. It matches the log line
+`Kalshi catalogue:`, whose first four fields predate the marker; the rest were added on 2026-12-22 and are
+optional in the regex, so older logs still harvest.
+
+`refusals` counts the 429s and `waited_s` the seconds spent waiting them out. `others_tokens_per_s` estimates
+what other callers behind the same address spent, out of the `refill_per_s` that Kalshi's headers report. It
+covers only the time between the scan's first and last readable 429 and is `n/a` when they are under a second
+apart. Read it on scans with `complete=False` and a hundred or more refusals, where it is good to a few tokens;
+on a completed scan with a handful of refusals one short burst can make it read far too high. The number to
+compare it with is in docs/constants.md "KALSHI_PAGE_SLEEP_S". No question ref, so `qid_kind` is `None`.
 
 ### MARKET_CHILD_RENDER
 
@@ -800,8 +815,8 @@ retrievals, so its text was discarded as `ungrounded` rather than rendered under
 primary-grading-evidence caption (`research/resolution_source.py:_url_context_rung`). Gemini
 answers fluently out of parametric memory when every retrieval failed, and this section tells the
 forecasters what the resolution source says, so the suppression is the same floor
-`GEMINI_UNGROUNDED_SUPPRESSED` and `AGENTIC_DOCUMENT_UNGROUNDED_SUPPRESSED` apply, and the three
-rates read as one family. The read WAS billed, so each record is money spent on nothing served,
+`AGENTIC_DOCUMENT_UNGROUNDED_SUPPRESSED` applies. `GEMINI_UNGROUNDED_SUPPRESSED` has been looser since
+2026-12-21, so don't compare its rate with these two. The read WAS billed, so each record is money spent on nothing served,
 the figure that says whether the rung's trigger population earns its cost. Registered with its two
 siblings on 2026-09-04, for the same reason.
 
@@ -871,6 +886,9 @@ OpenRouter slugs and nested counts survive; `systematic` is a comma-joined model
 
 `CONTINUATION_PYTHON` records `continuation_python_calls` when a continuation executes Python;
 the record has no question identifier and can be joined through its run log.
+
+`CONTINUATION_RESEARCH` records `tool_calls`, the search, fetch, document, image and data calls that Opus made during its
+forecast turn. It is absent when there were none. `question` is the post reference that `RESEARCH_SESSION` uses.
 
 ### SYSTEMATIC_FORECASTER_FAILURE
 
@@ -1289,16 +1307,20 @@ dropped post can be named without a join. What to do when it fires is in `docs/o
 ### GEMINI_UNGROUNDED_SUPPRESSED
 
 Gemini grounded-search suppression (`research/gemini_search.py:_format_grounded_response`):
-the response contained no cited link that resolved to a real search target or to a URL successfully
-read by `url_context`, so the section is dropped as ungrounded parametric output. The orchestrator
+the response had no verified link and showed no research at all (no recorded query or grounding chunk,
+no search link in the text, no successful `url_context` read), so the section is dropped as recall.
+Before 2026-12-21 it fired on every response without a verified link, so counts across that date are
+not comparable, and `queries` is always 0 since. The orchestrator
 then records `status="empty"`, which is NOT alertable and bumps no counter, so this WARN is the
 only signal. `qid_kind` is `question_id` (`gemini_search.py` passes `question.id_of_question`).
 
 ### GEMINI_SELF_CITATION
 
 One INFO line for every grounded-search response that reaches formatting
-(`research/gemini_search.py:_format_grounded_response`), emitted before the floor decision. The
-marker records `links` (all extracted markdown-link occurrences), `unique` (distinct cited URLs),
+(`research/gemini_search.py:_format_grounded_response`), emitted before the suppression decision.
+`resolved=0` with no `GEMINI_UNGROUNDED_SUPPRESSED` line for the question means that the answer was kept behind
+the "could not confirm any link" note. The marker records `links` (all cited-link occurrences,
+including unlabelled search links since 2026-12-21), `unique` (distinct cited URLs),
 `resolved` (distinct cited URLs verified against a resolved search redirect or a successful
 `url_context` read), `unverified` (distinct cited URLs that did not verify), and `sources` (the
 number of distinct verified target URLs assigned source numbers). `qid_kind` is `question_id`.
@@ -1321,26 +1343,15 @@ marker; retaining its spec keeps historical logs parseable. `qid_kind` is `quest
 
 ### GEMINI_UNSUPPORTED_ATTRIBUTION
 
-The embellishment channel, per response (`research/gemini_search.py:_check_attributions`):
-outlet-named source-tier tags (`[A: NASA]`, `[B: Reuters]`) that the same response's own
-verified-domain list does not name, rewritten to `[unverified attribution]` at format time. 70%
-(478 of 681) of the outlet-named tier attributions in the 323 archived Gemini sections are that
-shape under the shipped keep-biased matcher (86% under the audit's looser rule; receipts in
-`scratch/next_season_bundle_2026-09/item4_attribution_check/VALIDATION.md`), and the cited-link
-floor cannot see any of them (it fires before attribution only when no cited link verifies), so before this the rate
-was a hand audit. `labels` is load-bearing context, not decoration: the same `unsupported` count
-reads completely differently against it (q38195 named 21 outlets over one verified domain), and
-`groups` is the render footprint, below `unsupported` because several unsupported names in one
-bracket collapse to a single marker. Emitted only when `unsupported` > 0; a checked response with
-none logs nothing and carries its zero in the research archive's provider details instead. Not
-alertable: an absent outlet is the model's habit, not a bot defect. `qid_kind` is `question_id`.
+Historical production telemetry retained as a parse-only spec. From 2026-09-01 to 2026-12-21,
+`research/gemini_search.py` rewrote source-tier tags (`[A: NASA]`) whose outlet matched no verified domain in the
+same response, and logged this line when it rewrote at least one. The check was removed because most misses were
+real sources; see `docs/research.md` "Self-cited search links".
 
-`generic` (appended 2026-09-24, optional in the spec so earlier lines still parse) counts tier tags
-that name no outlet at all (`[A: official]`, `[A: peer-reviewed journal]`), which are rewritten to
-the same marker since that date; `groups` includes the groups rewritten only for such a tag. The
-emission gate is unchanged, so a response whose only rewrites are generic logs no line, and its
-count lives in the provider details as `generic_tier_tags` beside `tier_tags` and
-`unsupported_attributions`.
+`tagged` counts outlet-named tags, `unsupported` the unmatched ones, `groups` the rewritten brackets, and `labels` the
+verified domains they were compared against. `generic` (appended 2026-09-24, optional in the spec) counts tags that
+named no outlet, such as `[A: official]`. The matching provider-detail counts were `tier_tags`,
+`unsupported_attributions` and `generic_tier_tags`. `qid_kind` is `question_id`.
 
 ### GEMINI_USAGE
 

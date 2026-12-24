@@ -72,7 +72,7 @@ MARKET_TIER_CAPPED_LINE = (
     "MARKET_TIER_CAPPED: question=45163 rows=1 capped=manifold@0"
 )
 # One response whose tier tags outran its own grounding record, in the shape
-# metaculus_bot/research/gemini_search.py _check_attributions emits.
+# metaculus_bot/research/gemini_search.py emitted until 2026-12-21.
 GEMINI_UNSUPPORTED_ATTRIBUTION_LINE = (
     "2026-09-01 12:00:00,000 - metaculus_bot.research.gemini_search - INFO - "
     "GEMINI_UNSUPPORTED_ATTRIBUTION: question=44953 tagged=2 unsupported=1 groups=1 labels=7"

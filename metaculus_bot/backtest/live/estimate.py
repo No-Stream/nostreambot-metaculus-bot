@@ -142,7 +142,7 @@ def _costs(options: LiveOptions, calibrate_from: Path | None) -> tuple[dict[str,
         "max_tool_calls": config.max_tool_calls,
         "tool_result_chars": config.max_result_chars,
         "rigor_extra_chars": RESEARCH_PROTOCOL_BENCH_EVIDENCE_MARKUP_RESERVE_CHARS,
-        "tool_growth": "One token per character. All research tools return full results after turn one.",
+        "tool_growth": "One token per character. All research tools return full results after turn one. Late research in the forecast turn is assumed to fit the same tool allowance.",
         "continuation_python_calls": CONTINUATION_MAX_PYTHON_CALLS,
     }
 

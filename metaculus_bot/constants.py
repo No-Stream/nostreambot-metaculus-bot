@@ -584,7 +584,7 @@ class GapFillDriverConfig(NamedTuple):
 GAP_FILL_V2_RESEARCH_MARGIN_S = 5.0
 GAP_FILL_V2_FALLBACK_CONFIG = GapFillDriverConfig("openai/gpt-6.1-terra", "low", 30, 540.0)
 GAP_FILL_V2_DEFAULT_CONFIG = GapFillDriverConfig(
-    os.getenv("GAP_FILL_V2_DRIVER_MODEL") or "anthropic/claude-opus-5.5",
+    os.getenv("GAP_FILL_V2_DRIVER_MODEL") or "anthropic/claude-opus-5.6",
     os.getenv("GAP_FILL_V2_DRIVER_EFFORT") or "high",
     _int_env("GAP_FILL_V2_MAX_TOOL_CALLS", 50),
     _float_env("GAP_FILL_V2_WALL_DEADLINE", 540.0),
@@ -846,6 +846,9 @@ MODEL_RELEASES: dict[str, ModelRelease] = {
     "gpt-6.1-sol": ModelRelease(date(2026, 9, 29), FLAGSHIP_TIER, OPENROUTER_LISTING),
     "gemini-4-argon": ModelRelease(date(2026, 10, 13), FLAGSHIP_TIER, OPENROUTER_LISTING),
     "claude-fable-5.2": ModelRelease(date(2026, 11, 9), FLAGSHIP_TIER, OPENROUTER_LISTING),
+    "claude-opus-5.6": ModelRelease(
+        date(2026, 12, 21), FLAGSHIP_TIER, "OpenRouter catalog created date (keyless read 2026-12-21)"
+    ),
 }
 
 TS_ANCHOR_WINDOW_RESOLUTION_GRACE_DAYS: int = 7

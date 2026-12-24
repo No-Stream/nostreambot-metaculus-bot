@@ -504,6 +504,8 @@ class _FakeHttpSession:
         self.closed = False
 
     def get(self, url: str, **_kwargs: Any) -> _FakeHttpResponse:
+        if self.closed:
+            raise RuntimeError("Session is closed")
         low = url.lower()
         if "example.gov" in low or "example.com" in low:
             return _FakeHttpResponse(200, body=_RESOLUTION_HTML, content_type="text/html; charset=utf-8")

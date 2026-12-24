@@ -169,7 +169,7 @@ def _counts_suffix(details: dict) -> str:
 
     Second detail convention beside ``sources``: ``details["counts"]`` is an ordered
     ``{name: number}`` map of provider-INTERNAL quantities that are neither a source
-    outcome nor a failure — ``gemini_search``'s ``unsupported_attributions`` is the first.
+    outcome nor a failure, such as ``gemini_search``'s ``unchecked_links``.
     A zero renders nothing, so a healthy provider's line stays byte-identical to what it
     was before the map existed, while the archive keeps the zero (``asdict`` serializes
     the whole ``details``) — which is what makes "the check ran and found none"

@@ -1,15 +1,19 @@
 from dataclasses import replace
 from pathlib import Path
 
+import pytest
+
 from metaculus_bot.backtest.experiments.cross_pollination import PEERS_FORECASTS_ARM, PEERS_FULL_ARM, SECOND_LOOK_ARM
 from metaculus_bot.backtest.legacy import convert_legacy_run
 from metaculus_bot.backtest.manifest import build_contexts, load_manifest
 from metaculus_bot.backtest.models import CHEAP_MODELS
 from metaculus_bot.backtest.run_dir import load_rows, row_key
 from metaculus_bot.backtest.runner import plan_round
+from tests.backtest.backtest_fakes import restore_legacy_forecast_prompt
 
 
-def test_update_requests_match_legacy_digests(tmp_path: Path) -> None:
+def test_update_requests_match_legacy_digests(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    restore_legacy_forecast_prompt(monkeypatch)
     fixture = Path("tests/fixtures/backtest_legacy")
     out = tmp_path / "converted"
     convert_legacy_run(fixture / "cross_pollination_main", None, out)
