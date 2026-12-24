@@ -1296,7 +1296,6 @@ class TestStackingNumericParseNotes:
         return captured["notes"]
 
     @pytest.mark.asyncio
-    @pytest.mark.asyncio
     async def test_bound_openness_changes_notes_passed_to_the_extractor(self) -> None:
         closed_notes = await self._capture_parse_notes(self._numeric_question())
         open_notes = await self._capture_parse_notes(self._numeric_question(open_lower_bound=True))

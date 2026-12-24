@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from metaculus_bot.run_status import COUNT_UNITS, STATUS_COMPONENTS, STATUS_DROP_CAUSES, STATUS_ERROR_TYPES
 from scripts import forecast_run_summary
 
 SCRIPT_PATH = Path(__file__).parents[1] / "scripts" / "forecast_run_summary.py"
@@ -32,6 +33,13 @@ def _status_payload() -> dict[str, object]:
             "comments": {"attempted": 1, "succeeded": 1, "failed": 0},
         },
     }
+
+
+def test_renderer_allowlists_match_runtime_status_contract() -> None:
+    assert set(forecast_run_summary.COMPONENT_LABELS) == STATUS_COMPONENTS
+    assert set(forecast_run_summary.ERROR_LABELS) == STATUS_ERROR_TYPES
+    assert forecast_run_summary.DROP_CAUSES == STATUS_DROP_CAUSES
+    assert set(forecast_run_summary.COUNT_UNIT_LABELS) == COUNT_UNITS
 
 
 def _run_renderer(
