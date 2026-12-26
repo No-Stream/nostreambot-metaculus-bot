@@ -26,6 +26,8 @@ incidents behind the design.
 | `EXTRACTION_RUNG` | `value_extraction.py:_log_extraction` | Per-forecast extraction-rung outcome. `qtype` is the block type: a question type, or `pmf` for the per-bin block a Mantic enumerable grid is elicited with since 2026-09-09. The question's own type rides the `MEMBER_FORECAST` line with the same `question` and `model`. |
 | `BLOCK_FALLBACK` | `value_extraction.py:_run_ladder` | Per-forecast fallback record, only when the winning value came from a candidate other than the first the best-first walk tried. |
 | `RESEARCH_LOOP_FALLBACK` | `research/agentic_gap_fill.py` | The primary loop failed and the fallback ran or was skipped for budget. |
+| `ANTHROPIC_FORECAST_ROUTE` | `fallback_openrouter.py:DirectAnthropicFallbackLlm` | Each direct Anthropic forecaster success, or its switch to OpenRouter. |
+| `ANTHROPIC_RESEARCH_ROUTE` | `research/agentic/llm.py:build_default_llm_call` | A research conversation switched from direct Anthropic to OpenRouter, and why. |
 | `MANTIC_SOLO_FALLBACK` | `forecaster.py` | The sole Mantic member failed and the substitute was invoked. |
 | `RESEARCH_SESSION` | `research/agentic/loop.py:_log_completion` | One research attempt including its stop reason and prior availability. |
 | `RESEARCH_TOOL_FAILURE` | `research/agentic_gap_fill.py` | Per failed research tool, including whether the loop produced a report. |
@@ -1679,12 +1681,21 @@ fields.
 Members without original percentile anchors, such as PMF members, emit no marker. Member
 telemetry precedes the unit guard, as `MEMBER_FORECAST` does; join survivors when restricting an
 audit to members used in the aggregate.
-# ANTHROPIC_FORECAST_ROUTE
+
+### ANTHROPIC_FORECAST_ROUTE
 
 Mantic Anthropic forecaster calls record the model, `route` (`direct` or `fallback`),
 and `reason` (`success`, `credit`, `auth`, `rate_limit`, `server`, or `other`). The fallback
 uses the personal OpenRouter key and shares the forecaster deadline.
 
+### ANTHROPIC_RESEARCH_ROUTE
+
+WARNING when a research conversation on the direct Anthropic route switches to the same model on
+the personal OpenRouter key. The switch happens only before the first assistant turn and lasts for
+the rest of the conversation, continuation forecast included, so there is at most one line per
+conversation. `route` is always `fallback`: a direct success logs nothing. `reason` is `credit`,
+`auth`, `rate_limit` or `server`. `question` is the post reference that `RESEARCH_SESSION` uses.
+The line is not alertable, and `RESEARCH_SESSION` does not show the switch.
 
 ### RESEARCH_LOOP_FALLBACK
 

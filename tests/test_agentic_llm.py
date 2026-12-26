@@ -35,6 +35,7 @@ from metaculus_bot.research.agentic import llm as agentic_llm
 from metaculus_bot.research.agentic.loop import run_agentic_loop
 from metaculus_bot.research.agentic.types import ContinuationContext, LoopConfig
 from scripts.cost_report import QuestionCount, role_costs
+from scripts.telemetry.markers import parse_log_text
 
 _DONATED = "sk-donated"
 _PERSONAL = "sk-personal"
@@ -487,7 +488,13 @@ class TestAnthropicCaching:
             llm_provider="anthropic",
         )
         acompletion.side_effect = [error, _openrouter_reply(0), _openrouter_reply(1), _openrouter_reply(2)]
-        config = LoopConfig(model=OPUS_FORECASTER.model, route="anthropic", max_steps=3, wall_deadline_s=30)
+        config = LoopConfig(
+            model=OPUS_FORECASTER.model,
+            route="anthropic",
+            max_steps=3,
+            wall_deadline_s=30,
+            question_ref="https://www.metaculus.com/questions/1089/",
+        )
 
         result = await run_agentic_loop("system", "brief", [], config)
         assert result.telemetry.pre_forecast == "recorded"
@@ -502,7 +509,9 @@ class TestAnthropicCaching:
         ]
         assert calls[0]["messages"] == calls[1]["messages"]
         assert calls[0]["tools"] == calls[1]["tools"]
-        assert caplog.text.count("route=fallback reason=credit") == 1
+        where = dict.fromkeys(("run_id", "workflow", "artifact", "run_date", "log_file"), "")
+        (switch,) = parse_log_text("\n".join(caplog.messages), **where)["anthropic_research_route"]
+        assert (switch["qid"], switch["route"], switch["reason"]) == (1089, "fallback", "credit")
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(

@@ -3367,3 +3367,7 @@ personal OpenRouter key within the existing forecaster deadline. When the direct
 unset, Opus uses OpenRouter. `ANTHROPIC_FORECAST_ROUTE` records each direct
 success or fallback; direct spend is tagged `direct` in the role ledger.
 
+The research loop makes the same switch for these failures, but only before its first assistant
+turn, and stays on OpenRouter for the rest of the conversation. `ANTHROPIC_RESEARCH_ROUTE`
+records it.
+

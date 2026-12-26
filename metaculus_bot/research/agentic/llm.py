@@ -136,7 +136,12 @@ def build_default_llm_call(config: LoopConfig) -> LlmCall:
                 if reason is None or not personal_key or any(m.get("role") == "assistant" for m in messages):
                     raise
                 direct_active = False
-                logger.warning("ANTHROPIC_RESEARCH_ROUTE: model=%s route=fallback reason=%s", model, reason)
+                logger.warning(
+                    "ANTHROPIC_RESEARCH_ROUTE: question=%s model=%s route=fallback reason=%s",
+                    config.question_ref,
+                    model,
+                    reason,
+                )
         if config.route == "anthropic":
             return await _call_once(
                 messages,

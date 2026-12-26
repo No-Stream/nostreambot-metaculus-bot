@@ -131,6 +131,14 @@ MARKER_SPECS: list[MarkerSpec] = [
         re.compile(r"ANTHROPIC_FORECAST_ROUTE:\s*model=(?P<model>\S+)\s+route=(?P<route>\S+)\s+reason=(?P<reason>\S+)"),
     ),
     MarkerSpec(
+        "anthropic_research_route",
+        re.compile(
+            r"ANTHROPIC_RESEARCH_ROUTE:\s*question=(?P<question>\S+)\s+model=(?P<model>\S+)"
+            r"\s+route=(?P<route>\S+)\s+reason=(?P<reason>\S+)"
+        ),
+        qid_kind=QID_KIND_POST_ID,  # agentic_gap_fill.py passes question.page_url (post id)
+    ),
+    MarkerSpec(
         "extraction_rung",
         re.compile(
             r"EXTRACTION_RUNG:\s*question=(?P<question>\S+)\s+model=(?P<model>.+?)"
