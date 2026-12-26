@@ -73,6 +73,7 @@ class HeldDocument:
     source: ParsedSource | None = None
     local_refusal: PlainFetchResult | None = None
     local_file: str | None = None
+    archive_lead: str = ""
 
     @property
     def has_text(self) -> bool:

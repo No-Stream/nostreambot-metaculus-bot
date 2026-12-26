@@ -28,6 +28,8 @@ class PythonWorkspace:
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     latest: dict[str, str] = field(default_factory=dict)
     dates: dict[str, str] = field(default_factory=dict)
+    # The archived-copy line a file saved from a Wayback capture owes wherever its text is shown.
+    archive_leads: dict[str, str] = field(default_factory=dict)
     failures: dict[str, str] = field(default_factory=dict)
     preview_errors: dict[str, str] = field(default_factory=dict)
     content_types: dict[str, str] = field(default_factory=dict)
@@ -130,6 +132,7 @@ class PythonWorkspace:
         if self.latest.get(url) == name:
             del self.latest[url]
         self.dates.pop(name, None)
+        self.archive_leads.pop(name, None)
         self.content_types.pop(name, None)
         self.preview_errors.pop(name, None)
 

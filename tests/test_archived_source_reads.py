@@ -163,22 +163,60 @@ async def test_an_archived_page_leads_to_its_own_links_and_images(monkeypatch: p
 
 
 @pytest.mark.asyncio
-async def test_a_cited_source_served_from_the_archive_still_states_its_age_in_the_research_loop() -> None:
-    """The resolution-source fetch reads the capture first, then the loop starts with it in hand."""
-    url = "https://health.example.gov/weekly.xlsx"
-    session = _archive_only_session({url: (_workbook(947), _XLSX)})
-    cited = await fetch_url(
-        url, policy=RESOLUTION_SOURCE_POLICY, ctx=LadderContext(query="Admissions 2025-W35", session=session, now=_NOW)
+async def test_cited_sources_served_from_the_archive_still_state_their_age_in_the_research_loop() -> None:
+    """The resolution-source fetch reads the captures first, then the loop starts with their files in hand."""
+    data, page = "https://health.example.gov/weekly.xlsx", "https://health.example.gov/reports/"
+    html = (
+        "<html><body><article><h1>Weekly admissions</h1><p>"
+        + "Hospital admissions reached 947 in the latest reporting week, the agency said. " * 12
+        + "</p></article></body></html>"
+    )
+    session = _archive_only_session({data: (_workbook(947), _XLSX), page: (html.encode(), "text/html")})
+    for url in (data, page):
+        cited = await fetch_url(
+            url,
+            policy=RESOLUTION_SOURCE_POLICY,
+            ctx=LadderContext(query="Admissions 2025-W35", session=session, now=_NOW),
+        )
+        assert cited.text.startswith(_LEAD)
+
+    result, replies, brief = await _research(
+        session,
+        [
+            ("fetch", {"url": data, "sheet": "Weekly"}),
+            ("read_document", {"url": data, "ask": "Admissions 2025-W35", "sheet": "Weekly"}),
+            ("fetch", {"url": page}),
+            ("read_document", {"url": page, "ask": "hospital admissions this week"}),
+        ],
+        cited=[data, page],
     )
 
-    result, replies, brief = await _research(session, [("fetch", {"url": url, "sheet": "Weekly"})], cited=[url])
-
-    assert _LEAD in cited.text
-    assert f"{url} archived copy captured {_CAPTURED.date().isoformat()}" in brief
     assert not result.telemetry.tool_errors
-    assert "947" in replies["call0"]
+    capture = f"captured {_CAPTURED.date().isoformat()}"
+    assert f"{data} archived copy {capture}" in brief
+    for call_id, file_name in {
+        "call0": "1-weekly",
+        "call1": "1-weekly",
+        "call2": "2-reports",
+        "call3": "2-reports",
+    }.items():
+        assert "947" in replies[call_id]
+        assert f"[Archived copy from the Wayback Machine, {capture}" in replies[call_id]
+        assert f"local file: ../inputs/{file_name}" in replies[call_id]
+    assert session.requested.count(data) == session.requested.count(page) == 1
+
+
+@pytest.mark.asyncio
+async def test_paging_an_archived_copy_never_falls_back_to_the_broken_live_file() -> None:
+    url = "https://health.example.gov/report.pdf"
+    report = "Hospital admissions by region.\n" * 600 + "Final total: 947 admissions."
+    session = _archive_only_session({url: (report.encode(), "text/plain")})
+    session._handlers[url] = [FakeResponse(200, body=b"\x00\x01garbage\xff" * 50, content_type="application/pdf")]
+
+    _, replies, _ = await _research(session, [("fetch", {"url": url}), ("fetch", {"url": url, "start_char": 15_000})])
+
     assert _LEAD in replies["call0"]
-    assert session.requested.count(url) == 1
+    assert "Final total: 947 admissions." in replies["call1"]
 
 
 @pytest.mark.asyncio
