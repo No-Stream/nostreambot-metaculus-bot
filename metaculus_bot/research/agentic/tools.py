@@ -1143,9 +1143,18 @@ def question_ladder_context(*, session: object | None = None) -> LadderContext:
 
 
 def materialize_cached_file(url: str, workspace: PythonWorkspace, *, include_images: bool = True) -> str | None:
-    """Write a retained source into the workspace and preserve its citation URL."""
+    """Write a retained source into the workspace and preserve its citation URL.
+
+    An archived capture becomes a dated file for Python and never the URL's own download, so a
+    later ``fetch`` still reads it through the run cache, which states its age.
+    """
     if url in workspace.latest:
         return workspace.latest[url]
+    archived = run_cache.archived_read_for(url)
+    if archived is not None:
+        saved = next((name for name, source_url in workspace.sources.items() if source_url == url), None)
+        if saved is not None:
+            return saved
     artifact = run_cache.source_read_for(url)
     if artifact is None or (isinstance(artifact, run_cache.ImageRead) and not include_images):
         return None
@@ -1153,7 +1162,11 @@ def materialize_cached_file(url: str, workspace: PythonWorkspace, *, include_ima
     content_type = artifact.source.content_type if isinstance(artifact, run_cache.ImageRead) else artifact.content_type
     if not body:
         return None
-    return workspace.save(url, body, content_type or "")
+    name = workspace.save(url, body, content_type or "")
+    if archived is not None and name is not None:
+        del workspace.latest[url]
+        workspace.dates[name] = f"archived copy captured {archived.snapshot.captured_at.date().isoformat()}"
+    return name
 
 
 def _attach_local_file(outcome: ToolOutcome) -> ToolOutcome:

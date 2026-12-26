@@ -163,6 +163,25 @@ async def test_an_archived_page_leads_to_its_own_links_and_images(monkeypatch: p
 
 
 @pytest.mark.asyncio
+async def test_a_cited_source_served_from_the_archive_still_states_its_age_in_the_research_loop() -> None:
+    """The resolution-source fetch reads the capture first, then the loop starts with it in hand."""
+    url = "https://health.example.gov/weekly.xlsx"
+    session = _archive_only_session({url: (_workbook(947), _XLSX)})
+    cited = await fetch_url(
+        url, policy=RESOLUTION_SOURCE_POLICY, ctx=LadderContext(query="Admissions 2025-W35", session=session, now=_NOW)
+    )
+
+    result, replies, brief = await _research(session, [("fetch", {"url": url, "sheet": "Weekly"})], cited=[url])
+
+    assert _LEAD in cited.text
+    assert f"{url} archived copy captured {_CAPTURED.date().isoformat()}" in brief
+    assert not result.telemetry.tool_errors
+    assert "947" in replies["call0"]
+    assert _LEAD in replies["call0"]
+    assert session.requested.count(url) == 1
+
+
+@pytest.mark.asyncio
 async def test_an_archived_chart_is_read_for_every_question_that_cites_it(monkeypatch: pytest.MonkeyPatch) -> None:
     url = "https://health.example.gov/img/admissions.png"
     session = _archive_only_session({url: (_png(), "image/png")})
