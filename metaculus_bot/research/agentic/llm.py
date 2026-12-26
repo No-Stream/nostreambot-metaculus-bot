@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+import logging
 import os
 from collections.abc import Awaitable
 from contextvars import ContextVar
@@ -13,6 +14,7 @@ from litellm import acompletion
 from metaculus_bot.constants import OAI_ANTH_OPENROUTER_KEY_ENV, OPENROUTER_API_KEY_ENV, PERSONAL_ANTHROPIC_KEY_ENV
 from metaculus_bot.credit_telemetry import DIRECT_KEY_ALIAS, DONATED_KEY_ALIAS, PERSONAL_KEY_ALIAS, llm_call_metadata
 from metaculus_bot.fallback_openrouter import (
+    direct_anthropic_failure_reason,
     record_donated_key_fallback,
     should_retry_with_general_key,
     should_route_via_donated_key,
@@ -20,6 +22,9 @@ from metaculus_bot.fallback_openrouter import (
 from metaculus_bot.llm_configs import MANTIC_DIRECT_OPUS_MODEL
 from metaculus_bot.llm_retry import invoke_with_transient_retry
 from metaculus_bot.research.agentic.types import LoopConfig
+
+
+logger = logging.getLogger(__name__)
 
 
 class LlmCall(Protocol):
@@ -126,9 +131,13 @@ def build_default_llm_call(config: LoopConfig) -> LlmCall:
                     direct=True,
                 )
             except openai.APIError as exc:
-                if not should_retry_with_general_key(exc) or any(m.get("role") == "assistant" for m in messages):
+                reason = direct_anthropic_failure_reason(exc)
+                # A native assistant turn may contain signed thinking/tool blocks that
+                # cannot be replayed on the OpenRouter transport. Switch before that boundary only.
+                if reason is None or not personal_key or any(m.get("role") == "assistant" for m in messages):
                     raise
                 direct_active = False
+                logger.warning("ANTHROPIC_RESEARCH_ROUTE: model=%s route=fallback reason=%s", model, reason)
         if config.route == "anthropic":
             return await _call_once(
                 messages,
