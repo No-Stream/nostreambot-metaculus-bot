@@ -54,7 +54,8 @@ resort; when it retrieves nothing, the tool returns an error instead of an answe
 remain blocked and benchmarking and fast paths skip the loop.
 
 A workspace starts before the providers. The initial request lists available files, sizes,
-origins and dates where supplied. A completed download has a distinct read-only path in
+origins and dates where supplied. A cited source read from the Wayback Machine is listed as an
+archived copy with its capture date. A completed download has a distinct read-only path in
 `../inputs`, even when text extraction fails. Navigation and previews are separate from
 the original bytes. For ZIPs use an exact member name, then a sheet for a workbook, or
 read the archive directly with Python. A transfer that stops early never publishes its prefix.

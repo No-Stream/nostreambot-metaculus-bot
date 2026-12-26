@@ -7,6 +7,7 @@ import logging
 import os
 from collections.abc import Callable, Sequence
 from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
 from time import monotonic
 from typing import Any
@@ -97,7 +98,7 @@ from metaculus_bot.research.source_documents import (
     local_source_kind,
     parse_source,
 )
-from metaculus_bot.research.workspace import PythonWorkspace, workspace
+from metaculus_bot.research.workspace import ArchivedFile, PythonWorkspace, workspace
 
 logger = logging.getLogger(__name__)
 
@@ -255,7 +256,22 @@ async def _fetch_via_ladder(
     source_text = None
     if isinstance(artifact, run_cache.HtmlRead) and result.status == "success":
         source_text = "" if result.chrome_metric_withheld else artifact.extraction.text or ""
-    return ladder_adapter.as_plain_result(result, requested_url=url, source_text=source_text)
+    plain = ladder_adapter.as_plain_result(result, requested_url=url, source_text=source_text)
+    if result.route == "wayback":
+        plain.archive_lead = _archive_lead(url, request_context)
+    return plain
+
+
+def _archive_lead(url: str, ctx: LadderContext | None) -> str:
+    """The disclosure owed when what this run holds for ``url`` is an archived capture, else ""."""
+    archived = run_cache.archived_read_for(url)
+    return "" if archived is None else archived.lead(_per_call_ctx(ctx, query="").now)
+
+
+def _open_with_archive_lead(outcome: ToolOutcome, lead: str) -> ToolOutcome:
+    if lead and outcome.status != "error" and lead not in outcome.content_markdown:
+        outcome.content_markdown = f"{lead}\n\n{outcome.content_markdown}"
+    return outcome
 
 
 def _log_ladder_markers(result: FetchResult) -> None:
@@ -407,7 +423,7 @@ async def _run_local_document_ladder(
         ctx=ctx,
         local_read_receipt=local_read_receipt,
     )
-    return _held_from_result(url, plain)
+    return replace(_held_from_result(url, plain), archive_lead=plain.archive_lead)
 
 
 async def _acquire_local_document(url: str, *, ctx: LadderContext | None = None) -> local_document.HeldDocument:
@@ -426,7 +442,7 @@ async def _acquire_local_document(url: str, *, ctx: LadderContext | None = None)
     """
     cached_source = run_cache.local_source_for(url)
     if cached_source is not None:
-        return local_document.HeldDocument(source=cached_source)
+        return local_document.HeldDocument(source=cached_source, archive_lead=_archive_lead(url, ctx))
     cached_image = run_cache.image_source_for(url)
     if cached_image is not None:
         return local_document.HeldDocument(
@@ -439,6 +455,7 @@ async def _acquire_local_document(url: str, *, ctx: LadderContext | None = None)
                 content_type=cached_image.content_type,
                 local_kind="image",
                 navigation_only=True,
+                archive_lead=_archive_lead(url, ctx),
             )
         )
     cached_pdf = document_cache.cached_document(url)
@@ -577,6 +594,7 @@ def _local_source_fetch_outcome(
 def _source_window(
     plain: PlainFetchResult, source: ParsedSource, *, start_char: int, member: str | None, sheet: str | None
 ) -> ToolOutcome:
+    lead = f"{plain.archive_lead}\n\n" if plain.archive_lead else ""
     try:
         sections = source_presentation.select_source_sections(source, member=member, sheet=sheet)
         selected_member = next((entry for entry in source.members if entry.name == member), None)
@@ -588,7 +606,7 @@ def _source_window(
         if navigation_only:
             return _render_fetch_outcome(
                 plain.url,
-                source_presentation.source_inventory(source, member=member),
+                lead + source_presentation.source_inventory(source, member=member),
                 plain.links,
                 method=ladder_adapter.LOCAL_NAVIGATION_METHOD,
                 local_file=plain.local_file,
@@ -599,7 +617,7 @@ def _source_window(
         return _format_fetch_error(str(error), method="local_selection")
     return _render_fetch_outcome(
         plain.url,
-        text,
+        lead + text,
         plain.links,
         method=ladder_adapter.LOCAL_SOURCE_METHOD,
         local_file=plain.local_file,
@@ -688,6 +706,8 @@ async def _workspace_outcome(
         return None
     name = filename or ws.latest[url]
     path = ws.cwd / name
+    archived = ws.archived.get(name)
+    archive_lead = "" if archived is None else archived.lead
     content_type = ws.content_types[name].partition(";")[0].strip().lower()
     if name in ws.preview_errors:
         return ToolOutcome(
@@ -719,7 +739,14 @@ async def _workspace_outcome(
             outcome = await image_tools.view_image_bytes(url, image, None, image_state or ImageViewState())
         else:
             outcome = await _retained_page_outcome(
-                ws.sources[name], source, content_type, name, start_char=start_char, ask=ask, deadline=deadline
+                ws.sources[name] if archived is None else archived.capture_url,
+                source,
+                content_type,
+                name,
+                start_char=start_char,
+                ask=ask,
+                deadline=deadline,
+                archive_lead=archive_lead,
             )
     elif ask and not (source.kind == "archive" and member is None):
         outcome = await _local_source_digest_outcome(
@@ -727,18 +754,26 @@ async def _workspace_outcome(
         )
     else:
         outcome = _source_window(
-            PlainFetchResult("ok", "local", "", [], url, local_file=name),
+            PlainFetchResult("ok", "local", "", [], url, local_file=name, archive_lead=archive_lead),
             source,
             start_char=start_char,
             member=member,
             sheet=sheet,
         )
     outcome.local_file = name
-    return outcome
+    return _open_with_archive_lead(outcome, archive_lead) if ask else outcome
 
 
 async def _retained_page_outcome(
-    url: str, body: bytes, content_type: str, name: str, *, start_char: int, ask: str, deadline: float
+    url: str,
+    body: bytes,
+    content_type: str,
+    name: str,
+    *,
+    start_char: int,
+    ask: str,
+    deadline: float,
+    archive_lead: str = "",
 ) -> ToolOutcome:
     ctx = replace(_per_call_ctx(None, query=ask), policy=GAP_FILL_FETCH_POLICY, retain_source=False)
     try:
@@ -752,7 +787,7 @@ async def _retained_page_outcome(
             if not ask:
                 return _render_fetch_outcome(
                     url,
-                    plain.text,
+                    f"{archive_lead}\n\n{plain.text}" if archive_lead else plain.text,
                     plain.links,
                     method=plain.method,
                     start_char=start_char,
@@ -1078,7 +1113,7 @@ async def read_document(
     )
     if settled is not None:
         settled.local_file = held.local_file
-        return settled
+        return _open_with_archive_lead(settled, held.archive_lead)
     return await _remote_document(url, ask, ctx, started)
 
 
@@ -1130,7 +1165,7 @@ def question_ladder_context(*, session: object | None = None) -> LadderContext:
 
 
 def materialize_cached_file(url: str, workspace: PythonWorkspace, *, include_images: bool = True) -> str | None:
-    """Write a retained source into the workspace and preserve its citation URL."""
+    """Write a retained source into the workspace, preserving its citation URL and any archived-copy line."""
     if url in workspace.latest:
         return workspace.latest[url]
     artifact = run_cache.source_read_for(url)
@@ -1140,7 +1175,12 @@ def materialize_cached_file(url: str, workspace: PythonWorkspace, *, include_ima
     content_type = artifact.source.content_type if isinstance(artifact, run_cache.ImageRead) else artifact.content_type
     if not body:
         return None
-    return workspace.save(url, body, content_type or "")
+    name = workspace.save(url, body, content_type or "")
+    archived = run_cache.archived_read_for(url)
+    if archived is not None and name is not None:
+        workspace.archived[name] = ArchivedFile(archived.lead(datetime.now(UTC)), archived.artifact.url)
+        workspace.dates[name] = f"archived copy captured {archived.snapshot.captured_at.date().isoformat()}"
+    return name
 
 
 def _attach_local_file(outcome: ToolOutcome) -> ToolOutcome:

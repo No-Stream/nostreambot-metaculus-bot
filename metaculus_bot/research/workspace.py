@@ -20,6 +20,18 @@ from metaculus_bot.constants import (
 )
 
 
+@dataclass(frozen=True, slots=True)
+class ArchivedFile:
+    """What a file saved from a Wayback capture owes its readers.
+
+    ``lead`` opens any text shown from it. Its parses are cached under ``capture_url``, so they
+    never pass for the live URL's own document.
+    """
+
+    lead: str
+    capture_url: str
+
+
 @dataclass
 class PythonWorkspace:
     path: Path
@@ -28,6 +40,7 @@ class PythonWorkspace:
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     latest: dict[str, str] = field(default_factory=dict)
     dates: dict[str, str] = field(default_factory=dict)
+    archived: dict[str, ArchivedFile] = field(default_factory=dict)
     failures: dict[str, str] = field(default_factory=dict)
     preview_errors: dict[str, str] = field(default_factory=dict)
     content_types: dict[str, str] = field(default_factory=dict)
@@ -130,6 +143,7 @@ class PythonWorkspace:
         if self.latest.get(url) == name:
             del self.latest[url]
         self.dates.pop(name, None)
+        self.archived.pop(name, None)
         self.content_types.pop(name, None)
         self.preview_errors.pop(name, None)
 

@@ -211,8 +211,8 @@ def _clear_superseded_workspace_aliases(
     cleared only while they still point at that response, so a concurrent newer file survives.
     """
     capture = ctx.read_capture_for(result)
-    rendered_won = capture is not None and capture.route == "rendered"
-    if result.status != "success" or (direct.status != "js_wall" and not rendered_won):
+    rescued = capture is not None and capture.route in ("rendered", "wayback")
+    if result.status != "success" or (direct.status != "js_wall" and not rescued):
         return
     if direct.local_file is None:
         return

@@ -553,6 +553,13 @@ class WaybackRead:
     def retained_bytes(self) -> int:
         return getattr(self.artifact, "retained_bytes", 0)
 
+    def lead(self, now: datetime) -> str:
+        """The archived-copy disclosure every reading of this capture owes."""
+        age_days = snapshot_age_days(self.snapshot, now)
+        if age_days is None:
+            raise RuntimeError(f"archived copy of {self.url} has no usable capture date")
+        return wayback_lead(self.snapshot, age_days, self.live_status)
+
     def present(self, policy: LadderPolicy, *, query: str, route: FetchRoute, now: datetime) -> FetchResult | None:
         uncapped_policy = replace(policy, per_url_max_chars=None)
         snapshot_read = self.artifact.present(uncapped_policy, query=query, route=route, now=now)
@@ -574,7 +581,7 @@ class WaybackRead:
                 server=self.live_server,
                 route="wayback",
             )
-        lead = wayback_lead(self.snapshot, age_days, self.live_status)
+        lead = self.lead(now)
         return replace(
             snapshot_read,
             url=self.url,
@@ -600,6 +607,10 @@ class WaybackRead:
                 route=route,
                 now=now,
                 budget_seconds=budget_seconds,
+            )
+        elif isinstance(self.artifact, ImageRead):
+            snapshot_read = await self.artifact.present_image(
+                policy, query=query, route=route, now=now, budget_seconds=budget_seconds
             )
         else:
             snapshot_read = await asyncio.to_thread(
@@ -627,7 +638,7 @@ class WaybackRead:
                 server=self.live_server,
                 route="wayback",
             )
-        lead = wayback_lead(self.snapshot, age_days, self.live_status)
+        lead = self.lead(now)
         text = await asyncio.to_thread(
             resolution_presentation._lead_then_capped_body,
             lead,
@@ -801,17 +812,28 @@ def _retained_bytes() -> int:
     return sum(getattr(entry.artifact, "retained_bytes", 0) for entry in store.entries.values())
 
 
-def local_source_for(url: str) -> ParsedSource | None:
+def _mark_recently_used(url: str) -> None:
     store = _STORE.get()
-    entry = store.aliases.get(url)
-    if entry is None or not isinstance(entry.artifact, SourceRead):
-        return None
     store.aliases.move_to_end(url)
-    store.entries.move_to_end(entry.sequence)
-    return entry.artifact.source
+    store.entries.move_to_end(store.aliases[url].sequence)
+
+
+def local_source_for(url: str) -> ParsedSource | None:
+    artifact = source_read_for(url)
+    if not isinstance(artifact, SourceRead):
+        return None
+    _mark_recently_used(url)
+    return artifact.source
+
+
+def archived_read_for(url: str) -> WaybackRead | None:
+    """The archived capture standing in for ``url``, or None when its live response was read."""
+    entry = _STORE.get().aliases.get(url)
+    return entry.artifact if entry is not None and isinstance(entry.artifact, WaybackRead) else None
 
 
 def source_read_for(url: str) -> SourceRead | HtmlRead | TextRead | PdfRead | ImageRead | None:
+    """The read held for ``url``; an archived one owes :meth:`WaybackRead.lead` wherever it is shown."""
     store = _STORE.get()
     entry = store.aliases.get(url)
     if entry is None:
@@ -823,13 +845,11 @@ def source_read_for(url: str) -> SourceRead | HtmlRead | TextRead | PdfRead | Im
 
 
 def image_source_for(url: str) -> ImageSource | None:
-    store = _STORE.get()
-    entry = store.aliases.get(url)
-    if entry is None or not isinstance(entry.artifact, ImageRead):
+    artifact = source_read_for(url)
+    if not isinstance(artifact, ImageRead):
         return None
-    store.aliases.move_to_end(url)
-    store.entries.move_to_end(entry.sequence)
-    return entry.artifact.source
+    _mark_recently_used(url)
+    return artifact.source
 
 
 def with_lead(artifact: ReadArtifact, lead: str, *, url: str) -> ReadArtifact:
