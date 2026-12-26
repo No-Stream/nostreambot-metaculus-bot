@@ -35,6 +35,7 @@ from metaculus_bot.research.agentic import llm as agentic_llm
 from metaculus_bot.research.agentic.loop import run_agentic_loop
 from metaculus_bot.research.agentic.types import ContinuationContext, LoopConfig
 from scripts.cost_report import QuestionCount, role_costs
+from scripts.telemetry.markers import parse_log_text
 
 _DONATED = "sk-donated"
 _PERSONAL = "sk-personal"
@@ -465,7 +466,6 @@ class TestAnthropicCaching:
     ) -> None:
         monkeypatch.setenv("PERSONAL_ANT_KEY", "direct-key")
         monkeypatch.setenv("OPENROUTER_API_KEY", _PERSONAL)
-        monkeypatch.setattr(agentic_llm, "should_retry_with_general_key", lambda exc: True)
         error = litellm_exc.AuthenticationError(message="invalid key", model="x", llm_provider="anthropic")
         acompletion.side_effect = [error, {"ok": True}, {"ok": True}]
         call = agentic_llm.build_default_llm_call(LoopConfig(model=OPUS_FORECASTER.model, route="anthropic"))
@@ -477,11 +477,67 @@ class TestAnthropicCaching:
         assert acompletion.await_args_list[1].kwargs["model"] == OPUS_FORECASTER.model
 
     @pytest.mark.asyncio
+    async def test_direct_credit_rejection_keeps_opus_through_research_and_continuation(
+        self, acompletion: AsyncMock, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        monkeypatch.setenv("PERSONAL_ANT_KEY", "direct-key")
+        _set_keys(monkeypatch, donated=_DONATED, personal=_PERSONAL)
+        error = litellm_exc.BadRequestError(
+            message="Your credit balance is too low to access the Anthropic API.",
+            model=MANTIC_DIRECT_OPUS_MODEL,
+            llm_provider="anthropic",
+        )
+        acompletion.side_effect = [error, _openrouter_reply(0), _openrouter_reply(1), _openrouter_reply(2)]
+        config = LoopConfig(
+            model=OPUS_FORECASTER.model,
+            route="anthropic",
+            max_steps=3,
+            wall_deadline_s=30,
+            question_ref="https://www.metaculus.com/questions/1089/",
+        )
+
+        result = await run_agentic_loop("system", "brief", [], config)
+        assert result.telemetry.pre_forecast == "recorded"
+        assert result.continuation_context is not None
+        assert await ContinuationForecaster(OPUS_FORECASTER.model, result.continuation_context).invoke("question")
+        calls = [entry.kwargs for entry in acompletion.await_args_list]
+        assert [call["model"] for call in calls] == [MANTIC_DIRECT_OPUS_MODEL, *([OPUS_FORECASTER.model] * 3)]
+        assert [call["api_key"] for call in calls] == ["direct-key", *([_PERSONAL] * 3)]
+        assert [call["metadata"][KEY_ALIAS_METADATA_KEY] for call in calls] == [
+            DIRECT_KEY_ALIAS,
+            *([PERSONAL_KEY_ALIAS] * 3),
+        ]
+        assert calls[0]["messages"] == calls[1]["messages"]
+        assert calls[0]["tools"] == calls[1]["tools"]
+        where = dict.fromkeys(("run_id", "workflow", "artifact", "run_date", "log_file"), "")
+        (switch,) = parse_log_text("\n".join(caplog.messages), **where)["anthropic_research_route"]
+        assert (switch["qid"], switch["route"], switch["reason"]) == (1089, "fallback", "credit")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("message", "personal"),
+        [("Invalid request payload", _PERSONAL), ("Your credit balance is too low", None)],
+    )
+    async def test_direct_400_does_not_fall_back_for_bad_payload_or_missing_key(
+        self, message: str, personal: str | None, acompletion: AsyncMock, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("PERSONAL_ANT_KEY", "direct-key")
+        _set_keys(monkeypatch, donated=_DONATED, personal=personal)
+        acompletion.side_effect = litellm_exc.BadRequestError(
+            message=message, model=MANTIC_DIRECT_OPUS_MODEL, llm_provider="anthropic"
+        )
+        call = agentic_llm.build_default_llm_call(LoopConfig(model=OPUS_FORECASTER.model, route="anthropic"))
+
+        with pytest.raises(litellm_exc.BadRequestError):
+            await call(_messages(), None)
+        assert acompletion.await_count == 1
+
+    @pytest.mark.asyncio
     async def test_direct_route_does_not_switch_after_assistant_turn(
         self, acompletion: AsyncMock, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setenv("PERSONAL_ANT_KEY", "direct-key")
-        monkeypatch.setattr(agentic_llm, "should_retry_with_general_key", lambda exc: True)
+        monkeypatch.setenv("OPENROUTER_API_KEY", _PERSONAL)
         error = litellm_exc.AuthenticationError(message="invalid key", model="x", llm_provider="anthropic")
         acompletion.side_effect = error
         call = agentic_llm.build_default_llm_call(LoopConfig(model=OPUS_FORECASTER.model, route="anthropic"))
