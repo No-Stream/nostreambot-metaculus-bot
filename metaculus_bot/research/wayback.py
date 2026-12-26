@@ -57,7 +57,7 @@ _SNAPSHOT_REQUEST_TEMPLATE = "https://web.archive.org/web/{year}id_/{url}"
 # The final URL's shape: 14-digit timestamp, an optional two-letter modifier (`id_` raw bytes,
 # `if_` framed, `im_` image), then the original URL verbatim. Anchored on the archive's own host
 # so nothing else can be mistaken for a snapshot URL.
-_SNAPSHOT_URL_RE = re.compile(r"^https?://web\.archive\.org/web/(\d{14})(?:[a-z]{2}_)?/(.+)$", re.IGNORECASE)
+_SNAPSHOT_URL_RE = re.compile(r"^https?://web\.archive\.org/web/(\d{14})([a-z]{2}_)?/(.+)$", re.IGNORECASE)
 
 
 @dataclass(frozen=True, slots=True)
@@ -99,7 +99,7 @@ def parse_snapshot_url(final_url: str) -> WaybackSnapshot | None:
         captured_at = datetime.strptime(match.group(1), "%Y%m%d%H%M%S").replace(tzinfo=UTC)
     except ValueError:
         return None
-    inner_url = match.group(2)
+    inner_url = match.group(3)
     if not inner_url:
         return None
     return WaybackSnapshot(captured_at=captured_at, inner_url=inner_url)
@@ -116,6 +116,17 @@ def innermost_url(url: str) -> str:
     """
     while (snapshot := parse_snapshot_url(url)) is not None:
         url = snapshot.inner_url
+    return url
+
+
+def document_base_url(url: str) -> str:
+    """The URL a page served at ``url`` resolves its relative links against.
+
+    A raw (``id_``) capture is the host's own markup with its links unrewritten, so its base is the
+    page it captured. Any other URL, a rewritten capture included, is its own base.
+    """
+    while (match := _SNAPSHOT_URL_RE.match(url)) is not None and match.group(2) == "id_":
+        url = match.group(3)
     return url
 
 

@@ -75,6 +75,7 @@ from metaculus_bot.research.resolution_fetch_result import (
 )
 from metaculus_bot.research.source_documents import ParsedSource, SourceReadError, local_source_kind, parse_source
 from metaculus_bot.research.source_presentation import source_text
+from metaculus_bot.research.wayback import document_base_url
 from metaculus_bot.research.workspace import workspace
 
 logger = logging.getLogger(__name__)
@@ -409,8 +410,9 @@ async def _classify_html_body(
     # In a thread for the same reason the extraction is: sync CPU work over a capped body.
     chart_block = await asyncio.to_thread(render_inline_chart_data, html_text)
     # Against the DOCUMENT url, which after a client-side redirect is not the URL asked for.
-    links = extract_page_links(html_text, current_url)
-    image_leads = extract_image_leads(html_text, current_url)
+    base_url = document_base_url(current_url)
+    links = extract_page_links(html_text, base_url)
+    image_leads = extract_image_leads(html_text, base_url)
     artifact = run_cache.HtmlRead(
         url=current_url,
         http_status=http_status,

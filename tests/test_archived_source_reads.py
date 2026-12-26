@@ -23,7 +23,7 @@ from metaculus_bot.research.agentic.types import LoopResult
 from metaculus_bot.research.fetch_ladder import guard, run_cache
 from metaculus_bot.research.fetch_ladder.context import LadderContext
 from metaculus_bot.research.fetch_ladder.ladder import fetch_url
-from metaculus_bot.research.fetch_ladder.policy import RESOLUTION_SOURCE_POLICY
+from metaculus_bot.research.fetch_ladder.policy import GAP_FILL_DOCUMENT_POLICY, RESOLUTION_SOURCE_POLICY
 from metaculus_bot.research.wayback import wayback_snapshot_url
 from tests.agentic_fakes import FakeLlm, loop_config, prior_call, response, tool_call
 from tests.resolution_source_fakes import FakeResponse, FakeSession, _snapshot_url
@@ -128,6 +128,38 @@ async def test_an_archived_workbook_can_be_browsed_by_sheet_and_reopened() -> No
         assert "status: ok" in replies[call_id]
         assert _LEAD in replies[call_id]
     assert session.requested.count(listed) == 1
+
+
+@pytest.mark.asyncio
+async def test_an_archived_page_leads_to_its_own_links_and_images(monkeypatch: pytest.MonkeyPatch) -> None:
+    # No page-digest model: passages come from the local ranking it falls back to.
+    monkeypatch.setattr(agentic_tools, "GAP_FILL_DOCUMENT_POLICY", replace(GAP_FILL_DOCUMENT_POLICY, digest=None))
+    page, chart = "https://health.example.gov/reports/", "https://health.example.gov/img/admissions.png"
+    html = (
+        "<html><body><article><h1>Weekly admissions</h1><p>"
+        + "Hospital admissions rose again in the latest reporting week, the agency said. " * 12
+        + '</p><p><a href="/files/weekly.xlsx">Download the data</a></p>'
+        '<figure><img src="/img/admissions.png" width="640" height="480">'
+        "<figcaption>Weekly hospital admissions</figcaption></figure></article></body></html>"
+    )
+    session = _archive_only_session({page: (html.encode(), "text/html"), chart: (_png(), "image/png")})
+
+    result, replies, _ = await _research(
+        session,
+        [
+            ("fetch", {"url": page}),
+            ("read_document", {"url": page, "ask": "admissions latest reporting week"}),
+            ("view_image", {"images": [{"url": chart}]}),
+        ],
+    )
+
+    assert not result.telemetry.tool_errors
+    assert "- https://health.example.gov/files/weekly.xlsx" in replies["call0"]
+    assert chart in replies["call0"]
+    assert "Hospital admissions rose" in replies["call1"]
+    assert [view.source_url for view in result.image_views] == [chart]
+    for call_id in ("call0", "call1", "call2"):
+        assert _LEAD in replies[call_id]
 
 
 @pytest.mark.asyncio
