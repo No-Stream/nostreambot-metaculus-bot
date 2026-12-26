@@ -784,7 +784,9 @@ route, verdict, query, disclosure, link collection and character cap. An incompa
 declines the entry and fetches normally. A direct read that the current caller rejects or judges
 too thin enters that caller's ordinary escalation without repeating the direct request. Cached
 rendered, derived-feed and Wayback reads are terminal products of their acquisition routes, while
-the paid `url_context` model answer is never cached. Errors, empty reads and throttle interstitials
+the paid `url_context` model answer is never cached. A Wayback read keeps its capture date, and every
+tool that rebuilds text from it (a sheet, a member, a document digest, an image view) opens with the
+same archived-copy line as the first read. Errors, empty reads and throttle interstitials
 are also excluded so retries remain real requests. Redirects are indexed by both the requested and
 final URL.
 

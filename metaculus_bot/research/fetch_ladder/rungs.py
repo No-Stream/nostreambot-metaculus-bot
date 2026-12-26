@@ -844,23 +844,11 @@ async def _wayback_snapshot_result(
     assert parsed is not None
     assert age_days is not None
     lead = wayback_lead(parsed, age_days, direct.status)
-    result = FetchResult(
+    # Everything else the read established rides along, as it does when the run cache re-presents it.
+    result = replace(
+        snapshot,
         url=url,
-        status="success",
         text=resolution_presentation._lead_then_capped_body(lead, snapshot.text, url, cap=ctx.policy.per_url_max_chars),
-        http_status=snapshot.http_status,
-        content_type=snapshot.content_type,
-        datawrapper_charts=snapshot.datawrapper_charts,
-        unreadable_embeds=snapshot.unreadable_embeds,
-        status_reason=snapshot.status_reason,
-        chrome_metric_withheld=snapshot.chrome_metric_withheld,
-        precision_rescued=snapshot.precision_rescued,
-        links=snapshot.links,
-        passages_returned=snapshot.passages_returned,
-        passages_grounded=snapshot.passages_grounded,
-        fallback_used=snapshot.fallback_used,
-        digest_outcome=snapshot.digest_outcome,
-        digest_scope=snapshot.digest_scope,
     )
     _capture_wayback_read(
         ctx,

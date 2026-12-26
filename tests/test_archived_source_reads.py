@@ -1,0 +1,148 @@
+"""Archived captures standing in for sources whose own host failed, read the way production reads them.
+
+Each test drives the real tools over a fake HTTP session: the live URL is gone, the Wayback Machine
+redirects to a dated capture, and everything after that is the production ladder, cache and parser.
+"""
+
+from __future__ import annotations
+
+import io
+from collections.abc import Iterator
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from typing import Any
+from unittest.mock import AsyncMock
+
+import pytest
+from openpyxl import Workbook
+from PIL import Image
+
+from metaculus_bot.research.agentic import tools as agentic_tools
+from metaculus_bot.research.agentic.loop import run_agentic_loop
+from metaculus_bot.research.agentic.types import LoopResult
+from metaculus_bot.research.fetch_ladder import guard, run_cache
+from metaculus_bot.research.fetch_ladder.context import LadderContext
+from metaculus_bot.research.fetch_ladder.ladder import fetch_url
+from metaculus_bot.research.fetch_ladder.policy import RESOLUTION_SOURCE_POLICY
+from metaculus_bot.research.wayback import wayback_snapshot_url
+from tests.agentic_fakes import FakeLlm, loop_config, prior_call, response, tool_call
+from tests.resolution_source_fakes import FakeResponse, FakeSession, _snapshot_url
+
+_XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+# Pinned in a past year, so a read that consults its own clock states a different age.
+_NOW = datetime(2025, 9, 4, tzinfo=UTC)
+_CAPTURED = _NOW - timedelta(days=6)
+_LEAD = f"[Archived copy from the Wayback Machine, captured {_CAPTURED.date().isoformat()}, 6 days before"
+
+
+@pytest.fixture(autouse=True)
+def _isolated(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    monkeypatch.setattr(guard, "is_public_http_url", AsyncMock(return_value=True))
+    run_cache.clear()
+    yield
+    run_cache.clear()
+
+
+def _archive_only_session(captures: dict[str, tuple[bytes, str]]) -> FakeSession:
+    """Every URL in ``captures`` is a 404 on its own host and a dated capture in the archive."""
+    handlers: dict[str, Any] = {}
+    for url, (body, content_type) in captures.items():
+        captured_url = _snapshot_url(url, captured=_CAPTURED)
+        handlers[wayback_snapshot_url(url, now=_NOW)] = FakeResponse(302, headers={"Location": captured_url})
+        handlers[captured_url] = FakeResponse(200, body=body, content_type=content_type)
+        handlers[url] = FakeResponse(404)
+    return FakeSession(handlers)
+
+
+def _workbook(admissions: int) -> bytes:
+    book = Workbook()
+    notes = book.active
+    assert notes is not None
+    notes.title = "Notes"
+    notes["A1"] = "Methodology only"
+    data = book.create_sheet("Weekly")
+    data.append(["Week", "Admissions"])
+    data.append(["2025-W35", admissions])
+    stream = io.BytesIO()
+    book.save(stream)
+    return stream.getvalue()
+
+
+def _png() -> bytes:
+    stream = io.BytesIO()
+    Image.new("RGB", (640, 480), color="navy").save(stream, format="PNG")
+    return stream.getvalue()
+
+
+async def _research(
+    session: FakeSession, calls: list[tuple[str, dict[str, Any]]], *, cited: list[str] | None = None
+) -> tuple[LoopResult, dict[str, str], str]:
+    """Run the research loop through ``calls`` and return it, each call's reply, and the opening brief."""
+    llm = FakeLlm(
+        [
+            response(tool_calls=[prior_call()]),
+            *(response(tool_calls=[tool_call(f"call{i}", name, args)]) for i, (name, args) in enumerate(calls)),
+            response("Report"),
+        ]
+    )
+    result = await run_agentic_loop(
+        "system",
+        "brief",
+        agentic_tools.build_gap_fill_tools(
+            "weekly admissions", ctx=replace(agentic_tools.question_ladder_context(session=session), now=_NOW)
+        ),
+        loop_config(max_steps=len(calls) + 3, wall_deadline_s=20.0),
+        llm_call=llm,
+        resolution_source_urls=cited,
+    )
+    replies = {
+        message["tool_call_id"]: message["content"] for message in result.transcript if message.get("role") == "tool"
+    }
+    return result, replies, str(llm.calls[0]["messages"][1]["content"])
+
+
+@pytest.mark.asyncio
+async def test_an_archived_workbook_can_be_browsed_by_sheet_and_reopened() -> None:
+    listed, direct = "https://health.example.gov/weekly.xlsx", "https://health.example.gov/regional.xlsx"
+    session = _archive_only_session({listed: (_workbook(947), _XLSX), direct: (_workbook(312), _XLSX)})
+
+    result, replies, _ = await _research(
+        session,
+        [
+            ("fetch", {"url": listed}),
+            ("fetch", {"url": listed, "sheet": "Weekly"}),
+            ("read_document", {"url": listed, "ask": "Admissions 2025-W35", "sheet": "Weekly"}),
+            ("fetch", {"url": direct, "sheet": "Weekly"}),
+        ],
+    )
+
+    assert not result.telemetry.tool_errors
+    assert "Notes" in replies["call0"]
+    assert "Weekly" in replies["call0"]
+    assert "947" in replies["call1"]
+    assert "947" in replies["call2"]
+    assert "312" in replies["call3"]
+    for reply in replies.values():
+        assert "Methodology only" not in reply
+    for call_id in ("call0", "call1", "call2", "call3"):
+        assert "status: ok" in replies[call_id]
+        assert _LEAD in replies[call_id]
+    assert session.requested.count(listed) == 1
+
+
+@pytest.mark.asyncio
+async def test_an_archived_chart_is_read_for_every_question_that_cites_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    url = "https://health.example.gov/img/admissions.png"
+    session = _archive_only_session({url: (_png(), "image/png")})
+    reader = AsyncMock(return_value="The chart shows 947 admissions.")
+    monkeypatch.setattr(run_cache, "digest_image", reader)
+
+    for question in ("Will admissions exceed 900?", "Will admissions exceed 1000?"):
+        result = await fetch_url(
+            url, policy=RESOLUTION_SOURCE_POLICY, ctx=LadderContext(query=question, session=session, now=_NOW)
+        )
+        assert result.status == "success"
+        assert result.text.startswith(_LEAD)
+        assert "947 admissions" in result.text
+
+    assert session.requested.count(url) == 1

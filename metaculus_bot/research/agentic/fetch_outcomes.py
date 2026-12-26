@@ -42,6 +42,8 @@ class PlainFetchResult:
     image_leads: tuple[ImageLead, ...] = ()
     source_text: str | None = None
     local_file: str | None = None
+    # The archived-copy disclosure, for a read rebuilt from held bytes rather than from ``text``.
+    archive_lead: str = ""
 
 
 class _LinkCollector(HTMLParser):

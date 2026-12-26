@@ -255,7 +255,15 @@ async def _fetch_via_ladder(
     source_text = None
     if isinstance(artifact, run_cache.HtmlRead) and result.status == "success":
         source_text = "" if result.chrome_metric_withheld else artifact.extraction.text or ""
-    return ladder_adapter.as_plain_result(result, requested_url=url, source_text=source_text)
+    plain = ladder_adapter.as_plain_result(result, requested_url=url, source_text=source_text)
+    plain.archive_lead = _archive_lead(url, request_context)
+    return plain
+
+
+def _archive_lead(url: str, ctx: LadderContext | None) -> str:
+    """The disclosure owed when what this run holds for ``url`` is an archived capture, else ""."""
+    archived = run_cache.archived_read_for(url)
+    return "" if archived is None else archived.lead(_per_call_ctx(ctx, query="").now)
 
 
 def _log_ladder_markers(result: FetchResult) -> None:
@@ -439,6 +447,7 @@ async def _acquire_local_document(url: str, *, ctx: LadderContext | None = None)
                 content_type=cached_image.content_type,
                 local_kind="image",
                 navigation_only=True,
+                archive_lead=_archive_lead(url, ctx),
             )
         )
     cached_pdf = document_cache.cached_document(url)
@@ -577,6 +586,7 @@ def _local_source_fetch_outcome(
 def _source_window(
     plain: PlainFetchResult, source: ParsedSource, *, start_char: int, member: str | None, sheet: str | None
 ) -> ToolOutcome:
+    lead = f"{plain.archive_lead}\n\n" if plain.archive_lead else ""
     try:
         sections = source_presentation.select_source_sections(source, member=member, sheet=sheet)
         selected_member = next((entry for entry in source.members if entry.name == member), None)
@@ -588,7 +598,7 @@ def _source_window(
         if navigation_only:
             return _render_fetch_outcome(
                 plain.url,
-                source_presentation.source_inventory(source, member=member),
+                lead + source_presentation.source_inventory(source, member=member),
                 plain.links,
                 method=ladder_adapter.LOCAL_NAVIGATION_METHOD,
                 local_file=plain.local_file,
@@ -599,7 +609,7 @@ def _source_window(
         return _format_fetch_error(str(error), method="local_selection")
     return _render_fetch_outcome(
         plain.url,
-        text,
+        lead + text,
         plain.links,
         method=ladder_adapter.LOCAL_SOURCE_METHOD,
         local_file=plain.local_file,
@@ -1078,6 +1088,9 @@ async def read_document(
     )
     if settled is not None:
         settled.local_file = held.local_file
+        lead = _archive_lead(url, ctx)
+        if lead and settled.status != "error" and lead not in settled.content_markdown:
+            settled.content_markdown = f"{lead}\n\n{settled.content_markdown}"
         return settled
     return await _remote_document(url, ask, ctx, started)
 

@@ -227,7 +227,10 @@ async def view_acquired_image(
             status="error",
         )
 
-    return await view_image_bytes(url, source, crop, state)
+    outcome = await view_image_bytes(url, source, crop, state)
+    if plain.archive_lead and outcome.status == "ok":
+        outcome.content_markdown = f"{plain.archive_lead}\n\n{outcome.content_markdown}"
+    return outcome
 
 
 async def view_image_bytes(
