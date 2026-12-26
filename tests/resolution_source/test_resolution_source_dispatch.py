@@ -4,12 +4,13 @@ and the provider-level marker lines each rung produces end to end."""
 from __future__ import annotations
 
 import asyncio
+import html
 import logging
 import re
 from datetime import UTC, datetime, timedelta
 
 from metaculus_bot.constants import RESOLUTION_SOURCE_URL_CONTEXT_ENABLED_ENV
-from metaculus_bot.research import impersonated_fetch, resolution_source
+from metaculus_bot.research import impersonated_fetch, page_digest, resolution_source
 from metaculus_bot.research.fetch_ladder import guard, rungs
 from metaculus_bot.research.fetch_ladder.context import LadderContext
 from metaculus_bot.research.fetch_ladder.ladder import _fetch_one
@@ -39,6 +40,7 @@ from tests.resolution_source_fakes import (
     paid_reader,
     refused_page_with_robots,
 )
+from tests.test_page_digest import PAGE, TAIL_TABLE, ScriptedLlm
 
 
 class TestEscalationLinesArePerRung:
@@ -428,6 +430,37 @@ class TestProviderLevelRungMarkers:
         counts = pop_provider_detail(q.id_of_question, "resolution_source")["counts"]
         assert counts["wayback_attempts"] == 1
         assert ROUTE_CAVEATS["wayback"] in section
+
+    async def test_a_long_archived_page_is_digested_and_served_through_the_provider(self, monkeypatch, caplog):
+        """A capture over the per-URL cap is digested, and its digest telemetry has to survive the
+        archive wrapper: a partial set makes the FETCH line raise, which loses every cited source
+        on the question (Mantic question 1086, 2026-12-25)."""
+        monkeypatch.setenv("RESOLUTION_SOURCE_ENABLED", "true")
+        monkeypatch.setattr(rungs, "_WAYBACK_TRIGGER_STATUSES", _WAYBACK_TRIGGER_STATUSES)
+        llm = ScriptedLlm(page_digest.PageDigestPassages(passages=[TAIL_TABLE]).model_dump_json())
+        monkeypatch.setattr(page_digest, "build_llm_with_openrouter_fallback", lambda **kwargs: llm)
+        now = datetime.now(UTC)
+        snapshot = _snapshot_url(_URL, captured=now - timedelta(days=2))
+        paragraphs = "".join(f"<p>{html.escape(paragraph)}</p>" for paragraph in PAGE.split("\n\n"))
+        body = f"<html><body><article>{paragraphs}</article></body></html>".encode()
+        session = FakeSession(
+            {
+                _URL: FakeResponse(403, body=b"denied", content_type="text/html"),
+                wayback_snapshot_url(_URL, now=now): FakeResponse(302, headers={"Location": snapshot}),
+                snapshot: FakeResponse(200, body=body, content_type="text/html"),
+            }
+        )
+        monkeypatch.setattr(guard, "_get_session", lambda: session)
+        q = _mock_question(resolution_criteria=f"Resolves per {_URL}")
+
+        with caplog.at_level(logging.INFO, logger="metaculus_bot.research.resolution_source"):
+            section = await resolution_source_provider(is_benchmarking=False)(q)
+
+        assert "Civilian unemployment rate | 4.2 | 4.3" in section
+        assert ROUTE_CAVEATS["wayback"] in section
+        (line,) = [m for m in caplog.messages if m.startswith("RESOLUTION_SOURCE_FETCH:")]
+        assert " route=wayback " in line
+        assert " digest_outcome=answered " in line
 
     async def test_a_withheld_capture_keeps_the_direct_fetchs_diagnostics_on_the_fetch_line(self, monkeypatch, caplog):
         """The Wayback withhold REPLACES the direct result on the FETCH line, and it used to carry
