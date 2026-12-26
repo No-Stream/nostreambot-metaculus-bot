@@ -21,6 +21,7 @@ async def test_wayback_snapshot_keeps_evidence_and_valid_marker(
         status="success",
         text=evidence,
         http_status=200,
+        content_type="text/html",
         passages_returned=2 if has_digest else None,
         passages_grounded=1 if has_digest else None,
         fallback_used=False if has_digest else None,
@@ -33,7 +34,7 @@ async def test_wayback_snapshot_keeps_evidence_and_valid_marker(
     result = await rungs._wayback_snapshot_result(
         None,
         url,
-        FetchResult(url=url, status="blocked", text="", http_status=403),
+        FetchResult(url=url, status="blocked", text="", http_status=403, content_type="text/html"),
         host_sems={},
         ctx=context.LadderContext(now=datetime(2026, 12, 25, 17, tzinfo=UTC)),
     )
