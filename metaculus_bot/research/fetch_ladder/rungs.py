@@ -859,6 +859,8 @@ async def _wayback_snapshot_result(
         passages_returned=snapshot.passages_returned,
         passages_grounded=snapshot.passages_grounded,
         fallback_used=snapshot.fallback_used,
+        digest_outcome=snapshot.digest_outcome,
+        digest_scope=snapshot.digest_scope,
     )
     _capture_wayback_read(
         ctx,
