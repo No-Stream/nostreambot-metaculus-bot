@@ -23,7 +23,6 @@ from metaculus_bot.llm_configs import MANTIC_DIRECT_OPUS_MODEL
 from metaculus_bot.llm_retry import invoke_with_transient_retry
 from metaculus_bot.research.agentic.types import LoopConfig
 
-
 logger = logging.getLogger(__name__)
 
 
