@@ -27,6 +27,7 @@ from metaculus_bot.research.fetch_ladder.policy import GAP_FILL_DOCUMENT_POLICY,
 from metaculus_bot.research.wayback import wayback_snapshot_url
 from tests.agentic_fakes import FakeLlm, loop_config, prior_call, response, tool_call
 from tests.resolution_source_fakes import FakeResponse, FakeSession, _snapshot_url
+from tests.test_document_text import build_text_pdf
 
 _XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 # Pinned in a past year, so a read that consults its own clock states a different age.
@@ -217,6 +218,25 @@ async def test_paging_an_archived_copy_never_falls_back_to_the_broken_live_file(
 
     assert _LEAD in replies["call0"]
     assert "Final total: 947 admissions." in replies["call1"]
+
+
+@pytest.mark.asyncio
+async def test_an_archived_pdf_one_question_cited_stays_labelled_for_the_next(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(agentic_tools, "GAP_FILL_DOCUMENT_POLICY", replace(GAP_FILL_DOCUMENT_POLICY, digest=None))
+    url = "https://health.example.gov/weekly.pdf"
+    pdf = build_text_pdf([["Hospital admissions reached 947 in the latest reporting week, the agency said."]])
+    session = _archive_only_session({url: (pdf, "application/pdf")})
+    await fetch_url(
+        url, policy=RESOLUTION_SOURCE_POLICY, ctx=LadderContext(query="admissions", session=session, now=_NOW)
+    )
+    ask = ("read_document", {"url": url, "ask": "hospital admissions latest reporting week"})
+
+    _, citing, _ = await _research(session, [ask], cited=[url])
+    _, later, _ = await _research(session, [ask])
+
+    for replies in (citing, later):
+        assert "947" in replies["call0"]
+        assert f"[Archived copy from the Wayback Machine, captured {_CAPTURED.date().isoformat()}" in replies["call0"]
 
 
 @pytest.mark.asyncio

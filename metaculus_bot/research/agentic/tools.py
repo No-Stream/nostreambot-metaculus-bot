@@ -98,7 +98,7 @@ from metaculus_bot.research.source_documents import (
     local_source_kind,
     parse_source,
 )
-from metaculus_bot.research.workspace import PythonWorkspace, workspace
+from metaculus_bot.research.workspace import ArchivedFile, PythonWorkspace, workspace
 
 logger = logging.getLogger(__name__)
 
@@ -706,7 +706,8 @@ async def _workspace_outcome(
         return None
     name = filename or ws.latest[url]
     path = ws.cwd / name
-    archive_lead = ws.archive_leads.get(name, "")
+    archived = ws.archived.get(name)
+    archive_lead = "" if archived is None else archived.lead
     content_type = ws.content_types[name].partition(";")[0].strip().lower()
     if name in ws.preview_errors:
         return ToolOutcome(
@@ -738,7 +739,7 @@ async def _workspace_outcome(
             outcome = await image_tools.view_image_bytes(url, image, None, image_state or ImageViewState())
         else:
             outcome = await _retained_page_outcome(
-                ws.sources[name],
+                ws.sources[name] if archived is None else archived.capture_url,
                 source,
                 content_type,
                 name,
@@ -1177,7 +1178,7 @@ def materialize_cached_file(url: str, workspace: PythonWorkspace, *, include_ima
     name = workspace.save(url, body, content_type or "")
     archived = run_cache.archived_read_for(url)
     if archived is not None and name is not None:
-        workspace.archive_leads[name] = archived.lead(datetime.now(UTC))
+        workspace.archived[name] = ArchivedFile(archived.lead(datetime.now(UTC)), archived.artifact.url)
         workspace.dates[name] = f"archived copy captured {archived.snapshot.captured_at.date().isoformat()}"
     return name
 
