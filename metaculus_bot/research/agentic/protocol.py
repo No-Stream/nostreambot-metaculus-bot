@@ -31,6 +31,7 @@ from metaculus_bot.research.agentic.loop_state import (
 from metaculus_bot.research.agentic.peer_transcript import shareable_text
 from metaculus_bot.research.agentic.tool_schemas import PRIVATE_FORECAST, _tool_schemas
 from metaculus_bot.research.agentic.types import LoopConfig, ProtocolCounters, ToolOutcome, ToolSpec
+from metaculus_bot.research.section_format import _demote_inner_headings
 from metaculus_bot.structured_output_schema import (
     _QUESTION_TYPE_TO_MODEL,
     BinaryStructured,
@@ -280,7 +281,7 @@ class SimpleProtocol:
         report = shareable_text(state.report or state.private_update_report_candidate)
         if report and not state.report:
             report = f"*Partial findings from an interrupted investigation.*\n\n{report}"
-        findings_markdown = f"## Agentic Research Findings\n\n{report}" if report else ""
+        findings_markdown = f"## Agentic Research Findings\n\n{_demote_inner_headings(report)}" if report else ""
         note = None
         if not (state.report and report) and t.steps:
             note = f"Research interrupted ({t.stop_reason}). No finished report."
