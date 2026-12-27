@@ -357,7 +357,7 @@ class TestUnreadableDocuments:
 
     def test_a_stray_reference_in_one_page_costs_only_that_page(self) -> None:
         data = build_text_pdf([["alpha alpha alpha"], ["beta beta beta"]])
-        damaged = data.replace(b"(beta beta beta) Tj", b"1 0 R              ", 1)
+        damaged = data.replace(b"(beta beta beta) Tj", b"1 0 R Tj           ", 1)
         assert len(damaged) == len(data), "same length, so /Length and the xref stay valid"
 
         assert _extract(damaged).pages == ("alpha alpha alpha", "")

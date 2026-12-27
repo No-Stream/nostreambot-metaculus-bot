@@ -50,7 +50,7 @@ from metaculus_bot.research.source_evidence import SourceExcerpt
 # ValueError x23, TypeError x12, NotImplementedError x6, KeyError x5, IndexError x3, and the
 # two Unicode errors under UnicodeError). Three more come from one damaged object in an otherwise
 # readable file, reproduced in 6.21.4 and 7.4.2: AttributeError (a catalog entry pointing at a
-# missing object), AssertionError (a bare reference in a content stream) and OverflowError (a
+# missing object), AssertionError (a reference where a page expects text) and OverflowError (a
 # font's character map listing codes past its declared width). The handful of bare `raise Exception` sites in
 # pypdf are deliberately NOT in here: those are pypdf bugs and swallowing one would hide a
 # real defect. Four of the five guarded blocks below wrap exactly one pypdf call with none
