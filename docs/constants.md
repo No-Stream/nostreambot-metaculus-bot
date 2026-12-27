@@ -1301,6 +1301,24 @@ JS-wall heuristic, consumed by `tools.py`.
 These bound one download, all retained inputs, scratch files and output, and the address
 space of one Python process. See [agentic research](agentic_gap_fill.md) for measurements.
 
+The file limit went from 64 to 512 MiB, and the inputs limit from 256 MiB to 1 GiB, on 2026-12-27.
+Many Mantic questions resolve on a count inside a bulk open-data file. On 7 of the 11 Mantic questions
+forecast from 2026-12-26 03:00 to 2026-12-27 00:10 UTC, the research report or forecast said the
+official file was over the 64 MiB limit, so it estimated the figure indirectly. Sizes the bot reported
+in the runs since 2026-12-23 include 87, 116, 141, 151, 175, 182, 285, 363, 408, 459 and 470 MB, all of
+which now fit. Files of 678 MB, 688 MB, 1 GB, 1.7 GB and 4.8 GB still do not.
+
+### RESEARCH_DOWNLOAD_TIMEOUT_S
+
+How long the research loop's `fetch` may spend on one file, against `RESOLUTION_SOURCE_HTTP_TIMEOUT`
+for every other request. Only a body that can be saved in the workspace gets it. A host that goes quiet
+is still dropped after `RESOLUTION_SOURCE_HTTP_TIMEOUT`, because that stays the connect and read limit.
+
+60 s is what the largest allowed file needs at 8.5 MiB/s. In the 12 runs since 2026-12-23 where the
+cited source's only loss was an unsupported file, that provider finished in 0.5 to 6.6 s. If each hit the
+64 MiB limit, the slowest ran at 9.7 MiB/s or better. The logs did not record the bytes, so treat that as
+an estimate. 60 s also leaves 30 s of the tool's 90 s for an archived copy when a small file fails.
+
 ## Financial Data Provider
 
 ### FINANCIAL_CLASSIFIER_MODEL, FINANCIAL_CLASSIFIER_TIMEOUT

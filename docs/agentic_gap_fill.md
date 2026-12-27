@@ -82,10 +82,17 @@ an aggregate. The workspace and the HTTP session are released when the last cont
 The Linux child requires Landlock ABI 3 and seccomp. It has a clean environment, read access
 to runtime libraries and its own inputs, no network or child processes, and write access to
 its work directory. The parent captures output and terminates timed out or cancelled work.
-Limits in `constants.py` allow 64 MiB per download, 256 MiB of inputs per question, 128 MiB
+Limits in `constants.py` allow 512 MiB per download, 1 GiB of inputs per question, 128 MiB
 of work and output, 2 GiB of virtual address space and 120 seconds per Python call. File size
 has a kernel limit. Aggregate work usage is checked periodically and at exit, so a burst
 across multiple files can temporarily exceed the allowance.
+
+A file whose declared size is over a limit is refused before it downloads, and the reply gives the
+size. A download gets 60 seconds while bytes keep arriving and 20 seconds of silence. If a file runs out
+of time past 40 MiB, the reply says how far it got. The archive and the paid reader are not tried, because
+neither can read a file that size. Python can stream a large ZIP member without unpacking it to disk: on a 4-core
+Linux host with Python limited to 2 GiB, counting 24 million rows in a 506 MiB ZIP (936 MiB
+unpacked) with the `csv` module took 25.5 seconds and 12 MiB of memory.
 
 Python calls sharing a directory run in order. Each execution allowance starts after the
 workspace lock is acquired. The question deadline also covers the wait. Local image reads
