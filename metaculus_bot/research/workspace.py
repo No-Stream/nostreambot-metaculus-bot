@@ -38,6 +38,7 @@ class PythonWorkspace:
     path: Path
     sources: dict[str, str] = field(default_factory=dict)
     max_result_chars: int = PYTHON_OUTPUT_LIMIT
+    max_file_bytes: int | None = None
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     latest: dict[str, str] = field(default_factory=dict)
     dates: dict[str, str] = field(default_factory=dict)
@@ -117,7 +118,8 @@ class PythonWorkspace:
         the archive or the paid reader raises its timeout instead, so the ladder can still try those.
         """
         self.failures.pop(url, None)
-        file_limit = RESEARCH_FILE_BYTES if max_bytes is None else min(max_bytes, RESEARCH_FILE_BYTES)
+        limits = (RESEARCH_FILE_BYTES, max_bytes, self.max_file_bytes)
+        file_limit = min(limit for limit in limits if limit is not None)
         declared = int(resp.headers.get("Content-Length") or 0)
         if refusal := self._size_refusal(declared, file_limit):
             self.failures[url] = f"The file is {declared} bytes. {refusal}"

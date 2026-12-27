@@ -1310,7 +1310,8 @@ which now fit. Files of 678 MB, 688 MB, 1 GB, 1.7 GB and 4.8 GB still do not.
 
 `RESEARCH_PAGE_FILE_BYTES` keeps the old 64 MiB for the cited-source provider and `read_document`. Their
 walls are 45 s and 25 s, so a larger file would spend the time the question's other pages need and still
-not finish. The loop's `fetch` can download the file afterwards.
+not finish. The loop's `fetch` can download the file afterwards. `live-run` backtests keep it for every
+download, because their leak gate reads each saved text file whole on the event loop.
 
 ### RESEARCH_DOWNLOAD_TIMEOUT_S
 

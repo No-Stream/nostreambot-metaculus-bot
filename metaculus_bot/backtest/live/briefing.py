@@ -12,7 +12,7 @@ from typing import Any
 from forecasting_tools.data_models.questions import MetaculusQuestion
 
 from metaculus_bot.backtest.live.leak_gate import LeakGate
-from metaculus_bot.constants import RESEARCH_PROTOCOL_BENCH_NOWCAST_QIDS
+from metaculus_bot.constants import RESEARCH_PAGE_FILE_BYTES, RESEARCH_PROTOCOL_BENCH_NOWCAST_QIDS
 from metaculus_bot.research.image_assets import ImageView
 from metaculus_bot.research.section_format import PROVIDER_SECTION_HEADERS
 from metaculus_bot.research.workspace import PythonWorkspace
@@ -171,7 +171,8 @@ def arm_workspace(
     temp = TemporaryDirectory()
     path = Path(temp.name) / "workspace"
     shutil.copytree(snapshot.workspace_dir, path)
-    workspace = PythonWorkspace(path, **deepcopy(snapshot.workspace_state))
+    # The leak gate reads every saved text file whole, on the event loop, so a bulk file would stall the run.
+    workspace = PythonWorkspace(path, **deepcopy(snapshot.workspace_state), max_file_bytes=RESEARCH_PAGE_FILE_BYTES)
     if gate:
         _gate_workspace_files(workspace, gate, "session")
     return temp, workspace
