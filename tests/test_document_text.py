@@ -22,7 +22,7 @@ from typing import cast
 import pytest
 from pypdf import PdfReader, PdfWriter, get_configuration
 from pypdf.errors import PdfReadError
-from pypdf.generic import Destination, Fit, NameObject, NullObject, StreamObject
+from pypdf.generic import Destination, Fit, IndirectObject, NameObject, NullObject, StreamObject
 
 from metaculus_bot.constants import DOCUMENT_DIGEST_WINDOW_CHARS
 from metaculus_bot.research import document_text
@@ -143,7 +143,7 @@ def _with_outline(data: bytes, entries: list[tuple[str, int, bool]]) -> bytes:
     writer = PdfWriter(clone_from=io.BytesIO(data))
     parent = None
     for title, page_index, nested in entries:
-        added = writer.add_outline_item(title, page_index, parent=parent if nested else None)
+        added = writer.add_outline_item(title=title, page_number=page_index, parent=parent if nested else None)
         if not nested:
             parent = added
     buffer = io.BytesIO()
@@ -345,7 +345,8 @@ class TestUnreadableDocuments:
             b"1 begincodespacerange\n<00> <FF>\nendcodespacerange\n"
             b"1 beginbfrange\n<00> <FF> [ " + b"<0041> " * 300 + b"]\nendbfrange"
         )
-        writer.pages[0]["/Resources"]["/Font"]["/F1"][NameObject("/ToUnicode")] = writer._add_object(character_map)
+        font = writer.pages[0].get_inherited("/Resources")["/Font"]["/F1"]
+        font[NameObject("/ToUnicode")] = writer._add_object(character_map)
         out = io.BytesIO()
         writer.write(out)
 
@@ -353,6 +354,26 @@ class TestUnreadableDocuments:
 
         assert result.unreadable_reason == ""
         assert result.pages == ("",)
+
+    def test_a_stray_reference_in_one_page_costs_only_that_page(self) -> None:
+        data = build_text_pdf([["alpha alpha alpha"], ["beta beta beta"]])
+        damaged = data.replace(b"(beta beta beta) Tj", b"1 0 R              ", 1)
+        assert len(damaged) == len(data), "same length, so /Length and the xref stay valid"
+
+        assert _extract(damaged).pages == ("alpha alpha alpha", "")
+
+    def test_a_missing_destination_table_costs_only_the_outline(self) -> None:
+        """A truncated or badly edited file can point at objects it no longer has."""
+        data = _with_outline(build_text_pdf([["alpha alpha alpha"]]), [("Chapter One", 0, False)])
+        writer = PdfWriter(clone_from=io.BytesIO(data))
+        writer.root_object[NameObject("/Dests")] = IndirectObject(9999, 0, writer)
+        out = io.BytesIO()
+        writer.write(out)
+
+        result = _extract(out.getvalue())
+
+        assert result.pages == ("alpha alpha alpha",)
+        assert result.outline == ()
 
 
 class TestDecodedStreamCap:
