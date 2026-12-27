@@ -212,7 +212,7 @@ def _get_session() -> aiohttp.ClientSession:
 
 
 def _sem_for_host(host_sems: dict[str, asyncio.Semaphore], url: str) -> asyncio.Semaphore:
-    """Get-or-create the ``Semaphore(1)`` for ``url``'s netloc.
+    """Get-or-create the semaphore for ``url``'s netloc.
 
     Every task in one :func:`fetch_resolution_sources` run shares the same
     ``host_sems`` map, so every request to a given host — original URL or

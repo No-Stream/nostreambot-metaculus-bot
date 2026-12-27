@@ -390,7 +390,7 @@ async def fetch_impersonated(
 ) -> ImpersonatedResponse:
     """GET ``url`` with a Chrome fingerprint, following redirects by hand under the SSRF guard.
 
-    ``host_sems`` is the caller's own netloc-to-``Semaphore(1)`` map (Tier-1's process-wide
+    ``host_sems`` is the caller's own netloc-to-semaphore map (Tier-1's process-wide
     ``http_fetch.host_semaphores()``, gap-fill v2's module global), taken as the MAP because
     redirect hops may land on other hosts and each hop must contend on ITS host's gate.
     ``deadline_monotonic_s`` is the instant the whole call must be done by and

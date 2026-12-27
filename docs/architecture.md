@@ -1139,9 +1139,9 @@ sequential archive fetches inside a wall that discards work already done when it
 `browser_escalation_gate` is the `Semaphore(1)` that serializes one question's
 derived-feed-then-browser escalations on a host; why it is held across the pair is under "Why the
 rungs sit in this order" above. It is per question rather than loop-wide on purpose: the
-cross-question shape still serializes on the loop-wide host gate exactly as before, and a loop-wide
-gate here would be one more unbounded process-global acquire in front of a wall that discards
-finished work (backlog task-14 "The 45 s resolution-source wall discards pages that already succeeded", the operator's call).
+cited-source provider's questions still serialize on its loop-wide host gate, the research loop's may
+run two browsers on one host at once, and a loop-wide gate here would be one more unbounded
+process-global acquire in front of a wall that discards finished work (backlog task-14 "The 45 s resolution-source wall discards pages that already succeeded", the operator's call).
 
 Two module-level tables in `context.py` are derived from each other rather than spelled twice.
 `_RUNG_WALL_SKIP_PHRASE` maps each route to the human phrase its wall-budget skip logs, so the one

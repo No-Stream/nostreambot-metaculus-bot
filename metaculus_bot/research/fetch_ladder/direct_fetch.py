@@ -109,7 +109,7 @@ async def _fetch_direct(
     before following a redirect. A cited PDF's parse is the one thing deliberately outside
     the hold — it comes back as a ``_PendingDocument`` and is parsed after the semaphore is
     released, because the gate is loop-wide and the parse is seconds of CPU. Keying per hop
-    — not on the original URL's host — preserves one-request-per-host when chains from
+    — not on the original URL's host — keeps to the host's limit when chains from
     different initial hosts converge on the same final host; the strict per-hop
     acquire/release pairing means an A→B→A chain never re-acquires a semaphore it still
     holds (asyncio semaphores are not reentrant).

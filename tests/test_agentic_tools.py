@@ -30,6 +30,7 @@ from metaculus_bot.constants import (
     GAP_FILL_V2_READER_HTTP_ATTEMPTS,
     GAP_FILL_V2_READER_MODEL,
     GAP_FILL_V2_READER_THINKING_LEVEL,
+    GAP_FILL_V2_REQUESTS_PER_HOST,
     RESOLUTION_SOURCE_HTTP_TIMEOUT,
     RESOLUTION_SOURCE_IMPERSONATE_ENABLED_ENV,
     RESOLUTION_SOURCE_IMPERSONATE_MIN_BUDGET_S,
@@ -936,9 +937,11 @@ async def test_fetch_direct_blocks_redirect_to_metaculus(monkeypatch: pytest.Mon
 
 
 @pytest.mark.asyncio
-async def test_same_host_plain_and_rendered_fetches_serialize(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Plan §5 politeness: a direct and a rendered fetch to the same host must
-    contend on the same per-host Semaphore(1) and never run concurrently."""
+async def test_plain_and_rendered_fetches_share_the_host_gate(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A direct and a rendered fetch to one host contend on the same gate, so a full gate parks the browser."""
+    gate = http_fetch.semaphore_for_host("https://example.com/", agentic_tools._FETCH_HOST_SEMAPHORES)
+    for _ in range(GAP_FILL_V2_REQUESTS_PER_HOST - 1):
+        await gate.acquire()
     events: list[str] = []
     release_plain = asyncio.Event()
     plain_reading = asyncio.Event()
@@ -976,7 +979,8 @@ async def test_same_host_plain_and_rendered_fetches_serialize(monkeypatch: pytes
 
     plain_task = asyncio.create_task(_fetch_direct_only("https://example.com/plain-page"))
     await asyncio.wait_for(plain_reading.wait(), timeout=1.0)
-    assert events == ["plain_read_started"]  # the direct fetch holds the example.com gate
+    assert events == ["plain_read_started"]
+    assert gate.locked()  # the direct fetch took the last place
 
     rendered_url = "https://example.com/rendered-page"
     rendered_task = asyncio.create_task(

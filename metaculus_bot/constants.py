@@ -594,6 +594,8 @@ GAP_FILL_V2_DRIVER_MODEL = GAP_FILL_V2_DEFAULT_CONFIG.model
 GAP_FILL_V2_DRIVER_EFFORT = GAP_FILL_V2_DEFAULT_CONFIG.effort
 GAP_FILL_V2_MAX_TOOL_CALLS = GAP_FILL_V2_DEFAULT_CONFIG.max_tool_calls
 GAP_FILL_V2_WALL_DEADLINE = GAP_FILL_V2_DEFAULT_CONFIG.wall_deadline_s
+# Requests the loop may have open at one site. Receipt: docs/constants.md "GAP_FILL_V2_REQUESTS_PER_HOST".
+GAP_FILL_V2_REQUESTS_PER_HOST: int = 2
 GAP_FILL_V2_READER_MODEL: str = os.getenv("GAP_FILL_V2_READER_MODEL") or GEMINI_SEARCH_DEFAULT_MODEL
 # Reserve the last part of the research window for writing the report.
 GAP_FILL_V2_CONCLUDE_THRESHOLD: float = _float_env("GAP_FILL_V2_CONCLUDE_THRESHOLD", 90.0)
