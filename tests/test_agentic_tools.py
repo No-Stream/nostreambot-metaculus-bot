@@ -30,6 +30,7 @@ from metaculus_bot.constants import (
     GAP_FILL_V2_READER_HTTP_ATTEMPTS,
     GAP_FILL_V2_READER_MODEL,
     GAP_FILL_V2_READER_THINKING_LEVEL,
+    GAP_FILL_V2_REQUESTS_PER_HOST,
     RESOLUTION_SOURCE_HTTP_TIMEOUT,
     RESOLUTION_SOURCE_IMPERSONATE_ENABLED_ENV,
     RESOLUTION_SOURCE_IMPERSONATE_MIN_BUDGET_S,
@@ -939,7 +940,8 @@ async def test_fetch_direct_blocks_redirect_to_metaculus(monkeypatch: pytest.Mon
 async def test_plain_and_rendered_fetches_share_the_host_gate(monkeypatch: pytest.MonkeyPatch) -> None:
     """A direct and a rendered fetch to one host contend on the same gate, so a full gate parks the browser."""
     gate = http_fetch.semaphore_for_host("https://example.com/", agentic_tools._FETCH_HOST_SEMAPHORES)
-    await gate.acquire()
+    for _ in range(GAP_FILL_V2_REQUESTS_PER_HOST - 1):
+        await gate.acquire()
     events: list[str] = []
     release_plain = asyncio.Event()
     plain_reading = asyncio.Event()

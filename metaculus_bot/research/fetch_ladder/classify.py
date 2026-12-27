@@ -628,7 +628,7 @@ async def _finish_document(pending: _PendingDocument, ctx: context.LadderContext
     """Parse a held PDF and serve what the caller's verdict makes of it, holding no gate.
 
     Runs after :func:`_fetch_one_hop` has left both the ``session.get`` context and the per-host
-    gate, which is the whole point: holding a loop-wide ``Semaphore(1)`` for a host through a
+    gate, which is the whole point: holding a loop-wide gate for a host through a
     seconds-long parse stalls every other concurrent question's fetch of that host (see
     :class:`_PendingDocument`). It contends instead for :func:`http_fetch.pdf_parse_semaphore`,
     the 2-slot gate shared with the gap-fill v2 document ladder, on a bounded wait that degrades

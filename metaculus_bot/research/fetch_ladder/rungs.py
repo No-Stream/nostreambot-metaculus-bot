@@ -477,7 +477,7 @@ async def _rendered_rung(
 
     Runs from the escalation ladder, outside the aiohttp response context, so no response is
     held open across a 12-35 s render. It does NOT run outside the per-host gate: the transport
-    re-acquires the same loop-wide ``Semaphore(1)`` for the URL's host and holds it across the
+    re-acquires the same loop-wide gate for the URL's host and holds it across the
     launch-cap queue, the launch, the navigation, the settle and the teardown, because Chromium
     dials that host itself. Both acquires are unbounded by design (backlog task-14 "The 45 s resolution-source wall discards pages that already succeeded"), which is
     why the transport recomputes the navigation budget only once both are held.

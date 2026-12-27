@@ -1270,10 +1270,12 @@ www.contrataciones.gov.py, and web.archive.org in three). In run 51944713072 two
 the queue with 2.7 s and 0 s of their 90 s left. The log line for a tool timeout doesn't name the URL, so the
 match for each single call is inferred.
 
-2 is the smallest number that covers what was seen. Nine of the 10 questions lost at most two calls: 90 s of
-reads plus two more at 20 s is 130 s of work, or 65 s with two at a time. Question 1097 lost nine across
-several turns and may still lose some. Two at once has not been tried against these sites, and one that is
-overloaded may answer both more slowly.
+With one place, about four 20 s reads of a site finish inside a call's 90 s. With two, about eight do. Nine
+of the 10 questions lost at most two calls, so two places cover them unless questions running together queue
+at the same site, or the reads are archive pages, which take two requests each. Question 1097 lost nine
+across several turns and may still lose some. Two at once has not been tried against these sites. An
+overloaded one may answer both more slowly or refuse the second, so compare `http=429` on the loop's fetch
+lines after the merge.
 
 The cited-source provider keeps one request per host.
 
