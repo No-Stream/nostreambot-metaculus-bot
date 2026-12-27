@@ -48,7 +48,8 @@ from metaculus_bot.research.source_evidence import SourceExcerpt
 # sits outside it, and the parser also raises plain stdlib types from inside the same paths
 # (counted in pypdf 6.16.2 across _reader / _page / _doc_common / generic / _utils / filters:
 # ValueError x23, TypeError x12, NotImplementedError x6, KeyError x5, IndexError x3, and the
-# two Unicode errors under UnicodeError). The handful of bare `raise Exception` sites in
+# two Unicode errors under UnicodeError; the OverflowError was met in 7.4.2, from a font's
+# character map listing codes past its declared width). The handful of bare `raise Exception` sites in
 # pypdf are deliberately NOT in here: those are pypdf bugs and swallowing one would hide a
 # real defect. Four of the five guarded blocks below wrap exactly one pypdf call with none
 # of this module's own logic inside it, so a KeyError from our code still crashes the way it
@@ -67,6 +68,7 @@ _PDF_ERRORS: tuple[type[Exception], ...] = (
     KeyError,
     IndexError,
     NotImplementedError,
+    OverflowError,
     UnicodeError,
 )
 

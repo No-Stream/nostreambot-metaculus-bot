@@ -22,7 +22,7 @@ from typing import cast
 import pytest
 from pypdf import PdfReader, PdfWriter, get_configuration
 from pypdf.errors import PdfReadError
-from pypdf.generic import Destination, Fit, NullObject
+from pypdf.generic import Destination, Fit, NameObject, NullObject, StreamObject
 
 from metaculus_bot.constants import DOCUMENT_DIGEST_WINDOW_CHARS
 from metaculus_bot.research import document_text
@@ -336,6 +336,23 @@ class TestUnreadableDocuments:
         assert result.pages == ("alpha alpha alpha", "")
         assert result.pages_read == 2
         assert result.page_count == 2
+
+    def test_a_font_map_with_codes_past_its_width_costs_only_its_page(self) -> None:
+        """The map declares one-byte codes and lists 300 of them, which pypdf raises an OverflowError on."""
+        writer = PdfWriter(clone_from=io.BytesIO(build_text_pdf([["alpha alpha alpha"]])))
+        character_map = StreamObject()
+        character_map.set_data(
+            b"1 begincodespacerange\n<00> <FF>\nendcodespacerange\n"
+            b"1 beginbfrange\n<00> <FF> [ " + b"<0041> " * 300 + b"]\nendbfrange"
+        )
+        writer.pages[0]["/Resources"]["/Font"]["/F1"][NameObject("/ToUnicode")] = writer._add_object(character_map)
+        out = io.BytesIO()
+        writer.write(out)
+
+        result = _extract(out.getvalue())
+
+        assert result.unreadable_reason == ""
+        assert result.pages == ("",)
 
 
 class TestDecodedStreamCap:
