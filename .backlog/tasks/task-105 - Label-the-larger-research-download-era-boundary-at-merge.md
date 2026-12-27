@@ -19,6 +19,12 @@ The branch raise-research-download-limit lets the research loop read official da
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 eras.py and docs/performance_analysis.md carry the new boundary, with the merge SHA and committer timestamp
+- [x] #1 eras.py and docs/performance_analysis.md carry the new boundary, with the merge SHA and committer timestamp
 - [ ] #2 On the first live batches, read the "file not saved" lines, "Tool timed out" fetches and CLOSE_MARGIN to see how often a file still does not fit, and whether longer downloads crowd out other research
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Labelled in eras.py as larger_research_reads at 228c1c2, committer 2026-12-27T02:47:59Z. One era also covers PR #110 (1195b19, two requests per site) and PR #111 (9e3c5cc, pypdf 7.4.2). For criterion #2, compare `http=429` on the loop's fetch lines too: 46 of 2203 from 2026-12-23 to 2026-12-27, before the merge.
+<!-- SECTION:NOTES:END -->
