@@ -101,15 +101,15 @@ class PythonWorkspace:
         self.failures.pop(url, None)
         return name
 
-    def _size_refusal(self, size: int, *, reserved: int = 0) -> str | None:
+    def _size_refusal(self, size: int, max_bytes: int, *, reserved: int = 0) -> str | None:
         """Why a file of ``size`` bytes cannot be kept; ``reserved`` of them are already charged."""
-        if size > RESEARCH_FILE_BYTES:
-            return f"Download exceeded the file limit of {RESEARCH_FILE_BYTES} bytes."
+        if size > max_bytes:
+            return f"Download exceeded the file limit of {max_bytes} bytes."
         if self.used - reserved + size > RESEARCH_INPUT_BYTES:
             return f"Download exceeded the workspace limit of {RESEARCH_INPUT_BYTES} bytes."
         return None
 
-    async def stage(self, resp: Any, url: str) -> Path | None:
+    async def stage(self, resp: Any, url: str, *, max_bytes: int | None = None) -> Path | None:
         """Reserve streamed bytes until the caller publishes or discards them.
 
         None means the file was refused and ``failures`` says why: too big, by the server's own
@@ -117,8 +117,9 @@ class PythonWorkspace:
         the archive or the paid reader raises its timeout instead, so the ladder can still try those.
         """
         self.failures.pop(url, None)
+        file_limit = RESEARCH_FILE_BYTES if max_bytes is None else min(max_bytes, RESEARCH_FILE_BYTES)
         declared = int(resp.headers.get("Content-Length") or 0)
-        if refusal := self._size_refusal(declared):
+        if refusal := self._size_refusal(declared, file_limit):
             self.failures[url] = f"The file is {declared} bytes. {refusal}"
             return None
         with NamedTemporaryFile(dir=self.path, delete=False) as stream:
@@ -127,7 +128,7 @@ class PythonWorkspace:
             complete = False
             try:
                 async for chunk in resp.content.iter_chunked(LOCAL_SOURCE_READ_CHUNK_BYTES):
-                    if refusal := self._size_refusal(reserved + len(chunk), reserved=reserved):
+                    if refusal := self._size_refusal(reserved + len(chunk), file_limit, reserved=reserved):
                         self.failures[url] = refusal
                         return None
                     reserved += len(chunk)
@@ -139,8 +140,7 @@ class PythonWorkspace:
             except TimeoutError:
                 if reserved <= DOCUMENT_TEXT_PDF_MAX_BYTES:
                     raise
-                of_declared = f" of {declared}" if declared else ""
-                self.failures[url] = f"Download ran out of time after {reserved}{of_declared} bytes. No file saved."
+                self.failures[url] = f"Download ran out of time after {reserved} bytes. No file saved."
                 return None
             finally:
                 if not complete:

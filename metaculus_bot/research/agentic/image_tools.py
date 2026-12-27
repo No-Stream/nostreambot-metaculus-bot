@@ -7,7 +7,11 @@ import json
 from collections.abc import Awaitable, Callable
 from typing import NotRequired, TypedDict
 
-from metaculus_bot.constants import GAP_FILL_IMAGE_MAX_PER_CALL, GAP_FILL_IMAGE_MAX_VIEWS, RESEARCH_FILE_BYTES
+from metaculus_bot.constants import (
+    GAP_FILL_IMAGE_MAX_PER_CALL,
+    GAP_FILL_IMAGE_MAX_VIEWS,
+    RESOLUTION_SOURCE_MAX_RESPONSE_BYTES,
+)
 from metaculus_bot.research.agentic.dispatch import _run_tool_handler
 from metaculus_bot.research.agentic.fetch_outcomes import PlainFetchResult
 from metaculus_bot.research.agentic.types import ToolOutcome
@@ -163,7 +167,7 @@ async def view_image(
             if (
                 not path.is_relative_to(workspace_path)
                 or not path.is_file()
-                or path.stat().st_size > RESEARCH_FILE_BYTES
+                or path.stat().st_size > RESOLUTION_SOURCE_MAX_RESPONSE_BYTES
             ):
                 return ToolOutcome(
                     content_markdown="Choose an existing image in the question directory.", status="error"
@@ -191,7 +195,7 @@ async def view_saved_image(
     if (
         name not in ws.sources
         or not path.is_relative_to(ws.path.resolve())
-        or path.stat().st_size > RESEARCH_FILE_BYTES
+        or path.stat().st_size > RESOLUTION_SOURCE_MAX_RESPONSE_BYTES
     ):
         return ToolOutcome(content_markdown="Choose a saved image in the question directory.", status="error")
     body = await asyncio.to_thread(path.read_bytes)

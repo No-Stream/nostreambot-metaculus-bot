@@ -27,7 +27,7 @@ logger = logging.getLogger(__name__)
 async def _fetch_one_hop(
     session: Any, current_url: str, host_sems: dict[str, asyncio.Semaphore], ctx: context.LadderContext
 ) -> FetchResult | str:
-    """ONE GET against ``current_url`` under its host semaphore: terminal result or next URL.
+    """ONE GET against ``current_url`` in its host's turn: terminal result or next URL.
 
     The request's timeout is the REMAINING wall budget rather than the session's flat
     ``RESOLUTION_SOURCE_HTTP_TIMEOUT`` (or, for the loop's own ``fetch``, the longer
@@ -55,7 +55,7 @@ async def _fetch_one_hop(
     unmeasured restructure (the retired design log (git history) carries the entry); the meta-refresh hop that follows
     the classification needs the decoded text inside this loop either way.
     """
-    async with guard._sem_for_host(host_sems, current_url):
+    async with guard.host_turn(host_sems, current_url):
         # A body that can be saved as a file gets longer to finish, but a silent host never does.
         request_limit_s = ctx.policy.download_timeout_s if ctx.retain_source else RESOLUTION_SOURCE_HTTP_TIMEOUT
         hop_timeout_s = min(request_limit_s, max(ctx.rung_budget_s(), RESOLUTION_SOURCE_MIN_HOP_TIMEOUT_S))

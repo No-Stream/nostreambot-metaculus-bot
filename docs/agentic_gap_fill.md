@@ -82,7 +82,7 @@ an aggregate. The workspace and the HTTP session are released when the last cont
 The Linux child requires Landlock ABI 3 and seccomp. It has a clean environment, read access
 to runtime libraries and its own inputs, no network or child processes, and write access to
 its work directory. The parent captures output and terminates timed out or cancelled work.
-Limits in `constants.py` allow 512 MiB per download, 1 GiB of inputs per question, 128 MiB
+Limits in `constants.py` allow 512 MiB per `fetch` download, 1 GiB of inputs per question, 128 MiB
 of work and output, 2 GiB of virtual address space and 120 seconds per Python call. File size
 has a kernel limit. Aggregate work usage is checked periodically and at exit, so a burst
 across multiple files can temporarily exceed the allowance.

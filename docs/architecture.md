@@ -815,7 +815,7 @@ There are three gap-fill presets rather than one, because the loop runs the ladd
 acquisition ladder (25 s, and no archive rung: it sits in front of the paid reader and an archived
 copy is not what a document read was asked for), and `GAP_FILL_DIRECT_POLICY` is one direct fetch
 with no rungs at all, for the robots.txt pre-check, whose whole point is the body a floor or a rung
-would replace. The three differ only in `total_wall_s`, `download_timeout_s` and `rungs_enabled`.
+would replace. The three differ only in `total_wall_s`, the two download limits and `rungs_enabled`.
 
 | Knob | Resolution-source preset | Gap-fill preset |
 |---|---|---|
@@ -823,6 +823,7 @@ would replace. The three differ only in `total_wall_s`, `download_timeout_s` and
 | `rungs_enabled` | all five escalation rungs | `impersonate` / `rendered` / `wayback` for `fetch`, minus `wayback` for the document ladder |
 | `total_wall_s`, `rung_wall_margin_s` | 45 s less a 2 s margin, the provider's own wall | 90 s for the `fetch` tool, 25 s for the document ladder, no margin |
 | `download_timeout_s` | one plain request's timeout | 60 s for the `fetch` tool, so a bulk file can finish; one plain request's timeout for the document ladder |
+| `download_max_bytes` | 64 MiB | 512 MiB for the `fetch` tool; 64 MiB for the document ladder |
 | `per_url_max_chars` | 6,000 per URL, applied at presentation | None: the loop windows a page at presentation instead |
 | `wayback_max_age_days` | 30 days, past which a capture is withheld | None: the capture date is surfaced and the driver judges |
 | `wayback_extra_trigger_statuses` | empty | `unsupported_type`: the loop also substitutes for a body it could not read at all |

@@ -18,10 +18,12 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 
+from metaculus_bot.constants import RESEARCH_PAGE_FILE_BYTES
 from metaculus_bot.research import workspace
 from metaculus_bot.research.agentic import tools
 from metaculus_bot.research.agentic.python_tool import run_python
 from metaculus_bot.research.fetch_ladder import direct_fetch, guard, run_cache, rungs
+from metaculus_bot.research.fetch_ladder.context import LadderContext
 from metaculus_bot.research.fetch_ladder.policy import GAP_FILL_FETCH_POLICY
 
 _IDLE_LIMIT_S = 1.0
@@ -34,6 +36,7 @@ class _FileHost:
 
     def __init__(self) -> None:
         self.release = asyncio.Event()
+        self.steady_started = asyncio.Event()
 
     async def _start(self, request: web.Request, *, size: int | None = None) -> web.StreamResponse:
         response = web.StreamResponse(headers={"Content-Type": "text/csv"})
@@ -45,6 +48,7 @@ class _FileHost:
         """Slower overall than the idle limit, though never quiet for anything like that long."""
         response = await self._start(request)
         await response.write(b"year,value\n")
+        self.steady_started.set()
         for _ in range(_CHUNKS):
             await asyncio.sleep(0.1)
             await response.write(b"2026,7\n" * _ROWS_PER_CHUNK)
@@ -58,17 +62,24 @@ class _FileHost:
         return response
 
     async def huge(self, request: web.Request) -> web.StreamResponse:
-        """Declares more than the file limit and sends nothing."""
-        response = await self._start(request, size=5_000_000)
+        """Declares the size it is asked to and sends nothing."""
+        response = await self._start(request, size=int(request.query["size"]))
         await self.release.wait()
         return response
 
+    async def small(self, request: web.Request) -> web.Response:
+        return web.Response(text="year,value\n2026,7\n", content_type="text/csv")
+
 
 @pytest.fixture
-async def base_url(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[str]:
-    host = _FileHost()
+def host() -> _FileHost:
+    return _FileHost()
+
+
+@pytest.fixture
+async def base_url(host: _FileHost, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[str]:
     app = web.Application()
-    for name in ("steady", "stalled", "huge"):
+    for name in ("steady", "stalled", "huge", "small"):
         app.router.add_get(f"/{name}.csv", getattr(host, name))
     monkeypatch.setattr(guard, "is_public_http_url", AsyncMock(return_value=True))
     monkeypatch.setattr(direct_fetch, "RESOLUTION_SOURCE_HTTP_TIMEOUT", _IDLE_LIMIT_S)
@@ -107,13 +118,40 @@ async def test_a_slow_file_that_keeps_arriving_is_saved_and_counted_in_python(ba
     assert int(counted.content_markdown) == _CHUNKS * _ROWS_PER_CHUNK
 
 
+async def test_a_slow_file_does_not_hold_up_the_next_request_to_its_host(
+    base_url: str, host: _FileHost, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(guard, "RESOLUTION_SOURCE_HTTP_TIMEOUT", 0.1)
+
+    async with _question_workspace(tmp_path):
+        slow = asyncio.create_task(tools.fetch(f"{base_url}steady.csv", ctx=tools.question_ladder_context()))
+        await host.steady_started.wait()
+        small = await tools.fetch(f"{base_url}small.csv", ctx=tools.question_ladder_context())
+        slow_was_running = not slow.done()
+        finished = await slow
+
+    assert small.status == "ok", small
+    assert slow_was_running
+    assert finished.status == "ok", finished
+
+
+async def test_a_cited_source_leaves_a_bulk_file_to_the_research_loop(base_url: str, tmp_path: Path) -> None:
+    """The cited-source provider shares one short wall between a question's pages."""
+    size = RESEARCH_PAGE_FILE_BYTES + 1
+    async with _question_workspace(tmp_path), guard._get_session() as session:
+        refused = await direct_fetch._fetch_direct(session, f"{base_url}huge.csv?size={size}", {}, LadderContext())
+
+    assert refused.local_read_refused
+    assert str(size) in (refused.download_error or "")
+
+
 async def test_a_file_declared_over_the_limit_is_refused_with_its_size_before_it_downloads(
     base_url: str, tmp_path: Path, archive: AsyncMock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(workspace, "RESEARCH_FILE_BYTES", 1_000_000)
 
     async with _question_workspace(tmp_path) as ws:
-        refused = await tools.fetch(f"{base_url}huge.csv", ctx=tools.question_ladder_context())
+        refused = await tools.fetch(f"{base_url}huge.csv?size=5000000", ctx=tools.question_ladder_context())
 
     assert refused.status == "error"
     assert "5000000" in refused.content_markdown
