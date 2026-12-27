@@ -48,7 +48,10 @@ from metaculus_bot.research.source_evidence import SourceExcerpt
 # sits outside it, and the parser also raises plain stdlib types from inside the same paths
 # (counted in pypdf 6.16.2 across _reader / _page / _doc_common / generic / _utils / filters:
 # ValueError x23, TypeError x12, NotImplementedError x6, KeyError x5, IndexError x3, and the
-# two Unicode errors under UnicodeError). The handful of bare `raise Exception` sites in
+# two Unicode errors under UnicodeError). Three more come from one damaged object in an otherwise
+# readable file, reproduced in 6.21.4 and 7.4.2: AttributeError (a catalog entry pointing at a
+# missing object), AssertionError (a reference where a page expects text) and OverflowError (a
+# font's character map listing codes past its declared width). The handful of bare `raise Exception` sites in
 # pypdf are deliberately NOT in here: those are pypdf bugs and swallowing one would hide a
 # real defect. Four of the five guarded blocks below wrap exactly one pypdf call with none
 # of this module's own logic inside it, so a KeyError from our code still crashes the way it
@@ -64,9 +67,12 @@ _PDF_ERRORS: tuple[type[Exception], ...] = (
     DependencyError,
     ValueError,
     TypeError,
+    AssertionError,
+    AttributeError,
     KeyError,
     IndexError,
     NotImplementedError,
+    OverflowError,
     UnicodeError,
 )
 
@@ -92,6 +98,8 @@ PDF_MAX_DECODED_STREAM_BYTES = 8_000_000
 
 _PDF_CONFIGURATION = Configuration(
     array_based_stream_maximum_output_length=PDF_MAX_DECODED_STREAM_BYTES,
+    ascii85_maximum_output_length=PDF_MAX_DECODED_STREAM_BYTES,
+    brotli_maximum_output_length=PDF_MAX_DECODED_STREAM_BYTES,
     lzw_maximum_output_length=PDF_MAX_DECODED_STREAM_BYTES,
     run_length_maximum_output_length=PDF_MAX_DECODED_STREAM_BYTES,
     zlib_maximum_output_length=PDF_MAX_DECODED_STREAM_BYTES,
@@ -600,7 +608,7 @@ def _read_outline(reader: PdfReader) -> tuple[tuple[str, int], ...]:
 
 # Counts entries APPENDED, so a nested list or an untitled Destination is popped without
 # incrementing it. That makes this a cap on what the walk can hand the digest, and not a cap on
-# how much of pypdf's tree the walk visits; pypdf's own OUTLINE_MAX_ENTRIES = 100_000 is the only
+# how much of pypdf's tree the walk visits; pypdf's own outline_maximum_entries = 100_000 is the only
 # bound on the visit itself. Recorded in the retired design log (git history) under "The PDF parse overruns `max_seconds`".
 OUTLINE_MAX_ENTRIES_WALKED = 2_000
 
