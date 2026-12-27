@@ -1296,10 +1296,35 @@ Below this threshold the researcher is asked to finish and further research call
 Below this many extracted chars, the fetch ladder escalates plain HTTP to headless-Chromium rendering. It is the
 JS-wall heuristic, consumed by `tools.py`.
 
-### RESEARCH_FILE_BYTES, RESEARCH_INPUT_BYTES, RESEARCH_WORK_BYTES, PYTHON_MEMORY_BYTES
+### RESEARCH_FILE_BYTES, RESEARCH_PAGE_FILE_BYTES, RESEARCH_INPUT_BYTES, RESEARCH_WORK_BYTES, PYTHON_MEMORY_BYTES
 
 These bound one download, all retained inputs, scratch files and output, and the address
 space of one Python process. See [agentic research](agentic_gap_fill.md) for measurements.
+
+The file limit went from 64 to 512 MiB, and the inputs limit from 256 MiB to 1 GiB, on 2026-12-27.
+Many Mantic questions resolve on a count inside a bulk open-data file. On 7 of the 11 Mantic questions
+forecast from 2026-12-26 03:00 to 2026-12-27 00:10 UTC, the research report or forecast said the
+official file was over the 64 MiB limit, so it estimated the figure indirectly. Sizes the bot reported
+in the runs since 2026-12-23 include 87, 116, 141, 151, 175, 182, 285, 363, 408, 459 and 470 MB, all of
+which now fit. Files of 678 MB, 688 MB, 1 GB, 1.7 GB and 4.8 GB still do not.
+
+`RESEARCH_PAGE_FILE_BYTES` keeps the old 64 MiB for the cited-source provider and `read_document`. Their
+walls are 45 s and 25 s, so a larger file would spend the time the question's other pages need and still
+not finish. The loop's `fetch` can download the file afterwards. `live-run` backtests keep it for every
+download, because their leak gate reads each saved text file whole on the event loop.
+
+### RESEARCH_DOWNLOAD_TIMEOUT_S
+
+How long the research loop's `fetch` may spend on one file, against `RESOLUTION_SOURCE_HTTP_TIMEOUT`
+for every other request. Only a body that can be saved in the workspace gets it. A host that goes quiet
+is still dropped after `RESOLUTION_SOURCE_HTTP_TIMEOUT`, because that stays the connect and read limit.
+The download also gives up its host's turn after `RESOLUTION_SOURCE_HTTP_TIMEOUT`, so the next request to
+that host starts beside it instead of queueing for the full minute.
+
+60 s is what the largest allowed file needs at 8.5 MiB/s. In the 12 runs since 2026-12-23 where the
+cited source's only loss was an unsupported file, that provider finished in 0.5 to 6.6 s. If each hit the
+64 MiB limit, the slowest ran at 9.7 MiB/s or better. The logs did not record the bytes, so treat that as
+an estimate. 60 s also leaves 30 s of the tool's 90 s for an archived copy when a small file fails.
 
 ## Financial Data Provider
 

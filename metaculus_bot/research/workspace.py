@@ -13,6 +13,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 from metaculus_bot.constants import (
+    DOCUMENT_TEXT_PDF_MAX_BYTES,
     LOCAL_SOURCE_READ_CHUNK_BYTES,
     PYTHON_OUTPUT_LIMIT,
     RESEARCH_FILE_BYTES,
@@ -37,6 +38,7 @@ class PythonWorkspace:
     path: Path
     sources: dict[str, str] = field(default_factory=dict)
     max_result_chars: int = PYTHON_OUTPUT_LIMIT
+    max_file_bytes: int | None = None
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     latest: dict[str, str] = field(default_factory=dict)
     dates: dict[str, str] = field(default_factory=dict)
@@ -100,20 +102,36 @@ class PythonWorkspace:
         self.failures.pop(url, None)
         return name
 
-    async def stage(self, resp: Any, url: str) -> Path | None:
-        """Reserve streamed bytes until the caller publishes or discards them."""
+    def _size_refusal(self, size: int, max_bytes: int, *, reserved: int = 0) -> str | None:
+        """Why a file of ``size`` bytes cannot be kept; ``reserved`` of them are already charged."""
+        if size > max_bytes:
+            return f"Download exceeded the file limit of {max_bytes} bytes."
+        if self.used - reserved + size > RESEARCH_INPUT_BYTES:
+            return f"Download exceeded the workspace limit of {RESEARCH_INPUT_BYTES} bytes."
+        return None
+
+    async def stage(self, resp: Any, url: str, *, max_bytes: int | None = None) -> Path | None:
+        """Reserve streamed bytes until the caller publishes or discards them.
+
+        None means the file was refused and ``failures`` says why: too big, by the server's own
+        declaration or by count, or still arriving when time ran out. A slow body small enough for
+        the archive or the paid reader raises its timeout instead, so the ladder can still try those.
+        """
         self.failures.pop(url, None)
+        limits = (RESEARCH_FILE_BYTES, max_bytes, self.max_file_bytes)
+        file_limit = min(limit for limit in limits if limit is not None)
+        declared = int(resp.headers.get("Content-Length") or 0)
+        if refusal := self._size_refusal(declared, file_limit):
+            self.failures[url] = f"The file is {declared} bytes. {refusal}"
+            return None
         with NamedTemporaryFile(dir=self.path, delete=False) as stream:
             partial = Path(stream.name)
             reserved = 0
             complete = False
             try:
                 async for chunk in resp.content.iter_chunked(LOCAL_SOURCE_READ_CHUNK_BYTES):
-                    if reserved + len(chunk) > RESEARCH_FILE_BYTES:
-                        self.failures[url] = f"Download exceeded the file limit of {RESEARCH_FILE_BYTES} bytes."
-                        return None
-                    if self.used + len(chunk) > RESEARCH_INPUT_BYTES:
-                        self.failures[url] = f"Download exceeded the workspace limit of {RESEARCH_INPUT_BYTES} bytes."
+                    if refusal := self._size_refusal(reserved + len(chunk), file_limit, reserved=reserved):
+                        self.failures[url] = refusal
                         return None
                     reserved += len(chunk)
                     self.used += len(chunk)
@@ -121,6 +139,11 @@ class PythonWorkspace:
                 stream.flush()
                 complete = True
                 return partial
+            except TimeoutError:
+                if reserved <= DOCUMENT_TEXT_PDF_MAX_BYTES:
+                    raise
+                self.failures[url] = f"Download ran out of time after {reserved} bytes. No file saved."
+                return None
             finally:
                 if not complete:
                     self.failures.setdefault(url, "Download interrupted. No partial file saved.")

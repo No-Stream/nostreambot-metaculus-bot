@@ -1037,15 +1037,19 @@ class TestDemoteInnerHeadings:
     must be at the highest heading level") and degrades to the [Hashtag] fallback.
     """
 
-    def test_demotes_h1_and_h2_to_at_least_h3(self) -> None:
+    def test_demotes_every_heading_by_the_same_amount(self) -> None:
 
         body = "# section-a\npayload-a\n## section-b\npayload-b\n### section-c\npayload-c"
         out = _demote_inner_headings(body)
         heading_levels = [len(match.group(1)) for match in re.finditer(r"^(#+)\s", out, re.MULTILINE)]
         original_payloads = [line for line in body.splitlines() if not line.startswith("#")]
         rendered_payloads = [line for line in out.splitlines() if not line.startswith("#")]
-        assert heading_levels == [3, 4, 3]
+        assert heading_levels == [3, 4, 5]
         assert rendered_payloads == original_payloads
+
+    def test_a_body_below_the_header_already_is_left_alone(self) -> None:
+        body = "### section-a\npayload-a\n#### section-b"
+        assert _demote_inner_headings(body) == body
 
     def test_inline_hash_not_treated_as_heading(self) -> None:
 

@@ -873,8 +873,9 @@ async def _stage_response(
     ws = workspace.get()
     status = resp.status
     pol = ctx.policy
-    path = await ws.stage(resp, current_url)
+    path = await ws.stage(resp, current_url, max_bytes=pol.download_max_bytes)
     if path is None:
+        logger.info(f"{pol.caller} {urlparse(current_url).netloc}: file not saved. {ws.failures[current_url]}")
         return FetchResult(
             url=current_url,
             status="unsupported_type",

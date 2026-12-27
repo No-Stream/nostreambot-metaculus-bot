@@ -220,6 +220,20 @@ class TestRunGapFillV2Seam:
         assert any(f"question={question.page_url}" in message for message in messages if "RESEARCH_SESSION:" in message)
 
     @pytest.mark.asyncio
+    async def test_a_report_with_its_own_title_stays_under_the_findings_header(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A heading above the section's own makes the framework publish every ``#`` as ``[Hashtag]``."""
+        monkeypatch.setenv("GAP_FILL_V2_ENABLED", "true")
+        fake_llm = FakeLlm([_response(content="# Research report\n\nRate is 4.1%.\n\n## Sources\n\nBLS.")])
+        llm_patch, tools_patch = _patch_loop_internals(fake_llm)
+        with llm_patch, tools_patch:
+            result = await run_gap_fill_v2(make_real_binary_question(), BUNDLE, is_benchmarking=False)
+
+        levels = [len(marks) for marks in re.findall(r"^(#+) ", result.findings, re.MULTILINE)]
+        assert levels == [2, 3, 4]
+
+    @pytest.mark.asyncio
     async def test_user_brief_embeds_question_and_bundle(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """The frozen prefix must carry resolution criteria, the real template, and the bundle."""
         monkeypatch.setenv("GAP_FILL_V2_ENABLED", "true")

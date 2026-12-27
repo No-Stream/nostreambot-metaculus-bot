@@ -1,6 +1,8 @@
 from pathlib import Path
 
 from metaculus_bot.backtest.live.briefing import BriefingSnapshot, arm_workspace
+from metaculus_bot.constants import RESEARCH_PAGE_FILE_BYTES
+from tests.resolution_source_fakes import FakeResponse
 
 
 class TestBriefing:
@@ -42,3 +44,27 @@ class TestBriefing:
             assert second.dates[filename] == "today"
             assert (second.cwd / filename).read_bytes() == b"data"
             assert second.used == 4
+
+    async def test_a_file_too_big_for_the_leak_gate_to_read_is_refused(self, tmp_path: Path):
+        url = "https://example.org/bulk.csv"
+        workspace_dir = tmp_path / "workspace"
+        workspace_dir.mkdir()
+        snapshot = BriefingSnapshot(
+            question_id=1,
+            research="",
+            workspace_dir=workspace_dir,
+            workspace_state={},
+            images=[],
+            provider_results=[],
+            market_flags=[],
+            spend_usd=0,
+            unpriced_calls={},
+            started_utc="started",
+            finished_utc="finished",
+        )
+        bulk = FakeResponse(200, headers={"Content-Length": str(RESEARCH_PAGE_FILE_BYTES + 1)}, body=b"x")
+
+        temp, workspace = arm_workspace(snapshot)
+        with temp:
+            assert await workspace.stage(bulk, url) is None
+            assert str(RESEARCH_PAGE_FILE_BYTES) in workspace.failures[url]

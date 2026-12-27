@@ -29,8 +29,8 @@ Every question goes through `ResearchOrchestrator.run_research`
    is bounded by a semaphore sized by `DEFAULT_MAX_CONCURRENT_RESEARCH`.
 4. **Assembly.** Each provider's output is prefixed with a fixed `##` section
    header (`provider_header`, `research/section_format.py`) and the sections
-   are joined with `---` rules. Any stray `#`/`##` heading inside a provider's
-   body is demoted two levels so it never competes with the section headers.
+   are joined with `---` rules. A provider's body that uses `#` or `##`
+   has all its headings demoted two levels so none competes with the section headers.
 5. **Agentic research loop.** Opus 5.6 at high effort researches the assembled
    bundle with tools including Python, then forecasts by continuing the same
    conversation. Gap-fill v1 was removed (backlog decision-43). Astra and Sol

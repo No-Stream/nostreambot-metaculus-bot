@@ -24,6 +24,9 @@ from typing import Literal
 
 from metaculus_bot.constants import (
     GAP_FILL_V2_MIN_CONTENT_CHARS,
+    RESEARCH_DOWNLOAD_TIMEOUT_S,
+    RESEARCH_FILE_BYTES,
+    RESEARCH_PAGE_FILE_BYTES,
     RESOLUTION_SOURCE_HTTP_TIMEOUT,
     RESOLUTION_SOURCE_PER_URL_MAX_CHARS,
     RESOLUTION_SOURCE_RUNG_WALL_MARGIN_S,
@@ -73,6 +76,8 @@ class LadderPolicy:
     rungs_enabled: frozenset[FetchRoute]
     total_wall_s: float
     rung_wall_margin_s: float
+    download_timeout_s: float
+    download_max_bytes: int
     per_url_max_chars: int | None
     wayback_max_age_days: float | None
     wayback_extra_trigger_statuses: frozenset[FetchStatus]
@@ -92,6 +97,8 @@ RESOLUTION_SOURCE_POLICY = LadderPolicy(
     rungs_enabled=_ESCALATION_RUNGS,
     total_wall_s=RESOLUTION_SOURCE_WALL_TIMEOUT,
     rung_wall_margin_s=RESOLUTION_SOURCE_RUNG_WALL_MARGIN_S,
+    download_timeout_s=RESOLUTION_SOURCE_HTTP_TIMEOUT,
+    download_max_bytes=RESEARCH_PAGE_FILE_BYTES,
     per_url_max_chars=RESOLUTION_SOURCE_PER_URL_MAX_CHARS,
     wayback_max_age_days=RESOLUTION_SOURCE_WAYBACK_MAX_AGE_DAYS,
     wayback_extra_trigger_statuses=frozenset(),
@@ -112,6 +119,8 @@ GAP_FILL_FETCH_POLICY = LadderPolicy(
     total_wall_s=90.0,
     # No margin: the loop's own outer bounds are the cut (see the doc).
     rung_wall_margin_s=0.0,
+    download_timeout_s=RESEARCH_DOWNLOAD_TIMEOUT_S,
+    download_max_bytes=RESEARCH_FILE_BYTES,
     per_url_max_chars=None,
     wayback_max_age_days=None,
     # The loop's archive rung also substitutes for a body it could not read at all.
@@ -126,7 +135,11 @@ GAP_FILL_FETCH_POLICY = LadderPolicy(
 
 # `read_document`'s free acquisition ladder: 25 s, and no archive rung (see the doc).
 GAP_FILL_DOCUMENT_POLICY = replace(
-    GAP_FILL_FETCH_POLICY, total_wall_s=25.0, rungs_enabled=frozenset({"impersonate", "rendered"})
+    GAP_FILL_FETCH_POLICY,
+    total_wall_s=25.0,
+    download_timeout_s=RESOLUTION_SOURCE_HTTP_TIMEOUT,
+    download_max_bytes=RESEARCH_PAGE_FILE_BYTES,
+    rungs_enabled=frozenset({"impersonate", "rendered"}),
 )
 
 # One direct fetch and nothing else, for the robots.txt pre-check (see the doc).

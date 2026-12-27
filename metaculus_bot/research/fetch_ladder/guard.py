@@ -13,6 +13,8 @@ import asyncio
 import ipaddress
 import logging
 import socket
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Literal
 from urllib.parse import urljoin, urlparse
 
@@ -223,6 +225,31 @@ def _sem_for_host(host_sems: dict[str, asyncio.Semaphore], url: str) -> asyncio.
     monkeypatch THIS name to observe or replace the gate.
     """
     return semaphore_for_host(url, host_sems)
+
+
+@asynccontextmanager
+async def host_turn(host_sems: dict[str, asyncio.Semaphore], url: str) -> AsyncIterator[None]:
+    """Hold ``url``'s host gate for one request, for ``RESOLUTION_SOURCE_HTTP_TIMEOUT`` at most.
+
+    A bulk download may run longer than that. The next request to its host then starts beside it,
+    so a page never waits behind a file until its own time is gone.
+    """
+    gate = _sem_for_host(host_sems, url)
+    await gate.acquire()
+    held = True
+
+    def leave() -> None:
+        nonlocal held
+        if held:
+            held = False
+            gate.release()
+
+    turn_over = asyncio.get_running_loop().call_later(RESOLUTION_SOURCE_HTTP_TIMEOUT, leave)
+    try:
+        yield
+    finally:
+        turn_over.cancel()
+        leave()
 
 
 HopRefusal = Literal["ssrf_blocked", "metaculus_self_ref"]

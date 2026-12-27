@@ -27,20 +27,21 @@ logger = logging.getLogger(__name__)
 async def _fetch_one_hop(
     session: Any, current_url: str, host_sems: dict[str, asyncio.Semaphore], ctx: context.LadderContext
 ) -> FetchResult | str:
-    """ONE GET against ``current_url`` under its host semaphore: terminal result or next URL.
+    """ONE GET against ``current_url`` in its host's turn: terminal result or next URL.
 
     The request's timeout is the REMAINING wall budget rather than the session's flat
-    ``RESOLUTION_SOURCE_HTTP_TIMEOUT``, and it is computed AFTER the semaphore is acquired so
+    ``RESOLUTION_SOURCE_HTTP_TIMEOUT`` (or, for the loop's own ``fetch``, the longer
+    ``RESEARCH_DOWNLOAD_TIMEOUT_S`` a bulk file needs), and it is computed AFTER the semaphore is acquired so
     a hop that queued behind a slow host does not then help itself to a fresh 20 s. This is
     the one choke point every hop passes through — the initial GET, each 3xx hop and the
     meta-refresh hop — so clamping here is what makes the budget arithmetic the rest of the
     ladder does actually bind: a hop admitted with 3 s left (the meta-refresh rung's floor)
-    could otherwise run the full 20 s, overshoot ``RESOLUTION_SOURCE_WALL_TIMEOUT`` and let
+    could otherwise run its full limit, overshoot ``RESOLUTION_SOURCE_WALL_TIMEOUT`` and let
     the provider's outer ``wait_for`` discard every sibling page that had already fetched.
-    Monotonically <= the old 20 s, and an expiry lands on the existing ``TimeoutError`` path,
-    so overrunning costs this one URL rather than the question.
+    An expiry lands on the existing ``TimeoutError`` path, so overrunning costs this one URL
+    rather than the question.
 
-    BOTH ``ClientTimeout`` fields are set because a per-request timeout REPLACES the
+    EVERY ``ClientTimeout`` field that matters is set because a per-request timeout REPLACES the
     session's wholesale rather than merging with it.
 
     A cited PDF is the one branch whose work does NOT finish inside the two contexts: it
@@ -54,16 +55,17 @@ async def _fetch_one_hop(
     unmeasured restructure (the retired design log (git history) carries the entry); the meta-refresh hop that follows
     the classification needs the decoded text inside this loop either way.
     """
-    async with guard._sem_for_host(host_sems, current_url):
-        hop_timeout_s = min(
-            RESOLUTION_SOURCE_HTTP_TIMEOUT, max(ctx.rung_budget_s(), RESOLUTION_SOURCE_MIN_HOP_TIMEOUT_S)
-        )
+    async with guard.host_turn(host_sems, current_url):
+        # A body that can be saved as a file gets longer to finish, but a silent host never does.
+        request_limit_s = ctx.policy.download_timeout_s if ctx.retain_source else RESOLUTION_SOURCE_HTTP_TIMEOUT
+        hop_timeout_s = min(request_limit_s, max(ctx.rung_budget_s(), RESOLUTION_SOURCE_MIN_HOP_TIMEOUT_S))
+        idle_timeout_s = min(hop_timeout_s, RESOLUTION_SOURCE_HTTP_TIMEOUT)
         try:
             async with session.get(
                 current_url,
                 headers=headers_for_host(urlparse(current_url).hostname or ""),
                 allow_redirects=False,
-                timeout=aiohttp.ClientTimeout(total=hop_timeout_s, sock_read=hop_timeout_s),
+                timeout=aiohttp.ClientTimeout(total=hop_timeout_s, connect=idle_timeout_s, sock_read=idle_timeout_s),
             ) as resp:
                 outcome = await classify._resolution_response_outcome(resp, current_url, ctx)
         except (TimeoutError, aiohttp.ClientError) as e:
