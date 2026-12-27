@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+from collections import defaultdict
 from collections.abc import Callable, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -30,6 +31,7 @@ from metaculus_bot.constants import (
     GAP_FILL_IMAGE_LEADS_MIN_PAGE_SHARE,
     GAP_FILL_IMAGE_RESULT_RESERVE_S,
     GAP_FILL_IMAGE_TIMEOUT_S,
+    GAP_FILL_V2_REQUESTS_PER_HOST,
     GOOGLE_API_KEY_ENV,
     RESOLUTION_SOURCE_URL_CONTEXT_MAX_ATTEMPTS,
 )
@@ -106,7 +108,9 @@ _FETCH_WINDOW_CHARS = 8000
 _READ_DOCUMENT_TIMEOUT_S = 60.0
 _LOCAL_DOCUMENT_BUDGET_S = GAP_FILL_DOCUMENT_POLICY.total_wall_s
 _READ_DOCUMENT_TOTAL_BUDGET_S = 65.0
-_FETCH_HOST_SEMAPHORES: dict[str, asyncio.Semaphore] = {}
+_FETCH_HOST_SEMAPHORES: defaultdict[str, asyncio.Semaphore] = defaultdict(
+    lambda: asyncio.Semaphore(GAP_FILL_V2_REQUESTS_PER_HOST)
+)
 
 
 def _slice_fetch_window(

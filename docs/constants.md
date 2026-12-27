@@ -1257,6 +1257,26 @@ spent 2,074 reasoning tokens across 30 loop calls, so the model barely reasoned,
 $0.31 per question; high was estimated at $0.10 to $0.30 more per question, unmeasured for accuracy. `GAP_FILL_V2_REVERT_TO_TERRA` selects
 the Terra low-effort fallback configuration. See `docs/roster_history.md` for the rationale.
 
+### GAP_FILL_V2_REQUESTS_PER_HOST
+
+How many requests the research loop may have open at one host. It was 1 until 2026-12-27.
+
+A `fetch` call has 90 s, and the wait for its host's turn counts against it. The loop asks for several pages
+in one turn, often all from one site. When that site is slow, each request holds the turn for up to 20 s
+(`RESOLUTION_SOURCE_HTTP_TIMEOUT`), so four or five reads use up the 90 s and the rest time out unread.
+From 2026-12-23 to 2026-12-27 that tool timeout hit 23 calls on 10 questions, in 6 of 58 forecasting runs. All 6
+runs show one host answering a chain of requests about 20 s apart (data.gov.au, open.canada.ca,
+www.contrataciones.gov.py, and web.archive.org in three). In run 51944713072 two open.canada.ca reads left
+the queue with 2.7 s and 0 s of their 90 s left. The log line for a tool timeout doesn't name the URL, so the
+match for each single call is inferred.
+
+2 is the smallest number that covers what was seen. Nine of the 10 questions lost at most two calls: 90 s of
+reads plus two more at 20 s is 130 s of work, or 65 s with two at a time. Question 1097 lost nine across
+several turns and may still lose some. Two at once has not been tried against these sites, and one that is
+overloaded may answer both more slowly.
+
+The cited-source provider keeps one request per host.
+
 ### GAP_FILL_V2_READER_MODEL
 
 `gemini-helium` was selected on 2026-12-18 for both native research surfaces; the reader keeps its `low`

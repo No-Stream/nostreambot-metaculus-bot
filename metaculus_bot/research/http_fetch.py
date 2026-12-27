@@ -311,18 +311,19 @@ def reset_pdf_parse_semaphore() -> None:
 
 
 def semaphore_for_host(url: str, sems: dict[str, asyncio.Semaphore]) -> asyncio.Semaphore:
-    """Get-or-create the ``Semaphore(1)`` gating requests to ``url``'s netloc.
+    """Get-or-create the semaphore gating requests to ``url``'s netloc.
 
     Takes the map explicitly so both callers keep their own scope: Tier-1 passes
     :func:`host_semaphores` (shared across concurrent questions) and the gap-fill v2
-    loop passes its own module global.
+    loop passes its own module global. A plain map admits one request at a time; the
+    loop's map builds its own semaphores, which admit ``GAP_FILL_V2_REQUESTS_PER_HOST``.
     """
     host = urlparse(url).netloc
-    sem = sems.get(host)
-    if sem is None:
-        sem = asyncio.Semaphore(1)
-        sems[host] = sem
-    return sem
+    try:
+        return sems[host]
+    except KeyError:
+        sems[host] = asyncio.Semaphore(1)
+        return sems[host]
 
 
 _READ_CHUNK_BYTES = 65536
