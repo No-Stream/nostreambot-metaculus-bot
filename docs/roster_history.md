@@ -20,6 +20,12 @@ Last verified against the code on 2026-09-04.
 
 ## Roster-change history
 
+**2026-12-27 (larger research reads, `larger_research_reads` sub-era from merge `228c1c2` at 2026-12-27T02:47:59Z):** The research
+loop's `fetch` keeps files up to 512 MiB (was 64), 1 GiB per question, and gives a download 60 s (PR #109). It may have two
+requests open at one site (PR #110, merge `1195b19` at 2026-12-27T02:52:22Z). PDFs are read with pypdf 7.4.2, which keeps
+neighbouring table columns apart (PR #111, merge `9e3c5cc` at 2026-12-27T02:57:43Z). The three landed minutes apart, so they
+share one era. Models, prompts and research deadlines are unchanged.
+
 **2026-12-20 (Gemini Helium research and the research brief, `fall_helium_research_brief` sub-era from merge `4538131` at 2026-12-20T05:53:00Z):**
 Gemini grounded search and the url_context reader move from gemini-4-hydrogen to gemini-helium. The same merge removes the
 forecasting template from the research brief, redacts the researcher's prose estimates from the peer transcript, keeps its
