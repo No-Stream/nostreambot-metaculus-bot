@@ -1,6 +1,7 @@
 import json
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -12,6 +13,17 @@ from metaculus_bot.backtest.manifest import load_manifest
 from metaculus_bot.backtest.report import ReportInputs, RunData
 from metaculus_bot.backtest.run_dir import load_rows, read_run_meta
 from metaculus_bot.constants import BACKTEST_REPORT_CROSS_POLLINATION_SEED, BACKTEST_REPORT_PROMPT_TRIM_SEED
+
+
+def _rounded(value: Any) -> Any:
+    """``value`` with every float at 9 decimals, so the last bits of a sum don't decide a comparison."""
+    if isinstance(value, float):
+        return round(value, 9)
+    if isinstance(value, dict):
+        return {key: _rounded(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_rounded(item) for item in value]
+    return value
 
 
 @pytest.mark.parametrize("command", ["plan", "run"])
@@ -85,12 +97,12 @@ def test_cross_pollination_fixture_parity_through_cli(tmp_path: Path, monkeypatc
     )
     actual = json.loads((report / "results.json").read_text())
     expected = json.loads((fixture / "cross_pollination_main" / "results.json").read_text())
-    assert actual == expected
+    assert _rounded(actual) == _rounded(expected)
     actual_rows = [json.loads(line) for line in (report / "paired_rows.jsonl").read_text().splitlines()]
     expected_rows = [
         json.loads(line) for line in (fixture / "cross_pollination_main" / "paired_rows.jsonl").read_text().splitlines()
     ]
-    assert actual_rows == expected_rows
+    assert _rounded(actual_rows) == _rounded(expected_rows)
 
 
 def test_cross_pollination_experiment_uses_shared_report_interface(
@@ -107,7 +119,9 @@ def test_cross_pollination_experiment_uses_shared_report_interface(
         [data], None, "production_prompt", ("haiku", "deepseek", "glm"), None, "median", None, 10, 10, 1, 0, output
     )
     CROSS_POLLINATION.write_report(inputs)
-    assert json.loads((output / "results.json").read_text()) == json.loads((fixture / "results.json").read_text())
+    actual = json.loads((output / "results.json").read_text())
+    expected = json.loads((fixture / "results.json").read_text())
+    assert _rounded(actual) == _rounded(expected)
 
 
 @pytest.mark.parametrize("flag", [["--models", "haiku"], ["--compare", "rigor:simple"]])
