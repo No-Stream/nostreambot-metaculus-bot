@@ -113,7 +113,7 @@ session does not run them: it proposes, the operator runs and decides.
   `constants.py`) and flip the cup reminder off once configured
   (`FALL_CUP_CONFIGURED`), or every scheduled run reddens on the reminder.
   `TOURNAMENT_END_DATE` is the project's `forecasting_end_date`, not its
-  `close_date`. On `fall-futureeval-2026` those are 2027-01-06 and 2027-03-05.
+  `close_date`. On `spring-futureeval-2027` those are 2027-05-01 and 2027-07-15.
 - **Read the project object before editing a slug, and note the route.** A project
   is served at `/api/projects/tournaments/<slug-or-id>/`; a bare
   `/api/projects/<id>/` 404s for every id, which reads exactly like "this project

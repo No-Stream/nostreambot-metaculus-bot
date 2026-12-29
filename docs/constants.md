@@ -32,14 +32,23 @@ new season starts; the project index is at <https://www.metaculus.com/project/ai
 
 Read the project object before editing. `/api/projects/tournaments/<slug-or-id>/` is the route that
 serves a project (a bare `/api/projects/<id>/` answers 404), and `TOURNAMENT_END_DATE` is that
-object's `forecasting_end_date`, not its `close_date`. The two differ by two months for this
-season, and `close_date` is the later date on which the project itself closes.
+object's `forecasting_end_date`, not its `close_date`. The two differ by over two
+months for this season, and `close_date` is the later date on which the project itself closes.
 
-Fall 2026 was published as project 33121 on 2026-09-04. The object was read directly from
-`/api/projects/tournaments/33121/` on 2026-09-06: `start_date` 2026-09-28, `forecasting_end_date`
-2027-01-06, `close_date` 2027-03-05, `score_type` spot_peer_tournament, `bot_leaderboard_status`
-bots_only. So `TOURNAMENT_ID` is `fall-futureeval-2026` (project id 33121) and
-`TOURNAMENT_END_DATE` is 2027-01-06, API-verified 2026-09-06.
+Spring 2027 was created as project 33232 on 2026-12-22. The object was read from
+`/api/projects/tournaments/33232/` on 2026-12-29: `start_date` 2027-01-25, `forecasting_end_date`
+2027-05-01T05:59Z, `close_date` 2027-07-15, `score_type` spot_peer_tournament,
+`bot_leaderboard_status` bots_only. So `TOURNAMENT_ID` is `spring-futureeval-2027` (project id
+33232) and `TOURNAMENT_END_DATE` is 2027-05-01, API-verified 2026-12-29.
+
+Read the end date again if you copied it early. A copy of the same object from 2026-12-25 still gave a
+`forecasting_end_date` of 2027-01-25, the close of its one practice question. With the two-week hard
+stop, that date would have ended the bot's season on 2027-02-08.
+
+Point the constant at a new season only after the old one's `forecasting_end_date`, because a run
+forecasts one tournament. For fall 2026 (`fall-futureeval-2026`, project 33121) that is
+2027-01-06T00:00Z, a week after its last scheduled spot score (2026-12-30T12:00Z). Its hard stop is
+2027-01-20, so the switch has to land between 2027-01-06 and 2027-01-20.
 
 `TOURNAMENT_HARD_STOP_WEEKS` is two weeks of wiggle room past the end date before
 `check_tournament_dates` stops warning and raises.
