@@ -147,6 +147,8 @@ async def test_a_nonempty_asknews_read_is_summarized_exactly_once(mock_os_getenv
 
     summarize.assert_awaited_once()
     assert "Analyst briefing." in res
+    # asknews 0.17 searches podcasts too unless told not to.
+    assert mock_sdk.news.search_news.await_args.kwargs["podcasts"] == "none"
 
 
 @pytest.mark.asyncio

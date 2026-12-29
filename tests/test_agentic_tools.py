@@ -598,6 +598,7 @@ async def test_asknews_search_retries_rate_limit_then_succeeds(monkeypatch: pyte
 
     assert len(articles) == 1
     assert search_news.await_count == 2
+    assert search_news.await_args.kwargs["podcasts"] == "none"
     # One backoff between the two attempts, on the provider's schedule.
     expected_backoff = agentic_tools.ASKNEWS_BACKOFF_SECS * (10 + 3**1)
     assert [call.args[0] for call in sleep_mock.await_args_list] == [expected_backoff]

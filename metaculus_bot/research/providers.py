@@ -207,6 +207,7 @@ async def _asknews_phase(
                 n_articles=n_articles,
                 return_type="both",
                 strategy=strategy,
+                podcasts="none",
             )
             articles = response.as_dicts
             record_raw_research(qid=qid, provider="asknews", phase=phase, payload=articles)

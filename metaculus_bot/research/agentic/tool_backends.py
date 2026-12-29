@@ -200,6 +200,7 @@ async def _asknews_search_with_retry(sdk: Any, query: str, tries: int, backoff: 
                 n_articles=6,
                 return_type="both",
                 strategy="news knowledge",
+                podcasts="none",
             )
             return list(response.as_dicts or [])
         except (APIError, httpx.HTTPError) as exc:
