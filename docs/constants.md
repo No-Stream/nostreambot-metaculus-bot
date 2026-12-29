@@ -445,14 +445,16 @@ Retune `EXTREME_CALL_LOW` and `EXTREME_CALL_HIGH` to move both, or neither.
 
 ### MC_PROB_MIN, MC_PROB_MAX
 
-The multiple-choice prediction clamp, aligned to forecasting-tools 0.2.92's `PredictedOptionList`
-validator, which unconditionally clamps every option into [0.01, 0.99], renormalizes, and raises
-`ValueError` when any option moves more than 0.05 from its input. Matching those bounds makes the
-upstream validator a no-op on our already-clamped, sum-1 output, which eliminates publish-time
-`ValueError` risk on many-option ballots: a dominant option plus several near-floor options is
-exactly where the upstream renormalize-after-clamp fires the >0.05 raise. See
-`clamp_and_renormalize_probs` and `clamp_and_renormalize_mc`, which clamp before every
-`PredictedOptionList` construction.
+The multiple-choice prediction clamp. It was set to [0.01, 0.99] at the forecasting-tools 0.2.92 bump
+(2026-07-23) because that version's `PredictedOptionList` validator clamped to the same bounds and
+raised `ValueError` when renormalizing moved an option by more than 0.05. A dominant option beside
+several near-floor ones hit exactly that raise at publish time.
+
+forecasting-tools 0.3.8 lowered its floor to 0.001 and takes the difference proportionally from the
+other options. The clamp stays at 0.01, so published forecasts did not change with that bump, and it
+is now our choice rather than the framework's limit. `clamp_and_renormalize_probs` and
+`clamp_and_renormalize_mc` still clamp before every `PredictedOptionList` construction, which keeps
+the validator a no-op.
 
 ### PMF_BELOW_RANGE_KEY, PMF_ABOVE_RANGE_KEY
 

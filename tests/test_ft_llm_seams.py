@@ -77,7 +77,7 @@ from litellm.files.main import ModelResponse
 from litellm.types.utils import Choices, Message, Usage
 
 from metaculus_bot.credit_telemetry import ROLE_METADATA_KEY, reset_donated_key_state_cache
-from metaculus_bot.fallback_openrouter import FallbackOpenRouterLlm
+from metaculus_bot.fallback_openrouter import FallbackOpenRouterLlm, build_llm_with_openrouter_fallback
 from metaculus_bot.llm_configs import FORECASTER_LLMS, STACKER_FALLBACK_LLM, STACKER_LLM
 from metaculus_bot.research.agentic import llm as agentic_llm
 from metaculus_bot.research.agentic.types import LoopConfig
@@ -479,6 +479,31 @@ def _forward_to_real_litellm_with_mock(mock_text: str) -> tuple[Callable[..., An
         return await litellm.acompletion(**kwargs, mock_response=mock_text)
 
     return _wrapper, calls
+
+
+class TestReasoningOnlyReplyIsNotAnAnswer:
+    """A model that spends its whole budget thinking returns no content, only reasoning.
+
+    forecasting-tools 0.3.x hands that reasoning back as the answer. For this bot it would be
+    parsed as a forecast and published as a comment, so the call has to fail and be retried.
+    """
+
+    async def test_it_raises_and_the_reasoning_never_reaches_the_caller(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("OAI_ANTH_OPENROUTER_KEY", "donated-key")
+        monkeypatch.setenv("OPENROUTER_API_KEY", "personal-key")
+        reasoning_only = _canned_response("")
+        reasoning_only.choices[0].message = Message(
+            role="assistant", content=None, reasoning_content="Maybe 0.7? No, let me reconsider"
+        )
+
+        async def fake_acompletion(**_: Any) -> ModelResponse:
+            return reasoning_only
+
+        monkeypatch.setattr(ft_general_llm, "acompletion", fake_acompletion)
+        llm = build_llm_with_openrouter_fallback("openrouter/openai/gpt-6.1-sol", role="forecaster", allowed_tries=1)
+
+        with pytest.raises(AssertionError, match="Answer is not a string"):
+            await llm.invoke("forecast this")
 
 
 class TestAgenticToolsPathExecutesUnderLitellm:

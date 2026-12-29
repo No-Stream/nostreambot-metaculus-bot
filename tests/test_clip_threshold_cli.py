@@ -6,7 +6,6 @@ import json
 
 import pytest
 
-from metaculus_bot.constants import MC_PROB_MIN
 from metaculus_bot.performance_analysis.clip_threshold import main
 from metaculus_bot.performance_analysis.clip_threshold_sweep import BINARY_FLOOR_GRID, MC_FLOOR_GRID
 from metaculus_bot.performance_analysis.clip_threshold_tables import compute_report
@@ -68,11 +67,3 @@ class TestCli:
         assert payload["meta"]["as_of"].startswith("2026-09-02")
         binary_rows = payload["binary"]["sweep"]
         assert {row["c"] for row in binary_rows} == set(BINARY_FLOOR_GRID)
-
-    def test_mc_sub_shippable_rows_are_labelled(self, tmp_path):
-        report = compute_report(cli_dataset(), dataset_path="mem", as_of=AS_OF, exclude_qids=frozenset())
-        mc = next(t for t in report.types if t.question_type == "multiple_choice")
-        below = [row for row in mc.sweep if row.c < MC_PROB_MIN]
-        assert below
-        assert all(row.shippable is False for row in below)
-        assert all(row.shippable is True for row in mc.sweep if row.c >= MC_PROB_MIN)

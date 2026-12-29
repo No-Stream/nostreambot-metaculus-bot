@@ -4,16 +4,10 @@ that the 0.2.54 -> 0.2.92 upgrade is known to touch (Workstream B of the retired
 All tests are green on the currently-installed 0.2.54. They fall into two
 kinds:
 
-Pin 1 (``TestMcSubOnePercentProbabilityIsFloored`` — a DECISION PIN, RESOLVED
-2026-07-23 at the 0.2.92 upgrade): the decision was to ADOPT upstream's 0.01 floor.
-``MC_PROB_MIN`` moved 0.005 -> 0.01 and ``MC_PROB_MAX`` 0.995 -> 0.99 to match ft
-0.2.92's ``PredictedOptionList`` validator, which dropped its ``abs(sum - 1) < 0.0001``
-early return and unconditionally clamps every option into ``[0.01, 0.99]`` on
-construction (raising on any >0.05 move). ``clamp_and_renormalize_mc`` now floors a
-sub-0.01 option to ``MC_PROB_MIN``, so a 0.007 option is bumped to 0.01 through the
-per-model clamp, the ``aggregation_strategies`` median combine, and the report publish
-path. The pin below records that floored-at-0.01 behavior, replacing the old sub-0.01
-semantics it was tagged to flag.
+Pin 1 (``TestMcSubOnePercentProbabilityIsFloored``): a multiple-choice option below
+``MC_PROB_MIN`` (0.01) is raised to it through the per-model clamp, the
+``aggregation_strategies`` median combine and the report publish path. The floor matched ft
+0.2.92's own validator when it was adopted; ft 0.3.8 only enforces 0.001, so it is now ours.
 
 Pin 2 (``TestNumericDistributionAcceptsBeyondRangePercentiles`` — an INVARIANT
 PIN): our numeric pipeline expresses out-of-bound probability mass by placing
@@ -92,12 +86,7 @@ def _declared(values: Sequence[float]) -> list[Percentile]:
 
 
 class TestMcSubOnePercentProbabilityIsFloored:
-    """DECISION PIN (resolved 2026-07-23 for ft 0.2.92): a sub-0.01 MC option is floored to
-    MC_PROB_MIN (0.01) through per-model clamp, median combine, and publish.
-
-    # DECISION PIN: encodes the MC_PROB_MIN=0.01 alignment adopted at the ft 0.2.92
-    # upgrade (was MC_PROB_MIN=0.005 / sub-0.01-survives on 0.2.54).
-    """
+    """A sub-0.01 MC option is floored to MC_PROB_MIN through per-model clamp, median combine and publish."""
 
     @pytest.fixture
     def mc_question(self) -> MultipleChoiceQuestion:
@@ -165,15 +154,11 @@ class TestMcSubOnePercentProbabilityIsFloored:
         )
 
     def test_floor_is_one_percent(self) -> None:
-        """Non-vacuity: a below-floor option is raised to MC_PROB_MIN (0.01), matching ft 0.2.92's upstream floor.
-
-        Under the old 0.005 floor a 0.001 input would land sub-0.01; the 0.01-alignment
-        adopted at the upgrade floors it exactly at MC_PROB_MIN, which is what this pins.
-        """
+        """Non-vacuity: 0.001, which ft's own validator accepts, is still raised to MC_PROB_MIN."""
         clamped = clamp_and_renormalize_mc(_pol(0.001))
         a_prob = clamped.predicted_options[0].probability
         assert a_prob > 0.001, "the clamp must actually raise a below-floor option (proves it fires)"
-        assert a_prob == pytest.approx(MC_PROB_MIN), f"the aligned floor is 0.01, not the old 0.005; got {a_prob}"
+        assert a_prob == pytest.approx(MC_PROB_MIN), f"the floor is 0.01; got {a_prob}"
 
     def test_in_bounds_option_is_untouched_by_clamp(self) -> None:
         """Non-vacuity: a comfortably in-bounds option is not perturbed, so the clamp only bites the tail."""

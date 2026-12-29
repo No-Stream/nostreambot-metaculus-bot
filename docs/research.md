@@ -1867,7 +1867,8 @@ budget on reasoning tokens). That `AssertionError` is not caught here, because c
 also swallow the four unrelated invariant asserts in the same forecasting-tools method, so a
 `None`-content completion propagates to the caller rather than degrading to BM25. If the ladder's
 seat wants that shape degraded, the fix is a typed exception upstream or the seat's own boundary,
-not a broader catch here.
+not a broader catch here. Since 0.3.x forecasting-tools would return the reasoning text as the answer
+instead; `MultimodalLlm._answer_from_reasoning_content` turns that off for every client the bot builds.
 
 ### Known-API registry (`research/known_api/`; wired into the ladder and gap-fill)
 

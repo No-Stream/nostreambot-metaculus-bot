@@ -54,8 +54,8 @@ def _aggregate_mc_options(
             option_probabilities[option.option_name].append(option.probability)
 
     # Aggregate per option, then clamp + renormalize BEFORE constructing the
-    # PredictedOptionList so ft 0.2.92's clamp-and-renormalize validator (which raises on
-    # any >0.05 move) is a no-op on a dominant + near-floor aggregate.
+    # PredictedOptionList so ft's validator (0.001 floor, raises on any >0.05 move) is a
+    # no-op on a dominant + near-floor aggregate.
     names = list(option_probabilities.keys())
     clamped = clamp_and_renormalize_probs([agg_fn(option_probabilities[name]) for name in names])
     return PredictedOptionList(

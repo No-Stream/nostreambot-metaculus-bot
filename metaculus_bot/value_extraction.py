@@ -602,7 +602,7 @@ class McForecast:
     ``option_list`` is the pre-``clamp_and_renormalize_mc`` ``PredictedOptionList`` the
     runner publishes from. ``declared_probs`` is the SAME options' probabilities as the
     block or the parser declared them, in ``question.options`` order, BEFORE the
-    pre-construction ``clamp_and_renormalize_probs`` (which exists so ft 0.2.92's
+    pre-construction ``clamp_and_renormalize_probs`` (which exists so ft's
     ``PredictedOptionList`` validator is a no-op). The list can never carry them, since it
     is clamped on construction, and they are what the MEMBER_FORECAST marker's ``raw``
     field records. Every rung of ``extract_mc`` produces both halves from one ordered

@@ -1084,10 +1084,6 @@ parameters and nothing in the live pipeline reads them.
   `1 - c`, and are module constants so that a round can widen the grid without touching logic.
   Every candidate must satisfy `0 < c < 0.5` for the clamp to be a clamp, which a module-level assert enforces: at `c >= 0.5` the bounds invert (`lo > hi`) and
   `apply_bounds` collapses every publish to `1 - c`.
-- **`MC_UNSHIPPABLE_NOTE`.** forecasting-tools 0.2.92's `PredictedOptionList` validator clamps
-  every option into [0.01, 0.99] on construction, so an MC floor below `MC_PROB_MIN` is not
-  shippable today whatever this sweep says about it. Those rows are labelled (the `shippable`
-  field) and reported rather than dropped.
 - **`BINARY_CENSOR_ATOL` = 1e-9, `MC_CENSOR_ATOL` = 0.0015.** A record sits AT its in-force
   bound within this tolerance. Binary publishes are a median rounded to 3 dp, so a clamped one
   hits the floor exactly; MC options pass through a renormalisation that leaves 0.0101 or 0.011

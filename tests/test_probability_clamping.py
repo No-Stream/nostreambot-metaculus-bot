@@ -3,8 +3,7 @@ Tests for custom probability clamping in prediction extraction.
 
 Tests that probabilities are correctly clamped after LLM extraction:
 - Binary questions: 2% to 98% (0.02 to 0.98) — see note below
-- Multiple choice questions: 1% to 99% (0.01 to 0.99) with renormalization, aligned to
-  ft 0.2.92's PredictedOptionList validator (see the MC clamp constants)
+- Multiple choice questions: 1% to 99% (0.01 to 0.99) with renormalization
 
 Binary bounds were widened from [0.01, 0.99] to [0.02, 0.98] on 2026-05-12
 following Preseen-Atlas (spring-AIB-2026 leader), whose comments publish
@@ -127,7 +126,7 @@ class TestProbabilityClamping:
         assert max(0.02, min(0.98, 0.019)) == 0.02
         assert max(0.02, min(0.98, 0.981)) == 0.98
 
-        # MC boundaries — aligned to ft 0.2.92's [0.01, 0.99]; MC_PROB_MIN/MAX are the single source.
+        # MC boundaries: MC_PROB_MIN/MAX are the single source.
         assert max(MC_PROB_MIN, min(MC_PROB_MAX, MC_PROB_MIN)) == MC_PROB_MIN
         assert max(MC_PROB_MIN, min(MC_PROB_MAX, MC_PROB_MAX)) == MC_PROB_MAX
         assert max(MC_PROB_MIN, min(MC_PROB_MAX, 0.004)) == MC_PROB_MIN

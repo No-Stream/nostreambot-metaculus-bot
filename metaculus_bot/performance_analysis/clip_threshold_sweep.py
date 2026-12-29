@@ -52,9 +52,6 @@ GRID_BY_TYPE: dict[str, tuple[float, ...]] = {BINARY: BINARY_FLOOR_GRID, MULTIPL
 # At c >= 0.5 the bounds invert (lo > hi) and apply_bounds collapses every publish to 1 - c.
 assert all(0.0 < c < 0.5 for grid in GRID_BY_TYPE.values() for c in grid), "a candidate floor must satisfy 0 < c < 0.5"
 
-# ft 0.2.92's option validator clamps into [0.01, 0.99], so a floor below MC_PROB_MIN is unshippable today.
-MC_UNSHIPPABLE_NOTE = "not shippable under ft 0.2.92"
-
 BOOTSTRAP_B: int = 4000
 BOOTSTRAP_SEED: int = 20260902
 BOOTSTRAP_CL: float = 0.95
@@ -717,7 +714,6 @@ class SweepRow:
     bracket_lo: float
     """The identified set, each censored record contributing its own worst case."""
     bracket_hi: float
-    shippable: bool
 
     @property
     def exact(self) -> bool:
@@ -787,7 +783,6 @@ def sweep_row(
         sum_delta_upper_members=sum_delta + float(sum(clip.loosen_members_at_c for clip in clips)),
         bracket_lo=sum_delta + float(sum(clip.bracket_lo for clip in clips)),
         bracket_hi=sum_delta + float(sum(clip.bracket_hi for clip in clips)),
-        shippable=(question_type != MULTIPLE_CHOICE or c >= MC_PROB_MIN),
     )
 
 
