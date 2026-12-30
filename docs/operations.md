@@ -113,7 +113,7 @@ session does not run them: it proposes, the operator runs and decides.
   `constants.py`) and flip the cup reminder off once configured
   (`FALL_CUP_CONFIGURED`), or every scheduled run reddens on the reminder.
   `TOURNAMENT_END_DATE` is the project's `forecasting_end_date`, not its
-  `close_date`. On `fall-futureeval-2026` those are 2027-01-06 and 2027-03-05.
+  `close_date`. On `spring-futureeval-2027` those are 2027-05-01 and 2027-07-15.
 - **Read the project object before editing a slug, and note the route.** A project
   is served at `/api/projects/tournaments/<slug-or-id>/`; a bare
   `/api/projects/<id>/` 404s for every id, which reads exactly like "this project
@@ -197,7 +197,7 @@ Metaculus Cup and the fall bot tournament. Landed in the repo:
   simultaneous runs rather than a queue.
 - Research records are labelled by run mode (`cli.persisted_tournament_id`), so
   cup runs archive under the cup slug instead of the bot tournament's.
-- `TOURNAMENT_ID` now holds `fall-futureeval-2026` (project 33121). The project
+- For fall, `TOURNAMENT_ID` was `fall-futureeval-2026` (project 33121). The project
   was read directly from `/api/projects/tournaments/33121/` on 2026-09-06:
   `start_date` 2026-09-28, `forecasting_end_date` 2027-01-06, `close_date`
   2027-03-05, `score_type` `spot_peer_tournament`, and

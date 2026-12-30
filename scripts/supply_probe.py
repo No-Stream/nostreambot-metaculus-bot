@@ -15,7 +15,7 @@ it exists, the API facts it is built around and how to read the report: ``docs/s
 
 Usage:
     uv run python scripts/supply_probe.py
-    uv run python scripts/supply_probe.py --slugs fall-futureeval-2026 --statuses open closed
+    uv run python scripts/supply_probe.py --slugs spring-futureeval-2027 --statuses open closed
     uv run python scripts/supply_probe.py --no-forfeits          # counts only, no detail GETs
     uv run python scripts/supply_probe.py --platform mantic     # public reads; MANTIC_TOKEN optional
     make supply_probe
