@@ -38,6 +38,7 @@ def _install_asknews_stub(
             n_articles: int,
             return_type: str,
             strategy: str,
+            podcasts: str,
         ) -> object:
             result = on_search(strategy)
             if inspect.isawaitable(result):

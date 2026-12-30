@@ -510,12 +510,10 @@ class TestDeclaredVectorLeavesTheLadder:
         assert min(option_vector(outcome.value.option_list)) >= MC_PROB_MIN
 
     @pytest.mark.asyncio
-    async def test_llm_rung_strict_path_carries_the_parser_probabilities_after_the_ft_clamp(self):
-        """The strict ``PredictedOptionList`` sub-path is tried FIRST on the LLM rung and is the
-        one place ``raw`` is not genuinely pre-clamp: the parser decodes straight into an ft
-        model, whose validator clamps into [0.01, 0.99] and renormalises on construction, so
-        the declared vector is the parser's output AFTER that clamp. Pinned so a change in
-        what the archive means on this sub-path is a failing test, not a silent shift."""
+    async def test_llm_rung_strict_path_declares_what_the_parser_returned(self):
+        """The strict ``PredictedOptionList`` sub-path is tried FIRST on the LLM rung. forecasting-tools
+        leaves options of 0.001 and up as they are, so ``declared_probs`` is the parser's own ballot
+        and only the published list carries our floor."""
         strict = PredictedOptionList(
             predicted_options=[
                 PredictedOption(option_name="option 2", probability=0.002),
@@ -523,16 +521,12 @@ class TestDeclaredVectorLeavesTheLadder:
                 PredictedOption(option_name="OPTION 1", probability=0.003),
             ]
         )
-        ft_clamped = {o.option_name: o.probability for o in strict.predicted_options}
-        assert ft_clamped["Option 0"] != 0.995  # ft's construction clamp already moved the parser's values
         with patch("metaculus_bot.value_extraction.parse_structured", new=AsyncMock(return_value=strict)):
             outcome = await extract_mc("no block here", _MC_OPTIONS, cast("GeneralLlm", MagicMock(model="parser")))
 
         assert outcome.rung == "llm"
         assert [o.option_name for o in outcome.value.option_list.predicted_options] == _MC_OPTIONS
-        # Question-option order, and the ft-clamped values rather than the 0.995/0.003/0.002 handed in.
-        assert outcome.value.declared_probs == [ft_clamped["Option 0"], ft_clamped["OPTION 1"], ft_clamped["option 2"]]
-        assert outcome.value.declared_probs != [0.995, 0.003, 0.002]
+        assert outcome.value.declared_probs == pytest.approx([0.995, 0.003, 0.002])
         assert min(option_vector(outcome.value.option_list)) >= MC_PROB_MIN
 
 

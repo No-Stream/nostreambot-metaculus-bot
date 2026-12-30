@@ -68,17 +68,20 @@ from collections.abc import Callable
 from typing import Any
 
 import agents
+import httpx
 import litellm
 import pytest
 from agents.tracing import get_trace_provider
 from forecasting_tools import GeneralLlm
 from forecasting_tools.ai_models import general_llm as ft_general_llm
 from litellm.files.main import ModelResponse
+from litellm.llms.custom_httpx.http_handler import AsyncHTTPHandler
 from litellm.types.utils import Choices, Message, Usage
 
 from metaculus_bot.credit_telemetry import ROLE_METADATA_KEY, reset_donated_key_state_cache
-from metaculus_bot.fallback_openrouter import FallbackOpenRouterLlm
+from metaculus_bot.fallback_openrouter import FallbackOpenRouterLlm, build_llm_with_openrouter_fallback
 from metaculus_bot.llm_configs import FORECASTER_LLMS, STACKER_FALLBACK_LLM, STACKER_LLM
+from metaculus_bot.llm_retry import invoke_with_transient_retry
 from metaculus_bot.research.agentic import llm as agentic_llm
 from metaculus_bot.research.agentic.types import LoopConfig
 from metaculus_bot.research.providers import build_native_search_llm
@@ -479,6 +482,81 @@ def _forward_to_real_litellm_with_mock(mock_text: str) -> tuple[Callable[..., An
         return await litellm.acompletion(**kwargs, mock_response=mock_text)
 
     return _wrapper, calls
+
+
+class TestReasoningOnlyReplyIsNotAnAnswer:
+    """A model that spends its whole budget thinking returns no content, only reasoning.
+
+    forecasting-tools 0.3.x hands that reasoning back as the answer. For this bot it would be
+    parsed as a forecast and published as a comment, so the call has to fail and be retried.
+    """
+
+    async def test_it_raises_and_the_reasoning_never_reaches_the_caller(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("OAI_ANTH_OPENROUTER_KEY", "donated-key")
+        monkeypatch.setenv("OPENROUTER_API_KEY", "personal-key")
+        reasoning_only = _canned_response("")
+        reasoning_only.choices[0].message = Message(
+            role="assistant", content=None, reasoning_content="Maybe 0.7? No, let me reconsider"
+        )
+
+        async def fake_acompletion(**_: Any) -> ModelResponse:
+            return reasoning_only
+
+        monkeypatch.setattr(ft_general_llm, "acompletion", fake_acompletion)
+        llm = build_llm_with_openrouter_fallback("openrouter/openai/gpt-6.1-sol", role="forecaster", allowed_tries=1)
+
+        with pytest.raises(AssertionError, match="Answer is not a string"):
+            await llm.invoke("forecast this")
+
+
+class TestDroppedConnectionIsResent:
+    """Real litellm over a fake socket: the server hangs up on the first request, answers the second.
+
+    ``max_elapsed_s=0`` makes every failure count as slow, so the retry ladder stays out of it.
+    """
+
+    @staticmethod
+    async def _call(replies: list[httpx.Response | Exception]) -> Any:
+        remaining = iter(replies)
+
+        def answer(_: httpx.Request) -> httpx.Response:
+            reply = next(remaining)
+            if isinstance(reply, Exception):
+                raise reply
+            return reply
+
+        client = AsyncHTTPHandler(transport=httpx.MockTransport(answer))
+        return await invoke_with_transient_retry(
+            lambda: litellm.acompletion(
+                model="openrouter/openai/gpt-6.1-sol",
+                messages=[{"role": "user", "content": "forecast this"}],
+                api_key="dummy",
+                client=client,
+            ),
+            wall_timeout=30.0,
+            label="forecaster_binary",
+            max_elapsed_s=0.0,
+        )
+
+    @pytest.mark.parametrize(
+        "hang_up",
+        [
+            "Server disconnected without sending a response.",
+            "peer closed connection without sending complete message body (incomplete chunked read)",
+        ],
+    )
+    async def test_the_second_request_answers(self, hang_up: str) -> None:
+        reply = httpx.Response(200, json=_canned_response("Probability: 40%").model_dump())
+
+        result = await self._call([httpx.RemoteProtocolError(hang_up), reply])
+
+        assert result.choices[0].message.content == "Probability: 40%"
+
+    async def test_a_second_hang_up_is_raised(self) -> None:
+        hang_up = httpx.RemoteProtocolError("Server disconnected without sending a response.")
+
+        with pytest.raises(litellm.exceptions.APIConnectionError):
+            await self._call([hang_up, hang_up])
 
 
 class TestAgenticToolsPathExecutesUnderLitellm:

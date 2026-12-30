@@ -12,6 +12,7 @@ import httpx
 import litellm.exceptions
 import openai
 from forecasting_tools import GeneralLlm
+from litellm.types.utils import Message
 
 from metaculus_bot.constants import (
     CREDIT_ALERT_RESUME_DATE,
@@ -452,6 +453,14 @@ class MultimodalLlm(GeneralLlm):
         )
         messages.append({"role": "user", "content": parts})
         return messages
+
+    def _answer_from_reasoning_content(self, message: Message) -> str | None:
+        """Keep a reply that holds only reasoning a failure, so it is retried instead of read as a forecast.
+
+        Since 0.3.x forecasting-tools returns the reasoning text as the answer when a model spends its
+        whole budget thinking. Our callers would parse and publish that text.
+        """
+        return None
 
 
 class FallbackOpenRouterLlm(MultimodalLlm):

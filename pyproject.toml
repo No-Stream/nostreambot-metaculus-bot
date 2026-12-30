@@ -13,7 +13,7 @@ dependencies = [
     "openai>=1.57.4",
     "playwright>=1.54.0",
     "python-dotenv>=1.0.1",
-    "forecasting-tools==0.2.92",
+    "forecasting-tools[front-end]==0.3.8",
     "litellm>=1.84.0,<2.0.0", # cap matches forecasting-tools constraint; litellm ships frequent behavior changes
     "aiohttp>=3.12.15",
     "yfinance>=0.2.48",
@@ -35,7 +35,7 @@ dependencies = [
     "openpyxl>=3.1.5",
     "xlrd>=2.0.2",
     "python-docx>=1.2.0",
-    "pillow>=12.3.0",
+    "pillow>=13.0.0",
     "lxml>=6.1.2",
     "statsmodels>=0.15.0",
     "scikit-learn>=1.9.0",
@@ -83,14 +83,6 @@ dev = [
 [tool.uv]
 required-version = ">=0.12.10"
 exclude-newer = "1 week"
-# brotli 1.2.1 (2026-10-22) fixes PYSEC-2026-4322 (CVSS 9.2) in the decoder aiohttp runs on
-# `br` responses from arbitrary research hosts. Delete this entry once 1.2.1 ages past the
-# window above (after 2026-10-29).
-exclude-newer-package = { brotli = false }
-# forecasting-tools 0.2.92 caps pillow <13, but 13.0.0 fixes ~40 advisories and
-# research/image_assets.py decodes untrusted web images. Same mechanism as commit bda148c;
-# delete when forecasting-tools lifts the cap.
-override-dependencies = ["pillow>=13.0.0"]
 exclude-dependencies = [
     # gitpython arrives only as streamlit <- forecasting-tools, and nothing we run
     # imports it: streamlit's sole use is a lazy `import git` inside
@@ -100,9 +92,8 @@ exclude-dependencies = [
     # + `import metaculus_bot.forecaster`, and the suite passes with git absent.
     # It shipped 5 High argument-injection advisories at 3.1.52 across 4 releases in
     # 6 days, so excluding it drops the CVE class instead of tracking that treadmill.
-    # streamlit itself must STAY: forecasting_tools/__init__.py imports
-    # benchmark_displayer, which imports streamlit at module scope, so excluding
-    # streamlit breaks every `import forecasting_tools` (including tests/conftest.py).
+    # streamlit itself must STAY: the offline trace-review app and backtest viewer run on it, and
+    # it arrives through forecasting-tools' `front-end` extra. `import forecasting_tools` no longer loads it.
     # Same mechanism/rationale as commit 836a5d0 (transformers). Re-evaluate at the
     # next forecasting-tools bump.
     "gitpython",
@@ -356,7 +347,7 @@ DEP002 = [
 #   httpx <- openai (and asknews, exa-py, google-genai, litellm — five declared deps
 #     require it). Used directly in credit_telemetry.py, check_openrouter_credits.py and
 #     research/agentic/tools.py.
-#   streamlit, plotly <- forecasting-tools. Imported only by the offline trace-review app
+#   streamlit, plotly <- forecasting-tools[front-end]. Imported only by the offline trace-review app
 #     (metaculus_bot/trace_review/app.py and its pages); the live bot never loads them.
 #   jax <- numpyro. Imported only by the offline model-ability fit (performance_analysis/model_ability.py).
 DEP003 = ["urllib3", "httpx", "streamlit", "plotly", "jax"]

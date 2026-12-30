@@ -2107,9 +2107,7 @@ class TestOfflineAssemblySmoke:
 
     def test_supported_large_multiple_choice_report_uses_bounded_forecast_reference(self) -> None:
         bot = _make_bot(AggregationStrategy.MEAN, n_forecasters=1)
-        option_names = [
-            f"Option {index:04d}: " + ("x" * (200 - len(f"Option {index:04d}: "))) for index in range(1_000)
-        ]
+        option_names = [f"Option {index:04d}: " + ("x" * (200 - len(f"Option {index:04d}: "))) for index in range(900)]
         q = MultipleChoiceQuestion(
             question_text="Which outcome?",
             background_info="background",
@@ -2119,7 +2117,7 @@ class TestOfflineAssemblySmoke:
         )
         prediction = PredictedOptionList(
             predicted_options=[
-                PredictedOption(option_name=option_name, probability=0.001) for option_name in option_names
+                PredictedOption(option_name=option_name, probability=1 / 900) for option_name in option_names
             ]
         )
         collection = ResearchWithPredictions(
@@ -2129,7 +2127,7 @@ class TestOfflineAssemblySmoke:
             predictions=[
                 ReasonedPrediction(
                     prediction_value=prediction,
-                    reasoning='Model: openrouter/provider/large-mc-json\n\n```json\n{"options": 1000}\n```',
+                    reasoning='Model: openrouter/provider/large-mc-json\n\n```json\n{"options": 900}\n```',
                 )
             ],
         )
@@ -2147,7 +2145,7 @@ class TestOfflineAssemblySmoke:
             option.option_name == expected
             for option, expected in zip(report.prediction.predicted_options, option_names, strict=True)
         )
-        assert all(option.probability == pytest.approx(0.001) for option in report.prediction.predicted_options)
+        assert all(option.probability == pytest.approx(1 / 900) for option in report.prediction.predicted_options)
         assert collection.research_report == "Multiple-choice evidence remains in the research report."
 
     def test_incomplete_fallback_keeps_disclosures_and_prediction(self) -> None:

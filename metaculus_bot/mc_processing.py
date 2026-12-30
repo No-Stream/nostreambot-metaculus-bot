@@ -50,34 +50,21 @@ def clamp_and_renormalize_probs(
     live 0.01 floor (a 100-option ballot never happens) but live for the sweep, where
     ``10 * 0.10 == 1.0`` exactly and the archive holds 10-option ballots. The one
     behaviour delta from that change is at n = 100 with a concentrated ballot, which now
-    returns the uniform 0.01 rather than a sub-floor vector ft's validator would have
-    rejected. The ceiling side has the mirror-image precondition, ``n * hi >= 1.0`` and
+    returns the uniform 0.01 rather than a sub-floor vector. The ceiling side has the mirror-image precondition, ``n * hi >= 1.0`` and
     ``lo < hi``; neither is validated (no caller can pass a violating pair — the live
     pipeline passes no kwargs and the sweep passes ``lo = c <= 0.10`` with ``hi = 1 - c``),
     and a violating pair returns a clamped vector that does not sum to 1 rather than
-    raising. ft's validator then moves sub-floor values, which is the correct behavior —
-    there is nothing better to return — but it is not the unconditional guarantee this
-    docstring used to claim.
+    raising. There is nothing better to return, but it is not the unconditional guarantee
+    this docstring used to claim.
 
-    Callers construct ``PredictedOptionList`` from the result; ft 0.2.92's validator
-    re-clamps to ``[0.01, 0.99]`` + renormalizes + raises when any option moves > 0.05,
-    so feeding it already-in-bounds, sum-1 values makes that validator a no-op. That
-    no-op property likewise holds only under the feasibility condition above: on a
-    high-cardinality ballot with a DOMINANT option (200 options with one at 0.9; 120 with
-    0.5/0.3) ft's re-clamp moves the dominant option by more than 0.05 and raises
-    ``ValidationError`` at construction. Uniform high-cardinality is fine even above the
-    boundary — ft clamps 0.005 up to 0.01 and renormalizes straight back to 0.005, a zero
-    net move — so the publish-time loss needs high cardinality AND concentration. It is
-    not reachable by relaxing our floor: ft clamps to its OWN hard-coded 0.01 regardless of
-    what we send, so a lower floor here changes nothing about its move (measured — for
-    n=200 ft accepts a top option up to ~0.06 and no floor choice lifts that). Metaculus MC
-    ballots are far below this cardinality in practice, but Mantic (Crucible) runs ballots of
-    up to 50 options, where the floor binds on about 41% of real option probabilities. Loosening
-    it for Mantic was priced and REFUSED: the floor is forecasting-tools' own, so a
-    lower value here changes nothing, and routing around its validator would be a parallel
-    publish path for a measured cost of 0.70 baseline points per ballot (6.64 at worst, on a
-    50-option question) on the 5% of the pool that is MC. Do not re-derive this; see
-    tests/test_ft_pin_mc_high_cardinality.py for the pinned shapes.
+    Callers construct ``PredictedOptionList`` from the result. Its validator (ft 0.3.8) raises any
+    option below 0.001 to 0.001, renormalizes, and raises when an option moves > 0.05, so
+    in-bounds, sum-1 values pass through it unchanged.
+
+    The 0.01 floor is therefore ours. Until 0.3.x the validator had the same floor, and that was
+    the stated reason for refusing a lower one on Mantic (backlog decision-36), whose ballots run
+    to 50 options and hit the floor on about 41% of option probabilities. It was priced then at
+    0.70 baseline points per multiple-choice ballot (6.64 at worst).
 
     The naive clamp-then-divide can push a clamped option back out of bounds: when a
     dominant option keeps the post-clamp total above 1, dividing drags the floored
@@ -232,8 +219,8 @@ def build_mc_prediction(
     - Filters to allowed option names (case-insensitive match against provided canonicals).
     - Aggregates duplicates by summing probabilities.
     - Clamps to [MC_PROB_MIN, MC_PROB_MAX] and renormalizes to sum 1.0 BEFORE
-      constructing the PredictedOptionList, so ft 0.2.92's clamp-and-renormalize
-      validator is a no-op on construction (no publish-time ValueError).
+      constructing the PredictedOptionList, so ft's own validator is a no-op on
+      construction (no publish-time ValueError).
     - Preserves the order of `allowed_options` in the final list.
     - **Raises when NOTHING matched.** It used to return an even distribution over
       the allowed options instead, which is a forecast the model never made: the
@@ -254,9 +241,8 @@ def build_mc_prediction(
             f"(parsed names: {[item.option_name for item in raw_options]}); refusing to impute a uniform ballot"
         )
 
-    # Clamp + renormalize the floats BEFORE construction so ft 0.2.92's validator
-    # (which clamps to [0.01, 0.99] + renormalizes + raises on any >0.05 move) sees
-    # already-in-bounds, sum-1 values and is a no-op.
+    # Clamp + renormalize the floats BEFORE construction so ft's validator (0.001 floor,
+    # raises on any >0.05 move) sees already-in-bounds, sum-1 values and is a no-op.
     clamped = clamp_and_renormalize_probs([p for _, p in pairs])
     return PredictedOptionList(
         predicted_options=[

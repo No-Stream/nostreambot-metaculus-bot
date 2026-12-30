@@ -1,41 +1,9 @@
-"""Pin test for the forecasting-tools 0.2.54 -> 0.2.92 upgrade: high-cardinality MC.
+"""High-cardinality multiple-choice ballots through the bot's own clamp and forecasting-tools' validator.
 
-Companion to ``tests/test_ft_upgrade_seams.py`` and ``tests/test_ft_numeric_seams.py``
-(Workstream B of the retired design log (git history)). Revised 2026-07-23 for the installed 0.2.92; it defines
-"done" for the multiple-choice clamp seam at the upgrade.
-
-The seam: at 0.2.92 upstream's ``PredictedOptionList`` constructor drops its
-``abs(sum - 1) < 0.0001`` early return and *unconditionally* clamps every option
-into ``[0.01, 0.99]``, renormalizes, and raises ``ValueError`` when any option
-moves more than ``0.05``. A high-cardinality ballot (>=6 options) with one
-dominant option and several near-floor options is exactly where that raise
-fires: the near-floor options each jump to ``0.01``, inflating the sum enough
-that renormalization drags the dominant option down by >0.05.
-
-The fix (W4): align ``MC_PROB_MIN``/``MC_PROB_MAX`` to ``[0.01, 0.99]`` and clamp
-+ renormalize BEFORE every ``PredictedOptionList`` construction (drift-free, via
-``clamp_and_renormalize_probs``), so upstream's constructor is a no-op and never
-raises.
-
-Two pins:
-
-Pin 1 (``TestHighCardinalityMcSurvivesRealPipeline`` -- an INVARIANT PIN):
-drives the *real* prod MC path -- ``extract_mc`` (deterministic block rung, no
-parser-LLM call) -> per-model ``clamp_and_renormalize_mc`` -> ``MEDIAN`` combine
-via ``aggregation_strategies`` -- on a 7-option dominant+near-floor ballot and
-asserts the resulting ``PredictedOptionList`` respects OUR
-``[MC_PROB_MIN, MC_PROB_MAX]`` clamp bounds, with the sub-0.01 near-floor options
-floored exactly to ``MC_PROB_MIN``. This proves no raw/unclamped list reaches the
-publish boundary; the pre-construction clamp keeps our values ahead of upstream's
-stricter constructor.
-
-Pin 2 (``TestRawSubFloorConstructionRaisesOn0292`` -- a DECISION PIN, resolved):
-pins that a *raw* ``PredictedOptionList`` built directly from sub-floor (0.002)
-options -- the dominant+eight-near-floor shape -- now RAISES ``ValueError`` on
-0.2.92 (the 0.002 options clamp to 0.01, inflating the sum so renormalization
-drags the 0.984 dominant down by ~0.059), and that our pipeline
-(``build_mc_prediction``) clamps that same shape BEFORE construction so it stays
-in bounds without raising.
+A ballot with one dominant option and many near-floor ones is where forecasting-tools'
+``PredictedOptionList`` used to raise at publish time (0.2.92 clamped to 0.01 itself and refused a
+move of more than 0.05). Since 0.3.x its floor is 0.001, and these tests check that every such shape
+publishes with OUR ``[MC_PROB_MIN, MC_PROB_MAX]`` bounds.
 """
 
 from __future__ import annotations
@@ -60,7 +28,7 @@ from metaculus_bot.value_extraction import extract_mc
 
 # A 7-option ballot: one dominant option plus six near-floor options. ">=6
 # options" is the cardinality the seam calls out. The near-floor share (0.006)
-# sits BELOW the aligned MC_PROB_MIN=0.01 floor, so the pre-construction clamp
+# sits BELOW the MC_PROB_MIN=0.01 floor, so the pre-construction clamp
 # floors it to MC_PROB_MIN -- the drift-free repair keeps the floored siblings at
 # exactly 0.01 even under the dominant option's renormalization pull.
 _DOMINANT = "Alpha"
@@ -98,10 +66,9 @@ class TestHighCardinalityMcSurvivesRealPipeline:
 
     The whole prod path yields a valid ``PredictedOptionList`` whose every option
     respects OUR ``[MC_PROB_MIN, MC_PROB_MAX]`` bounds, so no raw/unclamped list
-    escapes to publish. The pre-construction clamp threads our bounds ahead of
-    upstream's stricter constructor, keeping this green on 0.2.92.
+    escapes to publish.
 
-    The near-floor share is 0.006, which is now BELOW the aligned ``MC_PROB_MIN``
+    The near-floor share is 0.006, BELOW ``MC_PROB_MIN``
     (0.01), so the clamp floors those options exactly to ``MC_PROB_MIN``. The
     drift-free repair in ``clamp_and_renormalize_probs`` is what guarantees they
     stay at 0.01 rather than dividing back under it when the dominant option keeps
@@ -170,45 +137,20 @@ class TestHighCardinalityMcSurvivesRealPipeline:
 
         dominant_prob = next(o.probability for o in aggregated.predicted_options if o.option_name == _DOMINANT)
         near_floor_probs = [o.probability for o in aggregated.predicted_options if o.option_name in _NEAR_FLOOR]
-        # The aggregate is still a dominant-plus-near-floor shape (not smeared into
-        # a uniform), so the pin covers the shape the 0.2.92 raise targets.
+        # Still a dominant-plus-near-floor shape, not smeared into a uniform.
         assert dominant_prob > 0.9, f"dominant option should remain dominant after MEDIAN combine; got {dominant_prob}"
         assert all(p == pytest.approx(MC_PROB_MIN) for p in near_floor_probs), (
             f"aggregated sub-0.01 near-floor options must floor to MC_PROB_MIN (0.01); got {near_floor_probs}"
         )
 
 
-class TestRawSubFloorConstructionRaisesOn0292:
-    """DECISION PIN (resolved 2026-07-23 for ft 0.2.92): raw sub-floor construction RAISES; our pipeline clamps first.
-
-    # DECISION PIN: 0.2.54's PredictedOptionList constructor returned sub-floor
-    # options verbatim (abs(sum - 1) < 0.0001 early return). 0.2.92 drops that:
-    # it unconditionally clamps every option into [0.01, 0.99], renormalizes, and
-    # raises ValueError when any option moves > 0.05. For the exact shape here
-    # (one dominant 0.984 option + eight near-floor 0.002 options), the eight clamp
-    # 0.002 -> 0.01, inflating the sum to 1.064, which drags the dominant
-    # 0.984 -> ~0.925 (a ~0.059 move) and fires the raise. The W4 fix aligns
-    # MC_PROB_MIN/MAX to [0.01, 0.99] and clamps BEFORE construction, so our
-    # pipeline (build_mc_prediction) handles this shape without ever hitting the raise.
-    """
+class TestSubFloorBallotIsClampedBeforeConstruction:
+    """A dominant option beside eight 0.002 options publishes at our floor, not at the validator's 0.001."""
 
     _DOMINANT = 0.984
     _SUB_FLOOR = 0.002
     # 8 near-floor options -> the >=6-option raise regime
     _NEAR_FLOOR_NAMES: ClassVar[list[str]] = [f"opt{i}" for i in range(8)]
-
-    def test_raw_sub_floor_construction_raises(self) -> None:
-        """A raw dominant + eight-sub-floor ballot now RAISES on 0.2.92 construction (the >0.05-move guard)."""
-        with pytest.raises(ValueError, match="differs from original probability"):
-            PredictedOptionList(
-                predicted_options=[
-                    PredictedOption(option_name="Dominant", probability=self._DOMINANT),
-                    *[
-                        PredictedOption(option_name=name, probability=self._SUB_FLOOR)
-                        for name in self._NEAR_FLOOR_NAMES
-                    ],
-                ]
-            )
 
     def test_pipeline_clamps_sub_floor_shape_before_construction(self) -> None:
         """build_mc_prediction clamps the same shape BEFORE construction, so it lands in bounds without raising."""
@@ -266,36 +208,18 @@ class TestFloorFeasibilityBoundary:
         assert all(probability == pytest.approx(0.005) for probability in out)
         assert min(out) < MC_PROB_MIN, "past the feasibility limit the floor cannot be honored"
 
-    def test_uniform_high_cardinality_still_constructs(self) -> None:
-        # ft clamps 0.005 -> 0.01 then renormalizes straight back to 0.005: a zero net
-        # move, so its >0.05 guard does not fire. This is why sub-floor output alone is
-        # not a publish-time failure.
-        out = clamp_and_renormalize_probs([1 / 200] * 200)
-        pol = PredictedOptionList(
-            predicted_options=[PredictedOption(option_name=f"o{i}", probability=p) for i, p in enumerate(out)]
-        )
-        assert len(pol.predicted_options) == 200
-
     @pytest.mark.parametrize(
         "raw",
         [
+            pytest.param([1 / 200] * 200, id="200-options-uniform"),
             pytest.param([0.9] + [0.1 / 199] * 199, id="200-options-one-dominant"),
             pytest.param([0.5, 0.3] + [0.2 / 118] * 118, id="120-options-two-dominant"),
         ],
     )
-    def test_high_cardinality_plus_concentration_is_what_ft_rejects(self, raw: list[float]) -> None:
-        """The publish-time loss needs BOTH high cardinality and a dominant option.
-
-        Documented as a known, unreachable-in-practice limit rather than fixed, because it
-        cannot be fixed from our side: ft clamps to its own hard-coded 0.01 no matter what
-        floor we use, so relaxing ours changes nothing about how far it moves the dominant
-        option (measured — at n=200 ft accepts a top option only up to ~0.06, and no choice
-        of our floor lifts that ceiling). Any real fix would have to cap cardinality or
-        reshape the forecast, neither of which belongs in a clamp helper.
-        """
+    def test_ballots_past_the_limit_still_construct(self, raw: list[float]) -> None:
+        """Sub-floor output is not a publish-time failure: forecasting-tools leaves it as we send it."""
         out = clamp_and_renormalize_probs(raw)
-        assert sum(out) == pytest.approx(1.0), "we still return a sum-1 list"
-        with pytest.raises(ValueError, match="differs from original probability"):
-            PredictedOptionList(
-                predicted_options=[PredictedOption(option_name=f"o{i}", probability=p) for i, p in enumerate(out)]
-            )
+        pol = PredictedOptionList(
+            predicted_options=[PredictedOption(option_name=f"o{i}", probability=p) for i, p in enumerate(out)]
+        )
+        assert [option.probability for option in pol.predicted_options] == pytest.approx(out)

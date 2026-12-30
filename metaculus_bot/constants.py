@@ -344,7 +344,7 @@ EXTREME_CALL_HIGH: float = 0.95
 THIN_PUBLISH_BINARY_FLOOR: float = EXTREME_CALL_LOW
 THIN_PUBLISH_BINARY_CEIL: float = EXTREME_CALL_HIGH
 
-# A no-op on our output under ft 0.2.92's PredictedOptionList validator. Receipt: docs/constants.md "MC_PROB_MIN".
+# Our own floor; ft's PredictedOptionList only enforces 0.001. Receipt: docs/constants.md "MC_PROB_MIN".
 MC_PROB_MIN: float = 0.01
 MC_PROB_MAX: float = 0.99
 

@@ -12,12 +12,10 @@ reads an unobservable candidate as a neutral one.
 
 from __future__ import annotations
 
-from metaculus_bot.constants import MC_PROB_MIN
 from metaculus_bot.performance_analysis.clip_threshold_selection import OOB_BOOTSTRAP_B, OobArgmax
 from metaculus_bot.performance_analysis.clip_threshold_sweep import (
     BINARY,
     BOOTSTRAP_B,
-    MC_UNSHIPPABLE_NOTE,
     REPLAY_DISAGREE_ATOL,
     SweepRow,
 )
@@ -146,9 +144,6 @@ def _header(report: ClipSweepReport) -> list[str]:
         "the same clip costs a perfectly calibrated forecaster under the bot's own prices (spot peer is "
         "proper, so this is never positive), and `best case` is the most the floor could have earned "
         "had every moved record resolved the clip's way.",
-        "- An MC candidate below "
-        f"{MC_PROB_MIN} is reported but marked `{MC_UNSHIPPABLE_NOTE}`: ft 0.2.92's option "
-        "validator re-clamps to [0.01, 0.99] whatever we send.",
         "",
     ]
     return lines
@@ -233,7 +228,6 @@ def _sweep_row_cells(row: SweepRow) -> list[str]:
         str(row.hits_on_clipped_side),
         _num(row.top1_share, ".2f"),
         _driver_cell(row),
-        "yes" if row.shippable else "NO",
     ]
 
 
@@ -258,7 +252,6 @@ _SWEEP_HEADER = [
     "hits+",
     "top1",
     "top1 question (spot peer)",
-    "shippable",
 ]
 
 
